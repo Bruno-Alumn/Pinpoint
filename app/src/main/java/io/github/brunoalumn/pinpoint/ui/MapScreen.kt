@@ -1,0 +1,423 @@
+package io.github.brunoalumn.pinpoint.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.Settings
+import io.github.brunoalumn.pinpoint.map.LiveMarker
+import io.github.brunoalumn.pinpoint.map.MapGestureListener
+import io.github.brunoalumn.pinpoint.map.MapMarkers
+import io.github.brunoalumn.pinpoint.map.MapView
+import io.github.brunoalumn.pinpoint.map.credit
+import io.github.brunoalumn.pinpoint.map.isDark
+import io.github.brunoalumn.pinpoint.map.label
+import io.github.brunoalumn.pinpoint.mock.MockAccess
+import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.mock.RunState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+
+@Composable
+fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val mock by vm.session.state.collectAsStateWithLifecycle()
+    var layersOpen by remember { mutableStateOf(false) }
+
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(mock.active) {
+        if (mock.active && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val location = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) vm.findMe()
+    }
+    val locate = {
+        if (!vm.centerOnMock()) {
+            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+            if (coarse == PackageManager.PERMISSION_GRANTED) {
+                vm.findMe()
+            } else {
+                location.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
+            }
+        }
+    }
+
+    val live = rememberLiveMarker(mock, settings.movingIntervalMs)
+    LaunchedEffect(vm) {
+        snapshotFlow { live.value?.at }.collect { at ->
+            if (at != null && vm.following && !vm.map.animating) vm.map.jumpTo(at)
+        }
+    }
+
+    val stopReach = with(density) { 24.dp.toPx() }
+    val listener = remember(vm) {
+        object : MapGestureListener {
+            private fun stopAt(at: Offset): Int? = vm.draft.stops.indices
+                .map { it to (vm.map.toScreen(vm.draft.stops[it].latLng) - at).getDistance() }
+                .filter { it.second < stopReach }.minByOrNull { it.second }?.first
+
+            private val editing get() = !vm.directionsOpen && vm.tab == PanelTab.ROUTE && vm.session.state.value.route == null
+
+            override fun onTap(at: Offset) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (vm.directionsOpen) return vm.tapEnd(vm.map.toLatLng(at))
+                val hit = if (editing) stopAt(at) else null
+                when {
+                    hit != null -> vm.selectStop(hit)
+                    editing -> vm.addStop(vm.map.toLatLng(at))
+                    vm.tab == PanelTab.PIN -> vm.dropPinAt(vm.map.toLatLng(at))
+                }
+            }
+
+            override fun grab(at: Offset): Int? = if (editing) stopAt(at) else null
+            override fun onDrag(handle: Int, to: Offset) = vm.moveStop(handle, vm.map.toLatLng(to), done = false)
+            override fun onDragEnd(handle: Int) = vm.moveStop(handle, vm.draft.stops[handle].latLng, done = true)
+            override fun onMapMoved() = vm.onMapMoved()
+        }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val wide = maxWidth > 600.dp
+        val safe = WindowInsets.safeDrawing.asPaddingValues()
+        val direction = LocalLayoutDirection.current
+        val start = safe.calculateLeftPadding(direction)
+        val end = safe.calculateRightPadding(direction)
+        val top = safe.calculateTopPadding()
+        // The map stays put when the keyboard of another screen opens on top of it.
+        val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
+        var panel by remember { mutableStateOf(0.dp) }
+        val panelWidth = if (wide) 400.dp else maxWidth - start - end - 24.dp
+
+        // The crosshair glides with the panel instead of jumping when its height changes.
+        val coverage = with(density) { (if (wide) bottom else panel + bottom + 12.dp).toPx() }
+        val covered by animateFloatAsState(coverage, tween(220), label = "covered")
+        val settled by rememberUpdatedState(panel > 0.dp && covered == coverage)
+        val left = with(density) { (if (wide) panelWidth + start + 12.dp else 0.dp).toPx() }
+        val header = if (vm.directionsOpen) 118.dp else 64.dp
+        val topPx = with(density) { (if (wide) top else top + header).toPx() }
+        SideEffect { vm.map.insets(topPx, covered, left) }
+        LaunchedEffect(vm.suggestion, vm.directionsOpen) {
+            val shown = vm.suggestion?.takeIf { vm.directionsOpen } ?: return@LaunchedEffect
+            // The list is about to change height. The room for the map is known once it settles.
+            delay(80)
+            snapshotFlow { settled }.first { it }
+            vm.map.fit(shown.planned.path.map { it.latLng })
+        }
+
+        val active = mock.route
+        val options = (vm.directions as? DirectionsState.Found)?.options.orEmpty().takeIf { vm.directionsOpen }.orEmpty()
+        val path = if (vm.directionsOpen) {
+            vm.suggestion?.planned?.path.orEmpty()
+        } else if (active != null) {
+            remember(active.route.path, active.route.loop) {
+                val p = active.route.path
+                val open = Geo.distance(p.last().latLng, p.first().latLng) > 1
+                if (active.route.loop == LoopMode.LOOP && open) p + p.first() else p
+            }
+        } else if (vm.tab == PanelTab.ROUTE) vm.draft.path else emptyList()
+
+        MapView(
+            state = vm.map,
+            layer = layer,
+            loader = vm.tiles,
+            markers = MapMarkers(
+                path = path,
+                trip = if (vm.directionsOpen) vm.suggestion?.planned?.trip else if (active != null) active.route.trip else vm.draft.trip,
+                alternatives = remember(options, vm.chosen) { options.filterIndexed { i, _ -> i != vm.chosen }.map { it.planned.path } },
+                ends = if (vm.directionsOpen) listOfNotNull(vm.ends.first?.at, vm.ends.second?.at) else emptyList(),
+                stops = if (vm.directionsOpen) emptyList() else if (active != null) active.route.stops else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList(),
+                selectedStop = vm.selectedStop,
+                pin = vm.pin?.at?.takeIf { vm.tab == PanelTab.PIN },
+                crosshair = vm.tab == PanelTab.PIN && vm.pin == null && !vm.following,
+            ),
+            live = { live.value },
+            listener = listener,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        val scrim = MaterialTheme.colorScheme.background
+        Box(
+            Modifier.fillMaxWidth().height(top + 20.dp)
+                .background(Brush.verticalGradient(listOf(scrim.copy(alpha = 0.85f), scrim.copy(alpha = 0f)))),
+        )
+
+        val bar = Modifier.padding(start = start + 12.dp, end = end + 12.dp, top = top + 8.dp)
+            .then(if (wide) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
+        if (vm.directionsOpen) DirectionsBar(vm, bar) else SearchBar(vm, bar)
+
+        AnimatedVisibility(
+            vm.tiles.offline,
+            Modifier.align(Alignment.TopCenter).padding(top = top + if (wide) 12.dp else header + 12.dp),
+        ) {
+            Panel(shape = RoundedCornerShape(50)) {
+                Text(
+                    "Offline. Showing saved map tiles.",
+                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+
+        Column(
+            Modifier.align(if (wide) Alignment.TopEnd else Alignment.BottomEnd)
+                .padding(end = end + 12.dp, top = if (wide) top + 12.dp else 0.dp, bottom = if (wide) 0.dp else panel + bottom + 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MapButton(Icons.Rounded.Layers, "Map layers", { layersOpen = true })
+            MapButton(Icons.Rounded.SportsEsports, "Joystick", vm::toggleJoystick, on = mock.joystick.visible)
+            Box(contentAlignment = Alignment.Center) {
+                MapButton(Icons.Rounded.MyLocation, if (mock.injecting) "Center on mock location" else "My location", locate, on = vm.following && mock.injecting)
+                if (vm.locating) CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 2.dp)
+            }
+        }
+
+        val uri = LocalUriHandler.current
+        val credit = layer.credit
+        Text(
+            credit.text,
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = if (wide) panelWidth + start + 24.dp else start + 14.dp, bottom = if (wide) bottom + 6.dp else panel + bottom + 18.dp, end = 76.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background((if (layer.isDark) Color(0xFF0B0D12) else Color.White).copy(alpha = 0.72f))
+                .clickable { uri.openUri(credit.url) }
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            fontSize = 10.sp, lineHeight = 13.sp,
+            color = if (layer.isDark) Color(0xFFB4BCCB) else Color(0xFF3B4252),
+        )
+
+        Panel(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = start + 12.dp, bottom = bottom + 12.dp)
+                .width(panelWidth)
+                .heightIn(max = maxHeight - top - bottom - if (wide) header + 24.dp else header + 136.dp)
+                .onSizeChanged { panel = with(density) { it.height.toDp() } },
+            shape = MaterialTheme.shapes.extraLarge,
+        ) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+                if (vm.directionsOpen) DirectionsPanel(vm, settings) else if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings) else RoutePanel(vm, mock, settings)
+            }
+        }
+    }
+
+    if (layersOpen) LayerSheet(settings.layer, onDismiss = { layersOpen = false }) { choice ->
+        vm.updateSettings { it.copy(layer = choice) }
+    }
+    if (vm.askOverlay) AlertDialog(
+        onDismissRequest = { vm.askOverlay = false },
+        icon = { Icon(Icons.Rounded.SportsEsports, null) },
+        title = { Text("Let the joystick float") },
+        text = { Text("To steer from inside other apps, Pinpoint needs Android's \"Display over other apps\" permission. Turn it on for Pinpoint, then come back.") },
+        confirmButton = {
+            AccentTextButton("Open settings", {
+                vm.waitForOverlayPermission()
+                MockAccess.openOverlaySettings(context)
+            })
+        },
+        dismissButton = { AccentTextButton("Not now", { vm.askOverlay = false }) },
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    )
+}
+
+/** Fills in the frames between fixes, so the dot glides instead of hopping. */
+@Composable
+private fun rememberLiveMarker(mock: MockState, intervalMs: Long): androidx.compose.runtime.State<LiveMarker?> {
+    val shown = remember { mutableStateOf<LiveMarker?>(null) }
+    LaunchedEffect(mock.position, mock.bearing, mock.speedMps > 0, mock.run) {
+        val to = mock.position
+        if (to == null) {
+            shown.value = null
+            return@LaunchedEffect
+        }
+        val from = shown.value
+        val end = LiveMarker(to, mock.bearing, mock.speedMps > 0, mock.run == RunState.PAUSED)
+        // Anything the current speed cannot explain is a teleport.
+        val near = from != null && Geo.distance(from.at, to) < maxOf(60.0, mock.speedMps * 4)
+        if (from == null || !near) {
+            shown.value = end
+            return@LaunchedEffect
+        }
+        var turn = (mock.bearing - from.bearing) % 360
+        if (turn > 180) turn -= 360 else if (turn < -180) turn += 360
+        Animatable(0f).animateTo(1f, tween(intervalMs.toInt() + 40, easing = LinearEasing)) {
+            val quick = (value * 2.5f).coerceAtMost(1f)
+            shown.value = end.copy(at = Geo.interpolate(from.at, to, value.toDouble()), bearing = from.bearing + turn * quick)
+        }
+    }
+    return shown
+}
+
+@Composable
+private fun SearchBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(54.dp), RoundedCornerShape(18.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).height(54.dp).clickable(role = Role.Button) { vm.screen = Screen.SEARCH }.padding(start = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Search, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Search or paste a location",
+                Modifier.padding(start = 12.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        PlainIconButton(Icons.Rounded.BookmarkBorder, "Library", { vm.screen = Screen.LIBRARY })
+        PlainIconButton(Icons.Rounded.Settings, "Settings", { vm.screen = Screen.SETTINGS }, Modifier.padding(end = 6.dp))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LayerSheet(selected: MapLayer?, onDismiss: () -> Unit, onSelect: (MapLayer?) -> Unit) {
+    ModalBottomSheet(onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+        Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
+            MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
+        }
+        Text(
+            "Auto follows the theme: Dark at night, Standard by day.",
+            Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Modifier, onClick: () -> Unit) = Column(
+    modifier.clip(MaterialTheme.shapes.medium).selectable(on, role = Role.RadioButton, onClick = onClick).padding(4.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+) {
+    Canvas(
+        Modifier.fillMaxWidth().height(60.dp).clip(MaterialTheme.shapes.small)
+            .border(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+    ) {
+        if (layer == null) {
+            preview(MapLayer.DARK)
+            val half = Path().apply { moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+            drawContext.canvas.save()
+            drawContext.canvas.clipPath(half)
+            preview(MapLayer.STANDARD)
+            drawContext.canvas.restore()
+        } else {
+            preview(layer)
+        }
+    }
+    Text(
+        name, Modifier.padding(top = 6.dp),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center, maxLines = 1,
+    )
+}
+
+/** A small abstract of each layer's look: ground, water, a park and two roads. */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.preview(layer: MapLayer) {
+    val c = when (layer) {
+        MapLayer.STANDARD -> listOf(0xFFF2EFE9, 0xFFAAD3DF, 0xFFC8E3B8, 0xFFFFFFFF, 0xFFF6C878)
+        MapLayer.DARK -> listOf(0xFF14161B, 0xFF1D3440, 0xFF1C2B1A, 0xFF3A3F4B, 0xFF6B5423)
+        MapLayer.SATELLITE -> listOf(0xFF4C5A3C, 0xFF1B3346, 0xFF2F4527, 0xFF9A927E, 0xFFB9B09A)
+        MapLayer.TERRAIN -> listOf(0xFFE3E8CF, 0xFF9CC7E0, 0xFFB5D29A, 0xFFB98A5A, 0xFFE07A3C)
+    }.map { Color(it) }
+    val w = size.width
+    val h = size.height
+    drawRect(c[0])
+    drawPath(Path().apply { moveTo(w * .55f, 0f); quadraticTo(w * .6f, h * .45f, w, h * .4f); lineTo(w, 0f); close() }, c[1])
+    drawPath(Path().apply { moveTo(0f, h * .6f); quadraticTo(w * .35f, h * .6f, w * .3f, h); lineTo(0f, h); close() }, c[2])
+    if (layer == MapLayer.TERRAIN) for (i in 0..2) {
+        drawCircle(c[3], w * (.12f + .11f * i), Offset(w * .32f, h * .38f), style = Stroke(1.5f))
+    } else {
+        drawLine(c[3], Offset(w * .15f, 0f), Offset(w * .6f, h), 5f)
+    }
+    drawLine(c[4], Offset(0f, h * .42f), Offset(w, h * .74f), 7f)
+}

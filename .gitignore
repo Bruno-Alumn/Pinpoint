@@ -1,0 +1,19 @@
+# Gradle and Android build outputs
+.gradle/
+.kotlin/
+build/
+captures/
+local.properties
+
+# Signing secrets and built packages
+*.jks
+*.keystore
+keystore.properties
+*.apk
+*.aab
+*.idsig
+
+# IDE and OS files
+.idea/
+*.iml
+.DS_Store

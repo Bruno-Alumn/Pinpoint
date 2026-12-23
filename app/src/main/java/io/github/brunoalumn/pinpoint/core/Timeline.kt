@@ -1,0 +1,153 @@
+package io.github.brunoalumn.pinpoint.core
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+import kotlin.math.tan
+
+/**
+ * Works out where a [trip] along [path] is at every second. Between points it speeds up, cruises
+ * and brakes at the rates of the vehicle; it slows for bends and comes to rest at every halt.
+ */
+class Timeline(path: List<RoutePoint>, private val trip: Trip) {
+    private val n = path.size - 1
+    private val at = DoubleArray(n + 1)
+    private val legOf = IntArray(n)
+
+    // Speed at each point, and the top speed reached on each segment.
+    private val v = DoubleArray(n + 1)
+    private val peak = DoubleArray(n)
+
+    // A halt is the gap between arriving at a point and leaving it.
+    private val arrive = DoubleArray(n + 1)
+    private val leave = DoubleArray(n + 1)
+
+    val meters: Double get() = at[n]
+    val seconds: Double get() = leave[n]
+
+    init {
+        require(trip.fits(path)) { "The trip does not belong to this path" }
+        trip.legs.forEachIndexed { l, leg -> for (i in leg.from until leg.to) legOf[i] = l }
+        for (i in 0 until n) at[i + 1] = at[i] + Geo.distance(path[i].latLng, path[i + 1].latLng)
+
+        for (i in 1 until n) {
+            v[i] = min(limit(i - 1), limit(i))
+            val lateral = listOfNotNull(mode(i - 1).lateral, mode(i).lateral).minOrNull() ?: continue
+            var turn = abs(Geo.bearing(path[i].latLng, path[i + 1].latLng) - Geo.bearing(path[i - 1].latLng, path[i].latLng)) % 360
+            if (turn > 180) turn = 360 - turn
+            if (turn < 3) continue
+            // The radius of the arc that rounds this corner off over at most 12 m either side.
+            val reach = (min(at[i] - at[i - 1], CORNER_M) + min(at[i + 1] - at[i], CORNER_M)) / 4
+            val radius = reach / tan(Math.toRadians(min(turn, 170.0) / 2))
+            v[i] = min(v[i], max(sqrt(lateral * radius), min(CRAWL, v[i])))
+        }
+        for (halt in trip.halts) v[halt.at] = 0.0
+        for (leg in trip.legs) {
+            v[leg.from] = 0.0
+            v[leg.to] = 0.0
+        }
+        for (i in 0 until n) v[i + 1] = min(v[i + 1], sqrt(v[i] * v[i] + 2 * mode(i).accel * length(i)))
+        for (i in n - 1 downTo 0) v[i] = min(v[i], sqrt(v[i + 1] * v[i + 1] + 2 * mode(i).brake * length(i)))
+
+        val halts = trip.halts.groupBy { it.at }.mapValues { (_, h) -> h.sumOf { it.seconds } }
+        leave[0] = halts[0] ?: 0.0
+        for (i in 0 until n) {
+            val a = mode(i).accel
+            val b = mode(i).brake
+            val reachable = sqrt((2 * a * b * length(i) + b * v[i] * v[i] + a * v[i + 1] * v[i + 1]) / (a + b))
+            peak[i] = max(min(limit(i), reachable), max(v[i], v[i + 1]))
+            arrive[i + 1] = leave[i] + speedUp(i) + cruise(i) + slowDown(i)
+            leave[i + 1] = arrive[i + 1] + (halts[i + 1] ?: 0.0)
+        }
+    }
+
+    private fun mode(i: Int) = trip.legs[legOf[i]].mode
+    private fun limit(i: Int) = max(trip.limits[i], SLOWEST)
+    private fun length(i: Int) = at[i + 1] - at[i]
+
+    private fun speedUp(i: Int) = (peak[i] - v[i]) / mode(i).accel
+    private fun slowDown(i: Int) = (peak[i] - v[i + 1]) / mode(i).brake
+    private fun speedUpMeters(i: Int) = (peak[i] * peak[i] - v[i] * v[i]) / (2 * mode(i).accel)
+    private fun slowDownMeters(i: Int) = (peak[i] * peak[i] - v[i + 1] * v[i + 1]) / (2 * mode(i).brake)
+    private fun cruise(i: Int) = max(0.0, length(i) - speedUpMeters(i) - slowDownMeters(i)) / peak[i]
+
+    /** The last point reached at [t]. */
+    private fun pointAt(t: Double): Int {
+        val found = arrive.binarySearch(t)
+        return (if (found >= 0) found else -found - 2).coerceIn(0, n)
+    }
+
+    fun metersAt(t: Double): Double {
+        val i = pointAt(t)
+        if (i == n || t <= leave[i]) return at[i]
+        val dt = t - leave[i]
+        val up = speedUp(i)
+        val flat = up + cruise(i)
+        val a = mode(i).accel
+        val b = mode(i).brake
+        val covered = when {
+            dt < up -> v[i] * dt + a * dt * dt / 2
+            dt < flat -> speedUpMeters(i) + peak[i] * (dt - up)
+            else -> {
+                val left = max(0.0, arrive[i + 1] - t)
+                length(i) - (v[i + 1] * left + b * left * left / 2)
+            }
+        }
+        return at[i] + covered.coerceIn(0.0, length(i))
+    }
+
+    fun speedAt(t: Double): Double {
+        val i = pointAt(t)
+        if (i == n || t < leave[i]) return 0.0
+        val dt = t - leave[i]
+        val up = speedUp(i)
+        return when {
+            dt < up -> v[i] + mode(i).accel * dt
+            dt < up + cruise(i) -> peak[i]
+            else -> v[i + 1] + mode(i).brake * max(0.0, arrive[i + 1] - t)
+        }
+    }
+
+    /** When [m] metres are reached. */
+    fun secondsAt(m: Double): Double {
+        val found = at.binarySearch(m)
+        val i = if (found >= 0) found else -found - 2
+        if (i < 0) return 0.0
+        if (i >= n) return seconds
+        val d = m - at[i]
+        val up = speedUpMeters(i)
+        val down = slowDownMeters(i)
+        val a = mode(i).accel
+        val b = mode(i).brake
+        return when {
+            d < up -> leave[i] + (sqrt(v[i] * v[i] + 2 * a * d) - v[i]) / a
+            d < length(i) - down -> leave[i] + speedUp(i) + (d - up) / peak[i]
+            else -> arrive[i + 1] - (sqrt(v[i + 1] * v[i + 1] + 2 * b * max(0.0, length(i) - d)) - v[i + 1]) / b
+        }
+    }
+
+    /** What someone on this trip would say they are doing, such as "On bus 25". */
+    fun activityAt(t: Double): String {
+        val i = pointAt(t)
+        val leg = trip.legs[legOf[min(i, n - 1)]]
+        if (i < n && t < leave[i]) return when {
+            leg.mode.isRide && leg.from == i -> "Waiting for ${leg.vehicle}"
+            leg.mode.isRide -> "On ${leg.vehicle}, stopped"
+            leg.mode == TravelMode.WALK -> "Waiting to cross"
+            else -> "Waiting at a junction"
+        }
+        return when (leg.mode) {
+            TravelMode.WALK -> "Walking"
+            TravelMode.CYCLE -> "Cycling"
+            TravelMode.DRIVE -> "Driving"
+            else -> "On ${leg.vehicle}"
+        }
+    }
+
+    private companion object {
+        const val CORNER_M = 12.0
+        const val CRAWL = 2.0
+        const val SLOWEST = 0.3
+    }
+}

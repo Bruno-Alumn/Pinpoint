@@ -1,0 +1,58 @@
+package io.github.brunoalumn.pinpoint
+
+import android.content.Intent
+import android.graphics.Color
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.data.ThemeMode
+import io.github.brunoalumn.pinpoint.ui.MainViewModel
+import io.github.brunoalumn.pinpoint.ui.PinpointUi
+import io.github.brunoalumn.pinpoint.ui.theme.PinpointTheme
+
+class MainActivity : ComponentActivity() {
+    private val vm: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        // A rotation redelivers the launch intent; only a fresh start should act on it.
+        if (savedInstanceState == null) vm.onIntent(intent)
+        setContent {
+            val prefs by vm.store.prefs.collectAsStateWithLifecycle()
+            val dark = when (prefs.settings.theme) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.DARK -> true
+                ThemeMode.LIGHT -> false
+            }
+            LaunchedEffect(dark) {
+                val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                enableEdgeToEdge(style, style)
+            }
+            PinpointTheme(dark) { PinpointUi(vm, prefs.settings, dark) }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        vm.onIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vm.onResume()
+    }
+
+    override fun onStop() {
+        vm.saveCamera()
+        super.onStop()
+    }
+}

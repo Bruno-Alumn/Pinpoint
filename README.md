@@ -1,0 +1,210 @@
+<div align="center">
+
+<img src="docs/media/icon.png" width="128" height="128" alt="Pinpoint app icon">
+
+# Pinpoint
+
+**Be anywhere, without the ads.**
+
+Set your Android phone's location to any place, walk it around with a joystick, or send it along a real route by foot, bike, car or bus.
+
+<a href="https://github.com/Bruno-Alumn/Pinpoint/releases/latest"><img src="https://img.shields.io/badge/Download_for_Android-155FE6?style=for-the-badge&logo=android&logoColor=white" alt="Download Pinpoint for Android" height="36"></a>
+
+<a href="https://github.com/Bruno-Alumn/Pinpoint/releases/latest"><img src="https://img.shields.io/github/v/release/Bruno-Alumn/Pinpoint?style=flat-square&color=155FE6&label=release" alt="Latest release"></a>
+<img src="https://img.shields.io/badge/Android-8.0%2B-1f2937?style=flat-square&logo=android&logoColor=white" alt="Android 8.0 or later">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2774c8?style=flat-square" alt="GPL-3.0 license"></a>
+
+[Features](#features) · [Install](#install) · [Using Pinpoint](#using-pinpoint) · [Troubleshooting](#troubleshooting) · [Privacy](#privacy) · [Contribute](#contribute)
+
+</div>
+
+---
+
+Pinpoint is a mock location app for testing, demos and privacy. Search for a
+place or paste a map link, tap **Teleport here**, and every app on the phone
+sees you there. Ask for directions and it makes the whole journey for you, down
+to the wait at the bus stop. There are no ads, no accounts and no API keys.
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/media/home-dark.png">
+    <img src="docs/media/home-light.png" width="340" alt="Pinpoint showing directions across San Sebastian: a start and a destination at the top, the suggested route drawn on the map, and a panel with Drive, Transit, Walk and Cycle above the suggestions and a Start button.">
+  </picture>
+</div>
+
+## Features
+
+**Go to a place**
+
+- Search by name or address, or paste decimal coordinates, degrees and minutes, or a `geo:` or Google Maps link.
+- Share a place from Google Maps to Pinpoint and it opens on the map.
+- Switch between a standard, dark, satellite and terrain map. Tiles you have seen stay available offline.
+- Keep favorites and recent places, and toggle the last one from a Quick Settings tile.
+
+**Get there like a person would**
+
+- Suggested routes for driving, public transport, walking and cycling, with alternatives where they exist.
+- Drives follow the speed of each road, slow for corners and wait at some junctions.
+- Public transport follows real timetables: walk to the stop, wait, ride line by line, pause at every stop on the way.
+- Or hold any steady speed from 1 to 200 km/h.
+
+**Draw your own way**
+
+- Tap to add stops, drag to move them, and snap them to roads and paths.
+- Play once, loop or ping-pong, with the distance and time left.
+- Import and export GPX, including recorded elevation.
+
+**Steer by hand**
+
+- A joystick floats over other apps, with speeds from walking to driving.
+- Lock the direction to keep moving, or shrink the stick to a dot at the edge.
+
+## Install
+
+1. Download `Pinpoint-<version>.apk` from the
+   [latest release](https://github.com/Bruno-Alumn/Pinpoint/releases/latest).
+2. Open the APK and allow your browser or file manager to install apps when Android asks.
+3. Open **Pinpoint** and tap **Open Developer Options**, then choose Pinpoint under **Select mock location app**.
+
+Pinpoint runs on Android 8.0 or later and needs no root.
+
+> **A note about signing:** Releases are signed with one private release key, so updates install in place and keep your places and routes. Android warns about apps from outside a store the first time you install one.
+
+## Using Pinpoint
+
+1. **Turn on Developer options.** In Android's **Settings › About phone**, tap **Build number** seven times. You only do this once.
+2. **Pick a place.** Search, or tap the map.
+3. **Tap Teleport here.** Pinpoint keeps your location there, also with the screen off, until you tap **Stop**.
+
+| Action | What it does |
+|:--|:--|
+| Tap **Directions** on a pin, or in **Route** | Suggests ways to get there by car, public transport, foot or bike |
+| Tap **Start** on a suggestion | Sets off right away at a realistic pace |
+| Tap **Options** on a suggestion | Opens it as a route, to change its pace, save it or export it |
+| Tap the map in **Route** | Adds a stop. Tap a stop to select it, or drag it to move it |
+| Tap the gamepad button | Shows or hides the floating joystick |
+| Tap the lock on the joystick | Keeps moving in the same direction |
+| Tap **Pause** on a pin | Gives apps your real location until you resume |
+| Tap **Pause** on a route | Stands still where you are |
+
+Accuracy, altitude, small natural movements and update intervals are in **Settings**.
+
+## Troubleshooting
+
+<details>
+<summary><strong>An app still shows my real location</strong></summary>
+
+Close that app fully and open it again, since many keep the last position for a while. Also check that Pinpoint is still chosen under **Developer options › Select mock location app**. Some apps check whether a location is mocked and refuse it. Pinpoint does not hide that from them.
+</details>
+
+<details>
+<summary><strong>My location stays wrong after stopping</strong></summary>
+
+Android hands out the last known position until a new one arrives. Go near a window or outdoors for a moment, or open a map app to ask for a fresh fix. If you chose another mock location app while Pinpoint was running, choose Pinpoint again once so it can clean up after itself.
+</details>
+
+<details>
+<summary><strong>The movement stops when the screen is off</strong></summary>
+
+Some phones pause background apps. Open Android's **Settings › Apps › Pinpoint › Battery** and choose **Unrestricted**.
+</details>
+
+<details>
+<summary><strong>No public transport is suggested</strong></summary>
+
+Suggestions depend on the agency publishing an open timetable, and on something running at this hour. [Transitous](https://transitous.org/sources/) lists what is covered. Over short distances walking is often quicker, and then no ride is offered.
+</details>
+
+<details>
+<summary><strong>The driving time is shorter than in Google Maps</strong></summary>
+
+Pinpoint knows the usual speed of each road and adds waits at some junctions, but it has no live traffic.
+</details>
+
+## Privacy
+
+Pinpoint has no accounts, analytics, ads or tracking, and there is no Pinpoint
+server. Favorites, routes and history stay on your phone.
+
+To show maps and find places it talks to these public services, which see your
+IP address and the area, search or route you asked for:
+
+| Service | Used for |
+|:--|:--|
+| OpenStreetMap, OpenTopoMap, Esri | Map tiles for the layer you are looking at |
+| Nominatim | Search, and the name of a place you tap |
+| OSRM, FOSSGIS | Routes for driving, walking and cycling |
+| Transitous | Public transport journeys, only when you choose **Transit** |
+| Terrain Tiles on AWS | Ground height, while automatic altitude is on |
+| Google | Only to open a shortened Google Maps link that you share |
+
+### Permissions
+
+| Permission | Why it's needed |
+|:--|:--|
+| **Mock location** (`ACCESS_MOCK_LOCATION`) | Lets you choose Pinpoint in Developer options. Nothing is mocked until you do. |
+| **Notifications** (`POST_NOTIFICATIONS`) | Shows what is being mocked, with **Pause** and **Stop**. |
+| **Display over other apps** (`SYSTEM_ALERT_WINDOW`, optional) | Floats the joystick. Asked for when you first open it. |
+| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Finds you on the map when you tap **My location**. Asked for then, and used for nothing else. |
+| **Foreground service, stay awake** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `WAKE_LOCK`) | Keeps the location in place, and moving, with the screen off. |
+| **Internet** (`INTERNET`) | Maps, search and routes from the services above. |
+
+## Contribute
+
+- **Found something broken?** [Open an issue](https://github.com/Bruno-Alumn/Pinpoint/issues/new) with your phone model, Android version and what happened.
+- **Want to help?** Fork the repository, run the unit tests, and open a pull request against `main`. Say what you changed and what you tested it on.
+
+Much of Pinpoint was built with AI coding agents, then compiled, tested and
+exercised on an Android emulator before merging.
+
+<details>
+<summary><strong>Build from source</strong></summary>
+<br>
+
+Requires JDK 21 and the Android SDK (compileSdk 36, minSdk 26).
+
+```sh
+git clone https://github.com/Bruno-Alumn/Pinpoint.git
+cd Pinpoint
+./gradlew testDebugUnitTest assembleDebug
+```
+
+For a signed release APK, create a local `keystore.properties` (gitignored) with
+`storeFile`, `storePassword`, `keyAlias` and `keyPassword`, then run
+`./gradlew assembleRelease`.
+
+</details>
+
+<details>
+<summary><strong>Architecture</strong></summary>
+<br>
+
+| Package | Contents |
+|:--|:--|
+| `core` | Plain Kotlin: coordinates, GPX, joystick physics, the route simulator and trip timelines |
+| `mock` | The session, the foreground service that feeds Android, the joystick overlay and the tile |
+| `map` | The Compose tile map: gestures, loading, caching and drawing |
+| `net` | Search, routing, public transport and elevation |
+| `data`, `ui` | Storage on the phone, and the screens |
+
+`MockSession` holds what is being mocked. The app, notification, tile and
+joystick all act on it, and the service asks it for a position on every tick.
+
+A suggested route carries a `Trip`: a speed limit for each segment and a list of
+halts. `Timeline` turns that into a position for every second, with the
+acceleration and braking of the vehicle and a speed for each bend. For public
+transport, `TripBuilder` picks speeds and waits that meet the timetable at every
+stop. Routers do not report traffic lights, so waits at junctions are estimated.
+
+The dark map is the standard one, recolored on the phone, so both share one
+cache of about 30 MB.
+
+</details>
+
+---
+
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. Public transport data from the [sources of Transitous](https://transitous.org/sources/).
+
+**GPL-3.0:** © 2026 Bruno-Alumn. See [LICENSE](LICENSE).
+
+<sub>More apps by Bruno-Alumn: [SolStream](https://github.com/Bruno-Alumn/SolStream) · [Tuckaway](https://github.com/Bruno-Alumn/Tuckaway) · [ThockBox](https://github.com/Bruno-Alumn/ThockBox) · [Rinsewrite](https://github.com/Bruno-Alumn/Rinsewrite) · [TailClip](https://github.com/Bruno-Alumn/TailClip) · [AutoHotspot](https://github.com/Bruno-Alumn/AutoHotspot)</sub>

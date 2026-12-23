@@ -1,0 +1,211 @@
+package io.github.brunoalumn.pinpoint.net
+
+import io.github.brunoalumn.pinpoint.core.Call
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.PlannedTrip
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.TravelMode
+import io.github.brunoalumn.pinpoint.core.TripBuilder
+import io.github.brunoalumn.pinpoint.core.TripLeg
+import io.github.brunoalumn.pinpoint.data.TravelProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+enum class DirectionsMode(val label: String, val kmh: Double) {
+    DRIVE("Drive", 60.0), TRANSIT("Transit", 20.0), WALK("Walk", 5.0), CYCLE("Cycle", 20.0)
+}
+
+/** One suggested way to get there. */
+class Suggestion(
+    val mode: DirectionsMode,
+    val planned: PlannedTrip,
+    /** The streets that set this way apart. Empty for public transport. */
+    val via: String = "",
+    /** Local times at both ends, for journeys tied to a timetable. */
+    val departs: String? = null,
+    val arrives: String? = null,
+) {
+    val meters: Double get() = planned.timeline.meters
+    val seconds: Double get() = planned.timeline.seconds
+}
+
+/**
+ * Suggested routes between two places. Streets come from the same OSRM servers as road snapping,
+ * public transport from Transitous, which gathers the open timetables of agencies worldwide.
+ */
+class Directions(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 20_000).decodeToString() }) {
+
+    /** Best first, or empty when there is no way. Throws [IOException] when offline. */
+    suspend fun suggest(from: LatLng, to: LatLng, mode: DirectionsMode): List<Suggestion> {
+        val url = when (mode) {
+            DirectionsMode.TRANSIT -> "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}"
+            else -> "${RoutePlanner.server(profile(mode))}/${from.lng},${from.lat};${to.lng},${to.lat}" +
+                "?overview=full&geometries=geojson&alternatives=2&annotations=speed&steps=true"
+        }
+        val body = try {
+            fetch(url)
+        } catch (e: HttpStatusException) {
+            // OSRM answers 400 when no road connects the two.
+            if (e.code == 400) return emptyList() else throw e
+        }
+        return withContext(Dispatchers.Default) {
+            try {
+                if (mode == DirectionsMode.TRANSIT) transit(body) else roads(body, mode)
+            } catch (e: SerializationException) {
+                throw IOException("Unexpected answer", e)
+            } catch (e: DateTimeException) {
+                throw IOException("Unexpected answer", e)
+            }
+        }
+    }
+
+    private fun profile(mode: DirectionsMode) = when (mode) {
+        DirectionsMode.WALK -> TravelProfile.FOOT
+        DirectionsMode.CYCLE -> TravelProfile.BIKE
+        else -> TravelProfile.CAR
+    }
+
+    private fun roads(body: String, mode: DirectionsMode): List<Suggestion> {
+        val travel = when (mode) {
+            DirectionsMode.WALK -> TravelMode.WALK
+            DirectionsMode.CYCLE -> TravelMode.CYCLE
+            else -> TravelMode.DRIVE
+        }
+        return JSON.decodeFromString<RoadAnswer>(body).routes.mapNotNull { route ->
+            val points = route.geometry.coordinates.mapNotNull(::point)
+            val junctions = route.legs.flatMap { it.steps }.flatMap { it.intersections }
+                .filter { it.bearings.size >= 4 }.mapNotNullTo(HashSet()) { point(it.location) }
+            val planned = TripBuilder().apply {
+                road(travel, points, route.legs.flatMap { it.annotation.speed }, junctions)
+            }.build() ?: return@mapNotNull null
+            Suggestion(mode, planned, route.legs.firstOrNull()?.summary.orEmpty())
+        }.sortedBy { it.seconds }
+    }
+
+    private fun point(c: List<Double>) = if (c.size >= 2 && Geo.isValid(c[1], c[0])) RoutePoint(c[1], c[0]) else null
+
+    private fun transit(body: String): List<Suggestion> = JSON.decodeFromString<TransitAnswer>(body).itineraries
+        .mapNotNull(::journey)
+        .distinctBy { s -> s.departs to s.planned.trip.legs.map { it.vehicle } }
+        .take(4)
+
+    private fun journey(i: Itinerary): Suggestion? {
+        val start = Instant.parse(i.startTime)
+        fun seconds(time: String) = (Instant.parse(time).epochSecond - start.epochSecond).toDouble()
+        val builder = TripBuilder()
+        for (leg in i.legs) {
+            // A journey with a leg Pinpoint cannot travel, such as a flight, is left out.
+            val mode = MODES[leg.mode] ?: return null
+            val line = decode(leg.legGeometry.points, leg.legGeometry.precision).ifEmpty { listOf(leg.from.point, leg.to.point) }
+            val departs = seconds(leg.startTime)
+            val arrives = seconds(leg.endTime)
+            if (mode == TravelMode.WALK) {
+                builder.walk(line, departs, arrives)
+                continue
+            }
+            val calls = leg.intermediateStops.orEmpty().map {
+                val arrival = seconds(it.arrival ?: it.departure ?: return null)
+                Call(it.point.latLng, arrival, it.departure?.let(::seconds) ?: arrival)
+            }
+            val template = TripLeg(
+                mode, 0, 0,
+                line = leg.displayName ?: leg.routeShortName, towards = leg.headsign, board = leg.from.name, alight = leg.to.name,
+                stops = calls.size + 1, color = leg.routeColor?.toIntOrNull(16), departs = clock(leg.startTime, leg.from.tz),
+            )
+            builder.ride(template, line, departs, arrives, calls)
+        }
+        val planned = builder.build() ?: return null
+        if (planned.trip.legs.none { it.mode.isRide }) return null
+        return Suggestion(
+            DirectionsMode.TRANSIT, planned,
+            departs = clock(i.startTime, i.legs.first().from.tz), arrives = clock(i.endTime, i.legs.last().to.tz),
+        )
+    }
+
+    private fun clock(time: String, zone: String?): String {
+        val at = zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneId.systemDefault()
+        return ZonedDateTime.ofInstant(Instant.parse(time), at).format(CLOCK)
+    }
+
+    companion object {
+        private const val TRANSIT = "https://api.transitous.org/api/v5/plan"
+        private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
+        private val JSON = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+        private val MODES = mapOf(
+            "WALK" to TravelMode.WALK, "BUS" to TravelMode.BUS, "COACH" to TravelMode.BUS, "TRAM" to TravelMode.TRAM,
+            "SUBWAY" to TravelMode.METRO, "SUBURBAN" to TravelMode.TRAIN, "RAIL" to TravelMode.TRAIN,
+            "REGIONAL_RAIL" to TravelMode.TRAIN, "REGIONAL_FAST_RAIL" to TravelMode.TRAIN,
+            "HIGHSPEED_RAIL" to TravelMode.TRAIN, "LONG_DISTANCE" to TravelMode.TRAIN, "NIGHT_RAIL" to TravelMode.TRAIN,
+            "FERRY" to TravelMode.FERRY, "FUNICULAR" to TravelMode.CABLE, "AERIAL_LIFT" to TravelMode.CABLE,
+        )
+
+        /** Google's polyline encoding, with a variable number of decimals. */
+        internal fun decode(text: String, precision: Int): List<RoutePoint> {
+            var scale = 1.0
+            repeat(precision) { scale *= 10 }
+            val out = ArrayList<RoutePoint>()
+            var i = 0
+            fun next(): Long {
+                var value = 0L
+                var shift = 0
+                while (i < text.length) {
+                    val c = text[i++].code - 63
+                    value = value or ((c and 0x1f).toLong() shl shift)
+                    shift += 5
+                    if (c < 0x20) break
+                }
+                return if (value and 1L != 0L) (value shr 1).inv() else value shr 1
+            }
+            var lat = 0L
+            var lng = 0L
+            while (i < text.length) {
+                lat += next()
+                lng += next()
+                if (Geo.isValid(lat / scale, lng / scale)) out += RoutePoint(lat / scale, lng / scale)
+            }
+            return out
+        }
+    }
+
+    @Serializable private class RoadAnswer(val routes: List<Road> = emptyList())
+    @Serializable private class Road(val geometry: Line, val legs: List<RoadLeg> = emptyList())
+    @Serializable private class Line(val coordinates: List<List<Double>> = emptyList())
+    @Serializable private class RoadLeg(val summary: String = "", val steps: List<Step> = emptyList(), val annotation: Annotation = Annotation())
+    @Serializable private class Annotation(val speed: List<Double> = emptyList())
+    @Serializable private class Step(val intersections: List<Intersection> = emptyList())
+    @Serializable private class Intersection(val location: List<Double> = emptyList(), val bearings: List<Int> = emptyList())
+
+    @Serializable private class TransitAnswer(val itineraries: List<Itinerary> = emptyList())
+    @Serializable private class Itinerary(val startTime: String, val endTime: String, val legs: List<Leg> = emptyList())
+    @Serializable private class Leg(
+        val mode: String,
+        val from: Stop,
+        val to: Stop,
+        val startTime: String,
+        val endTime: String,
+        val headsign: String? = null,
+        val routeColor: String? = null,
+        val routeShortName: String? = null,
+        val displayName: String? = null,
+        val intermediateStops: List<Stop>? = null,
+        val legGeometry: Encoded,
+    )
+    @Serializable private class Stop(
+        val name: String = "", val lat: Double, val lon: Double, val tz: String? = null,
+        val arrival: String? = null, val departure: String? = null,
+    ) {
+        val point: RoutePoint get() = RoutePoint(lat, lon)
+    }
+    @Serializable private class Encoded(val points: String = "", val precision: Int = 6)
+}

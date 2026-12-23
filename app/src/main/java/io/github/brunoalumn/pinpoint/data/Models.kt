@@ -1,0 +1,122 @@
+package io.github.brunoalumn.pinpoint.data
+
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.Trip
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class ThemeMode { SYSTEM, DARK, LIGHT }
+
+@Serializable
+enum class MapLayer { STANDARD, DARK, SATELLITE, TERRAIN }
+
+@Serializable
+enum class Units { METRIC, IMPERIAL }
+
+/** Who the road snapping plans for, and the pace that goes with it. */
+@Serializable
+enum class TravelProfile(val label: String, val defaultKmh: Double) {
+    FOOT("Walk", 5.0),
+    BIKE("Cycle", 20.0),
+    CAR("Drive", 60.0),
+}
+
+/** The four paces shared by the joystick and the route player. */
+enum class Pace(val label: String, val kmh: Double) {
+    WALK("Walk", 5.0),
+    JOG("Jog", 10.0),
+    CYCLE("Cycle", 20.0),
+    DRIVE("Drive", 60.0);
+
+    companion object {
+        fun nearest(kmh: Double): Pace = when {
+            kmh <= 7 -> WALK
+            kmh <= 14 -> JOG
+            kmh <= 35 -> CYCLE
+            else -> DRIVE
+        }
+    }
+}
+
+@Serializable
+data class Place(
+    val id: String,
+    val name: String,
+    val at: LatLng,
+    val savedAt: Long = 0,
+)
+
+@Serializable
+data class SavedRoute(
+    val id: String,
+    val name: String,
+    /** Stops placed by hand. Empty for an imported track. */
+    val stops: List<RoutePoint> = emptyList(),
+    /** An imported track, kept as recorded. Hand-placed stops continue from its end. */
+    val track: List<RoutePoint> = emptyList(),
+    /** The full line to travel: the track, then the (possibly snapped) legs between stops. */
+    val path: List<RoutePoint>,
+    val snap: Boolean = false,
+    val profile: TravelProfile = TravelProfile.FOOT,
+    val loop: LoopMode = LoopMode.ONCE,
+    val speedKmh: Double = 5.0,
+    val savedAt: Long = 0,
+    /** How a suggested route is travelled. Null for hand-made and imported ones. */
+    val trip: Trip? = null,
+    /** Follows [trip] when there is one, instead of holding [speedKmh]. */
+    val realistic: Boolean = true,
+) {
+    val realisticTrip: Trip? get() = trip?.takeIf { realistic && it.fits(path) }
+}
+
+/** One past session: a place, or a route when [route] is set. */
+@Serializable
+data class HistoryEntry(
+    val id: String,
+    val name: String,
+    val at: LatLng,
+    val usedAt: Long,
+    val route: SavedRoute? = null,
+)
+
+@Serializable
+data class Library(
+    val favorites: List<Place> = emptyList(),
+    val routes: List<SavedRoute> = emptyList(),
+    val history: List<HistoryEntry> = emptyList(),
+)
+
+@Serializable
+data class Settings(
+    val theme: ThemeMode = ThemeMode.SYSTEM,
+    /** Null follows the theme: Dark in dark mode, Standard in light mode. */
+    val layer: MapLayer? = null,
+    val units: Units = Units.METRIC,
+    val accuracyM: Double = 5.0,
+    val autoAltitude: Boolean = true,
+    val altitudeM: Double = 0.0,
+    val jitter: Boolean = true,
+    val stillIntervalMs: Long = 1000,
+    val movingIntervalMs: Long = 500,
+)
+
+@Serializable
+data class CameraPosition(val center: LatLng, val zoom: Double)
+
+@Serializable
+data class JoystickPrefs(
+    val x: Int? = null,
+    val y: Int? = null,
+    val speedKmh: Double = 5.0,
+    val collapsed: Boolean = false,
+)
+
+@Serializable
+data class Prefs(
+    val settings: Settings = Settings(),
+    val lastPlace: Place? = null,
+    val camera: CameraPosition? = null,
+    val joystick: JoystickPrefs = JoystickPrefs(),
+)

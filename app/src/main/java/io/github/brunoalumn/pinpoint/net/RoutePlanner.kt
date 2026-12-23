@@ -1,0 +1,76 @@
+package io.github.brunoalumn.pinpoint.net
+
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.data.TravelProfile
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import java.io.IOException
+
+/** The line through a set of stops, and whether it follows real roads. */
+data class PlannedPath(val points: List<RoutePoint>, val snapped: Boolean)
+
+/** Road routing on public OSRM servers, with straight lines when they cannot be reached. */
+class RoutePlanner(private val fetch: suspend (String) -> String = { Http.get(it).decodeToString() }) {
+    // Undo, reverse and speed changes ask for routes that were just answered.
+    private val answers = object : LinkedHashMap<String, List<RoutePoint>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<String, List<RoutePoint>>) = size > 24
+    }
+
+    suspend fun plan(stops: List<RoutePoint>, profile: TravelProfile, snap: Boolean): PlannedPath {
+        if (stops.size < 2) return PlannedPath(stops, false)
+        if (!snap || stops.size > MAX_STOPS) return PlannedPath(straight(stops), false)
+        return try {
+            PlannedPath(snap(stops, profile), true)
+        } catch (_: IOException) {
+            PlannedPath(straight(stops), false)
+        }
+    }
+
+    private suspend fun snap(stops: List<RoutePoint>, profile: TravelProfile): List<RoutePoint> {
+        val coordinates = stops.joinToString(";") { "${it.lng},${it.lat}" }
+        val url = "${server(profile)}/$coordinates?overview=full&geometries=geojson"
+        synchronized(answers) { answers[url] }?.let { return it }
+        val body = fetch(url)
+        val answer = try {
+            JSON.decodeFromString<Answer>(body)
+        } catch (e: SerializationException) {
+            throw IOException("Unexpected answer", e)
+        }
+        val line = answer.routes.firstOrNull()?.geometry?.coordinates.orEmpty()
+            .mapNotNull { c -> if (c.size >= 2 && Geo.isValid(c[1], c[0])) RoutePoint(c[1], c[0]) else null }
+        if (line.size < 2) throw IOException("No route")
+        synchronized(answers) { answers[url] = line }
+        return line
+    }
+
+    companion object {
+        private const val MAX_STOPS = 100
+        private val JSON = Json { ignoreUnknownKeys = true }
+
+        // The project-osrm.org demo server only knows car routes: it accepts foot and bike in
+        // the URL but answers with driving directions. FOSSGIS runs OSRM with real profiles.
+        fun server(profile: TravelProfile): String = when (profile) {
+            TravelProfile.CAR -> "https://router.project-osrm.org/route/v1/driving"
+            TravelProfile.BIKE -> "https://routing.openstreetmap.de/routed-bike/route/v1/driving"
+            TravelProfile.FOOT -> "https://routing.openstreetmap.de/routed-foot/route/v1/driving"
+        }
+
+        fun straight(stops: List<RoutePoint>): List<RoutePoint> = buildList {
+            stops.forEachIndexed { i, stop ->
+                if (i > 0) Geo.between(stops[i - 1].latLng, stop.latLng).forEach { add(RoutePoint(it.lat, it.lng)) }
+                add(stop)
+            }
+        }
+    }
+
+    @Serializable
+    private class Answer(val routes: List<Route> = emptyList())
+
+    @Serializable
+    private class Route(val geometry: Line)
+
+    @Serializable
+    private class Line(val coordinates: List<List<Double>> = emptyList())
+}
