@@ -48,6 +48,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -63,6 +64,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
@@ -70,14 +73,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
@@ -87,17 +98,21 @@ import io.github.brunoalumn.pinpoint.map.LiveMarker
 import io.github.brunoalumn.pinpoint.map.MapGestureListener
 import io.github.brunoalumn.pinpoint.map.MapMarkers
 import io.github.brunoalumn.pinpoint.map.MapView
-import io.github.brunoalumn.pinpoint.map.credit
+import io.github.brunoalumn.pinpoint.map.RealMarker
+import io.github.brunoalumn.pinpoint.map.credits
 import io.github.brunoalumn.pinpoint.map.isDark
 import io.github.brunoalumn.pinpoint.map.label
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.mock.RunState
+import io.github.brunoalumn.pinpoint.ui.theme.extra
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
+private val LocationPermissions = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+
 @Composable
-fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
+fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp? = null) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -113,14 +128,15 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
     val location = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted.values.any { it }) vm.findMe()
     }
+    // The blue dot is worth asking for once. After that, only the button asks.
+    val firstAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.real.start() }
+    LaunchedEffect(Unit) { if (vm.shouldAskLocation()) firstAsk.launch(LocationPermissions) }
+    val real by vm.real.fix.collectAsStateWithLifecycle()
     val locate = {
-        if (!vm.centerOnMock()) {
-            val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-            if (coarse == PackageManager.PERMISSION_GRANTED) {
-                vm.findMe()
-            } else {
-                location.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION))
-            }
+        // A second tap goes from the mock position to the real one.
+        val shown = mock.injecting && vm.following && vm.centerOnReal()
+        if (!shown && !vm.centerOnMock()) {
+            if (vm.real.allowed) vm.findMe() else location.launch(LocationPermissions)
         }
     }
 
@@ -158,7 +174,9 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val glass = rememberLayerBackdrop()
+    val busy = layer == MapLayer.SATELLITE || layer == MapLayer.TERRAIN || layer.isDark != MaterialTheme.extra.dark
+    CompositionLocalProvider(LocalGlass provides Glass(glass, busy)) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = LocalLayoutDirection.current
@@ -168,7 +186,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
         // The map stays put when the keyboard of another screen opens on top of it.
         val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
         var panel by remember { mutableStateOf(0.dp) }
-        val panelWidth = if (wide) sidePaneWidth(maxWidth) else maxWidth - start - end - 24.dp
+        val panelWidth = if (wide) sidePaneWidth(maxWidth, hinge) - (if (hinge != null) start else 0.dp) else maxWidth - start - end - 24.dp
 
         // The crosshair glides with the panel instead of jumping when its height changes.
         val coverage = with(density) { (if (wide) bottom else panel + bottom + 12.dp).toPx() }
@@ -212,16 +230,18 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
                 building = mock.building?.outline.orEmpty(),
                 pin = vm.pin?.at?.takeIf { vm.tab == PanelTab.PIN },
                 crosshair = vm.tab == PanelTab.PIN && vm.pin == null && !vm.following,
+                you = real?.let { RealMarker(it.at, it.accuracyM, live = !mock.injecting) },
             ),
             live = { live.value },
             listener = listener,
-            modifier = Modifier.fillMaxSize(),
+            // A layer of its own, so the glass reuses the drawn map instead of drawing it again.
+            modifier = Modifier.fillMaxSize().layerBackdrop(glass).graphicsLayer(),
         )
 
-        val scrim = MaterialTheme.colorScheme.background
+        val scrim = if (layer.isDark) Color(0xFF111316) else Color(0xFFF6F5F2)
         Box(
             Modifier.fillMaxWidth().height(top + 20.dp)
-                .background(Brush.verticalGradient(listOf(scrim.copy(alpha = 0.85f), scrim.copy(alpha = 0f)))),
+                .background(Brush.verticalGradient(listOf(scrim.copy(alpha = 0.7f), scrim.copy(alpha = 0f)))),
         )
 
         val bar = Modifier.padding(start = start + 12.dp, end = end + 12.dp, top = top + 8.dp)
@@ -245,32 +265,42 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
         }
 
         // BottomEnd on wide/square foldables keeps Layers/Joystick/Locate within easy right-thumb reach.
-        Column(
+        Panel(
             Modifier.align(Alignment.BottomEnd)
                 .padding(end = end + 12.dp, bottom = if (wide) bottom + 16.dp else panel + bottom + 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            shape = RoundedCornerShape(24.dp),
         ) {
-            MapButton(Icons.Rounded.Layers, "Map layers", { layersOpen = true })
-            MapButton(Icons.Rounded.SportsEsports, "Joystick", vm::toggleJoystick, on = mock.joystick.visible)
-            Box(contentAlignment = Alignment.Center) {
-                MapButton(Icons.Rounded.MyLocation, if (mock.injecting) "Center on mock location" else "My location", locate, on = vm.following && mock.injecting)
-                if (vm.locating) CircularProgressIndicator(Modifier.size(40.dp), strokeWidth = 2.dp)
+            Column {
+                MapButton(Icons.Rounded.Layers, "Map layers", { layersOpen = true })
+                MapButton(Icons.Rounded.SportsEsports, "Joystick", vm::toggleJoystick, on = mock.joystick.visible)
+                Box(contentAlignment = Alignment.Center) {
+                    MapButton(
+                        Icons.Rounded.MyLocation,
+                        if (!mock.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
+                        locate, on = vm.following && mock.injecting,
+                    )
+                    if (vm.locating) CircularProgressIndicator(Modifier.size(36.dp), strokeWidth = 2.dp)
+                }
             }
         }
 
-        val uri = LocalUriHandler.current
-        val credit = layer.credit
+        val links = TextLinkStyles(SpanStyle())
         Text(
-            credit.text,
+            buildAnnotatedString {
+                layer.credits.forEachIndexed { i, credit ->
+                    if (i > 0) append(" ")
+                    withLink(LinkAnnotation.Url(credit.url, links)) { append(credit.text) }
+                }
+            },
             Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = if (wide) panelWidth + start + 24.dp else start + 14.dp, bottom = if (wide) bottom + 6.dp else panel + bottom + 18.dp, end = 76.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background((if (layer.isDark) Color(0xFF0B0D12) else Color.White).copy(alpha = 0.72f))
-                .clickable { uri.openUri(credit.url) }
-                .padding(horizontal = 6.dp, vertical = 2.dp),
-            fontSize = 10.sp, lineHeight = 13.sp,
-            color = if (layer.isDark) Color(0xFFB4BCCB) else Color(0xFF3B4252),
+                .padding(start = if (wide) panelWidth + start + 24.dp else start + 20.dp, bottom = if (wide) bottom + 8.dp else panel + bottom + 18.dp, end = 68.dp),
+            style = TextStyle(
+                fontSize = 10.sp, lineHeight = 13.sp,
+                color = if (layer.isDark) Color(0xFFA9B0BD) else Color(0xFF5C616B),
+                // Readable on any map without a box behind it.
+                shadow = Shadow(scrim, blurRadius = 6f),
+            ),
         )
 
         Panel(
@@ -282,11 +312,11 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
                 if (vm.directionsOpen) DirectionsPanel(vm, settings) else if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings) else RoutePanel(vm, mock, settings)
             }
         }
-    }
+    } }
 
     if (layersOpen) LayerSheet(settings.layer, onDismiss = { layersOpen = false }) { choice ->
         vm.updateSettings { it.copy(layer = choice) }
@@ -336,15 +366,15 @@ private fun rememberLiveMarker(mock: MockState, intervalMs: Long): androidx.comp
 }
 
 @Composable
-private fun SearchBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(54.dp), RoundedCornerShape(18.dp)) {
+private fun SearchBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(54.dp), RoundedCornerShape(27.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Row(
-            Modifier.weight(1f).height(54.dp).clickable(role = Role.Button) { vm.screen = Screen.SEARCH }.padding(start = 16.dp),
+            Modifier.weight(1f).height(54.dp).clickable(role = Role.Button) { vm.screen = Screen.SEARCH }.padding(start = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Search, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "Search or paste a location",
+                "Search or paste a place",
                 Modifier.padding(start = 12.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
@@ -370,7 +400,7 @@ private fun LayerSheet(selected: MapLayer?, onDismiss: () -> Unit, onSelect: (Ma
             MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
         }
         Text(
-            "Auto follows the theme: Dark at night, Standard by day.",
+            "Auto follows the theme.",
             Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -385,7 +415,7 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
 ) {
     Canvas(
         Modifier.fillMaxWidth().height(60.dp).clip(MaterialTheme.shapes.small)
-            .border(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small),
+            .border(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
     ) {
         if (layer == null) {
             preview(MapLayer.DARK)
@@ -409,8 +439,8 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
 /** A small abstract of each layer's look: ground, water, a park and two roads. */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.preview(layer: MapLayer) {
     val c = when (layer) {
-        MapLayer.STANDARD -> listOf(0xFFF2EFE9, 0xFFAAD3DF, 0xFFC8E3B8, 0xFFFFFFFF, 0xFFF6C878)
-        MapLayer.DARK -> listOf(0xFF14161B, 0xFF1D3440, 0xFF1C2B1A, 0xFF3A3F4B, 0xFF6B5423)
+        MapLayer.STANDARD -> listOf(0xFFF6F5F2, 0xFFB9DDF0, 0xFFDCEDD0, 0xFFFFFFFF, 0xFFFFE0A0)
+        MapLayer.DARK -> listOf(0xFF17191E, 0xFF0F2A3D, 0xFF1A261F, 0xFF31353E, 0xFF4A4B4E)
         MapLayer.SATELLITE -> listOf(0xFF4C5A3C, 0xFF1B3346, 0xFF2F4527, 0xFF9A927E, 0xFFB9B09A)
         MapLayer.TERRAIN -> listOf(0xFFE3E8CF, 0xFF9CC7E0, 0xFFB5D29A, 0xFFB98A5A, 0xFFE07A3C)
     }.map { Color(it) }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -50,6 +51,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
@@ -148,6 +151,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
+    val real = graph.realLocation
+
+    /** A first start has no last view to return to, so it opens on the real location once that is known. */
+    private var homing = store.prefs.value.camera == null && underway == null
+
     var screen by mutableStateOf(Screen.MAP)
     var tab by mutableStateOf(PanelTab.PIN)
         private set
@@ -223,8 +231,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // Lifecycle
 
+    init {
+        viewModelScope.launch {
+            val first = real.fix.filterNotNull().first()
+            if (homing && pin == null && !session.state.value.active) map.flyTo(first.at, 15.0)
+            homing = false
+        }
+    }
+
+    /** True once, on the first start without the location permission. */
+    fun shouldAskLocation(): Boolean {
+        if (real.allowed || store.prefs.value.askedLocation) return false
+        store.updatePrefs { it.copy(askedLocation = true) }
+        return true
+    }
+
+    fun onStop() = real.stop()
+
     fun onResume() {
         access.refresh()
+        real.start()
         if (joystickWaiting) {
             joystickWaiting = false
             if (access.canDrawOverlays()) toggleJoystick()
@@ -326,9 +352,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             say("Choose Pinpoint as the mock location app first")
             return
         }
-        following = false
-        if (pin?.at == at) pin = null
-        if (linger) map.flyTo(at, map.zoom.coerceAtLeast(18.0))
+        // Glides over and stays with it, so the panel can fold down to what is going on.
+        map.flyTo(at, map.zoom.coerceAtLeast(if (linger) 18.0 else 15.0))
+        following = true
+        clearPin()
         if (name == null) nameSession(at)
     }
 
@@ -348,7 +375,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         directionsOpen = false
         choose(PanelTab.PIN)
         clearPin()
-        map.flyTo(at, map.zoom.coerceAtLeast(15.0))
         teleport(name, at)
     }
 
@@ -381,6 +407,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Following and finding
 
     fun onMapMoved() {
+        homing = false
         following = false
     }
 
@@ -394,14 +421,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    /** Shows the last real location while a mock one is in use, or returns false when none is known. */
+    fun centerOnReal(): Boolean {
+        val at = real.fix.value?.at ?: return false
+        following = false
+        map.flyTo(at, map.zoom.coerceAtLeast(15.0))
+        return true
+    }
+
     /** Needs the location permission, which the caller has just checked. */
     @SuppressLint("MissingPermission")
     fun findMe() {
         val manager = graph.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(manager)) return say("Location is turned off on this phone")
         val providers = manager.getProviders(true)
-        val recent = providers.mapNotNull { manager.getLastKnownLocation(it) }.maxByOrNull { it.time }
-        if (recent != null) showMe(recent)
+        real.start()
+        val recent = real.fix.value
+        if (recent != null) centerOnReal()
         val provider = when {
             Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in providers -> LocationManager.FUSED_PROVIDER
             LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
@@ -418,11 +454,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         LocationManagerCompat.getCurrentLocation(manager, provider, cancel, ContextCompat.getMainExecutor(graph)) { fix ->
             timeout.cancel()
             locating = false
-            if (fix != null) showMe(fix) else if (recent == null) say("No location fix yet. Try again outdoors.")
+            if (fix != null && !LocationCompat.isMock(fix)) showMe(fix) else if (recent == null) say("No location fix yet. Try again outdoors.")
         }
     }
 
     private fun showMe(l: Location) {
+        real.take(l)
         map.flyTo(LatLng(l.latitude, l.longitude), map.zoom.coerceAtLeast(15.0))
     }
 

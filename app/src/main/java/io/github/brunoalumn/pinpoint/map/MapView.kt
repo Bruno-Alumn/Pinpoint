@@ -1,6 +1,5 @@
 package io.github.brunoalumn.pinpoint.map
 
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import androidx.compose.foundation.Canvas
@@ -11,12 +10,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect as ComposeRect
 import androidx.compose.ui.geometry.Size
@@ -54,6 +55,12 @@ import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.ui.theme.Accent
+import io.github.brunoalumn.pinpoint.ui.theme.Simulated
+import io.github.brunoalumn.pinpoint.ui.theme.You
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 import kotlin.math.floor
@@ -78,7 +85,12 @@ data class MapMarkers(
     val ends: List<LatLng> = emptyList(),
     /** The outline of a building to highlight. */
     val building: List<LatLng> = emptyList(),
+    /** Where the phone really is. */
+    val you: RealMarker? = null,
 )
+
+/** The real position. It is not [live] while a mock position hides it, and then shows the last one known. */
+data class RealMarker(val at: LatLng, val accuracyM: Double, val live: Boolean)
 
 @Composable
 fun MapView(
@@ -95,7 +107,7 @@ fun MapView(
     LaunchedEffect(state, scope) { state.attach(scope) }
 
     LaunchedEffect(state, layer) {
-        snapshotFlow { layer.sources.asReversed().flatMap { visibleTiles(state, it) } }
+        snapshotFlow { layer.sources.asReversed().flatMap { overview(visibleTiles(state, it)) } }
             .distinctUntilChanged()
             .collect(loader::want)
     }
@@ -113,6 +125,33 @@ fun MapView(
     val text = rememberTextMeasurer(cacheSize = 32)
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
 
+    val palette = layer.sources.first().palette
+    val fontScale = LocalDensity.current.fontScale.coerceAtMost(1.4f)
+    val pens = remember(density, fontScale) { LabelPens(density, fontScale) }
+    var labels by remember { mutableStateOf(emptyList<MapLabel>()) }
+    LaunchedEffect(state, layer, density, fontScale) {
+        if (palette == null) {
+            labels = emptyList()
+            return@LaunchedEffect
+        }
+        val layout = LabelLayout(density, fontScale, Locale.getDefault().language)
+        snapshotFlow {
+            loader.arrivals
+            // Laid out for the widest view of each half step, so nothing collides within it.
+            val view = visibleTiles(state, layer.sources.first())
+            val tiles = view.mapNotNull { loader.shapesNear(it) }.distinctBy { it.first.path }
+            Triple(tiles, view, floor(state.zoom * 2) / 2)
+        }.distinctUntilChanged().conflate().collect { (tiles, view, zoom) ->
+            if (tiles.isEmpty()) return@collect
+            val fresh = withContext(Dispatchers.Default) { layout.place(tiles, view, zoom) }
+            val known = labels.associateBy { it.id }
+            fresh.forEach { l -> known[l.id]?.let { l.shownAt = it.shownAt } }
+            labels = fresh
+            val until = System.nanoTime() + 260_000_000
+            while (System.nanoTime() < until) withFrameNanos { frame = it }
+        }
+    }
+
     Box(
         modifier
             .background(layer.background)
@@ -122,11 +161,16 @@ fun MapView(
         Canvas(Modifier.fillMaxSize()) {
             frame
             loader.arrivals
-            for (source in layer.sources) drawTiles(state, source, loader, paint, layer == MapLayer.DARK)
+            for (source in layer.sources) drawTiles(state, source, loader, paint)
+        }
+        if (palette != null) Canvas(Modifier.fillMaxSize()) {
+            frame
+            drawLabels(state, labels, pens, palette, System.nanoTime())
         }
         Canvas(Modifier.fillMaxSize()) {
             drawBuilding(state, markers.building, layer.isDark)
             for (line in lines) drawLine(state, line, layer.isDark)
+            markers.you?.let { drawYou(state, it, layer.isDark, text) }
             for (at in markers.ends) drawEnd(state.toScreen(at))
             drawStops(state, markers, text)
             live()?.let { drawLive(state, it, layer.isDark) }
@@ -140,37 +184,11 @@ private const val FADE_NS = 160_000_000L
 
 private val MapLayer.background: Color
     get() = when (this) {
-        MapLayer.STANDARD -> Color(0xFFE8E6E1)
+        MapLayer.STANDARD -> Color(Palette.LIGHT.ground)
+        MapLayer.DARK -> Color(Palette.DARK.ground)
         MapLayer.TERRAIN -> Color(0xFFE4E7DE)
-        MapLayer.DARK, MapLayer.SATELLITE -> Color(0xFF0B0D12)
+        MapLayer.SATELLITE -> Color(0xFF0B0D12)
     }
-
-/**
- * Turns the standard map into a near-black one: brightness is inverted while hues stay put,
- * then colours are muted and the blacks lifted to the app's own background.
- */
-private val DarkFilter = run {
-    val hue = arrayOf(
-        doubleArrayOf(-0.574, 1.430, 0.144),
-        doubleArrayOf(0.426, 0.430, 0.144),
-        doubleArrayOf(0.426, 1.430, -0.856),
-    )
-    val luma = doubleArrayOf(0.2126, 0.7152, 0.0722)
-    val saturation = 0.4
-    val contrast = 0.94
-    val base = doubleArrayOf(7.0, 10.0, 18.0)
-    val m = FloatArray(20)
-    for (row in 0..2) {
-        for (col in 0..2) {
-            var v = 0.0
-            for (k in 0..2) v += ((1 - saturation) * luma[k] + if (k == row) saturation else 0.0) * hue[k][col]
-            m[row * 5 + col] = (-contrast * v).toFloat()
-        }
-        m[row * 5 + 4] = (255 * contrast + base[row]).toFloat()
-    }
-    m[18] = 1f
-    ColorMatrixColorFilter(m)
-}
 
 private class Grid(state: MapState, source: TileSource) {
     val z = source.level(state.zoom)
@@ -194,13 +212,19 @@ private fun visibleTiles(state: MapState, source: TileSource): List<TileKey> {
         .distinct()
 }
 
-private fun DrawScope.drawTiles(state: MapState, source: TileSource, loader: TileLoader, paint: Paint, recolor: Boolean) {
+/** Puts the few wide tiles that cover the view first, so there is a rough map to look at while the rest comes in. */
+private fun overview(tiles: List<TileKey>): List<TileKey> {
+    val wide = tiles.filter { it.source.palette != null && it.z >= 6 }
+        .mapTo(LinkedHashSet()) { TileKey(it.source, it.z - 3, it.x shr 3, it.y shr 3) }
+    return wide.toList() + tiles
+}
+
+private fun DrawScope.drawTiles(state: MapState, source: TileSource, loader: TileLoader, paint: Paint) {
     if (state.size.width == 0) return
     val g = Grid(state, source)
     val now = System.nanoTime()
     val src = Rect()
     val dst = Rect()
-    paint.colorFilter = if (recolor) DarkFilter else null
     drawIntoCanvas { canvas ->
         val c = canvas.nativeCanvas
         for (y in g.ys) for (x in g.xs) {
@@ -297,7 +321,7 @@ private fun DrawScope.drawLine(state: MapState, line: WorldLine, onDark: Boolean
         lastX = x
         lastY = y
     }
-    val casing = if (onDark) Color(0xFF0B0D12).copy(alpha = 0.75f) else Color.White
+    val casing = if (onDark) Color(0xFF101216).copy(alpha = 0.8f) else Color.White
     // Zero-length dashes with round caps make dots.
     val dots = if (line.dotted) PathEffect.dashPathEffect(floatArrayOf(0.1f, 9.dp.toPx())) else null
     drawPath(path, casing, style = Stroke(8.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
@@ -338,11 +362,36 @@ private fun DrawScope.drawStops(state: MapState, markers: MapMarkers, text: Text
     }
 }
 
+/** The familiar blue dot. While mocking it turns hollow and says what it is, to tell it from the mock position. */
+private fun DrawScope.drawYou(state: MapState, you: RealMarker, onDark: Boolean, text: TextMeasurer) {
+    val o = state.toScreen(you.at)
+    if (you.live) {
+        val halo = (you.accuracyM / Mercator.metersPerPixel(you.at.lat, state.worldPx)).toFloat()
+        // Below the size of the dot it says nothing, and beyond the screen it is only a tint.
+        if (halo > 14.dp.toPx() && halo < size.maxDimension) {
+            drawCircle(You.copy(alpha = if (onDark) 0.18f else 0.12f), halo, o)
+            drawCircle(You.copy(alpha = 0.3f), halo, o, style = Stroke(1.dp.toPx()))
+        }
+    }
+    drawCircle(Color.Black.copy(alpha = 0.22f), 10.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, 9.5.dp.toPx(), o)
+    drawCircle(You, 6.75.dp.toPx(), o)
+    if (!you.live) {
+        drawCircle(Color.White, 3.75.dp.toPx(), o)
+        val label = text.measure("Real location", TextStyle(if (onDark) Color.White else Color(0xFF1C1E22), 11.5.sp, FontWeight.Medium))
+        val pad = Offset(8.dp.toPx(), 3.dp.toPx())
+        val corner = o + Offset(-label.size.width / 2f - pad.x, 14.dp.toPx())
+        val box = Size(label.size.width + pad.x * 2, label.size.height + pad.y * 2)
+        drawRoundRect(if (onDark) Color(0xE6202329) else Color(0xE6FFFFFF), corner, box, CornerRadius(box.height / 2))
+        drawText(label, topLeft = corner + pad)
+    }
+}
+
 private fun DrawScope.drawLive(state: MapState, m: LiveMarker, onDark: Boolean) {
     val o = state.toScreen(m.at)
-    val color = if (m.paused) Color(0xFF8A93A5) else Accent
+    val color = if (m.paused) Color(0xFF8A93A5) else Simulated
     if (m.moving) {
-        val beam = if (onDark) Color(0xFF8DB4FF) else color
+        val beam = if (onDark) Color(0xFFFFB27A) else color
         val reach = 50.dp.toPx()
         val cone = Path().apply {
             moveTo(o.x, o.y)

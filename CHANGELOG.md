@@ -2,6 +2,18 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.2.0
+
+A calmer look, and your real location on the map.
+
+- New light and dark maps, painted on the phone from OpenFreeMap vector tiles. Fewer labels, no shop icons, and sharp at every zoom.
+- A blue dot shows your real location. While mocking, it marks the last real one known, and the mock position is orange.
+- Tap the location button again while mocking to jump between the mock and the real position.
+- The panel folds down to what is running after a teleport, and controls share one capsule.
+- Controls over the map are liquid glass: they blur and bend the map behind them on Android 13 and newer, blur it on Android 12, and stay solid before that.
+- Neutral light and dark colors, sliding segment controls and softer shapes.
+- On a half-open foldable, controls stay on the left page and clear of the hinge.
+
 ## 1.1.0
 
 Adaptive foldable and tablet layout.

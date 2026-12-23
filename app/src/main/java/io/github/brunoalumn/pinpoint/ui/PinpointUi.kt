@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -8,9 +9,13 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,20 +36,40 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.data.Settings
 import kotlinx.coroutines.flow.receiveAsFlow
 
+/** Where a half-folded book-style hinge splits the window, or null when the screen is flat. */
+@Composable
+private fun rememberHinge(): Dp? {
+    val activity = LocalActivity.current ?: return null
+    val layout by remember(activity) { WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity) }.collectAsStateWithLifecycle(null)
+    val fold = layout?.displayFeatures?.filterIsInstance<FoldingFeature>()
+        ?.firstOrNull { it.isSeparating && it.orientation == FoldingFeature.Orientation.VERTICAL } ?: return null
+    return with(LocalDensity.current) { fold.bounds.left.toDp() }
+}
+
 /** Shared breakpoint and side-pane width for unfolded foldables (near-square) and tablets. */
 internal fun isWideLayout(maxWidth: Dp): Boolean = maxWidth >= 600.dp
 
-internal fun sidePaneWidth(maxWidth: Dp): Dp = (maxWidth * 0.45f).coerceIn(330.dp, 400.dp)
+/**
+ * Half open like a book, the pane takes the left page up to the hinge, less its margins on both
+ * sides, so nothing lies across the fold.
+ */
+internal fun sidePaneWidth(maxWidth: Dp, hinge: Dp? = null): Dp =
+    hinge?.minus(24.dp)?.takeIf { it >= 280.dp && it < maxWidth - 280.dp } ?: (maxWidth * 0.45f).coerceIn(330.dp, 400.dp)
 
 @Composable
 fun PinpointUi(vm: MainViewModel, settings: Settings, dark: Boolean) {
@@ -61,11 +86,13 @@ fun PinpointUi(vm: MainViewModel, settings: Settings, dark: Boolean) {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
-        val paneWidth = sidePaneWidth(maxWidth)
+        val hinge = rememberHinge()
+        val paneWidth = sidePaneWidth(maxWidth, hinge)
         val startInset = WindowInsets.safeDrawing.asPaddingValues().calculateLeftPadding(LocalLayoutDirection.current)
-        val railWidth = paneWidth + startInset + 24.dp
+        // Matches the search bar and panel on the map, which keep clear of the inset themselves.
+        val railWidth = (if (hinge != null) paneWidth else paneWidth + startInset) + 24.dp
 
-        MapScreen(vm, settings, settings.layer ?: if (dark) MapLayer.DARK else MapLayer.STANDARD)
+        MapScreen(vm, settings, settings.layer ?: if (dark) MapLayer.DARK else MapLayer.STANDARD, hinge)
 
         // On unfolded foldables & tablets, Search/Library/Routines/Settings dock on the left rail
         // so the live interactive map remains visible on the right half of the square screen.
@@ -76,30 +103,24 @@ fun PinpointUi(vm: MainViewModel, settings: Settings, dark: Boolean) {
                 enter = if (wide) fadeIn() + slideInHorizontally { -it / 3 } else fadeIn() + slideInVertically { it / 24 },
                 exit = if (wide) fadeOut() + slideOutHorizontally { -it / 3 } else fadeOut() + slideOutVertically { it / 24 },
             ) {
-                Box(Modifier.fillMaxSize()) {
-                    Surface(
-                        Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.background,
-                        tonalElevation = if (wide) 2.dp else 0.dp,
-                    ) {
-                        Box(if (wide) Modifier.fillMaxSize().padding(start = startInset) else Modifier.fillMaxSize()) {
-                            when (screen) {
-                                Screen.SEARCH -> SearchScreen(vm)
-                                Screen.LIBRARY -> LibraryScreen(vm, settings.units)
-                                Screen.ROUTINE -> RoutineScreen(vm)
-                                else -> SettingsScreen(vm, settings)
-                            }
-                        }
+                val content = @Composable {
+                    when (screen) {
+                        Screen.SEARCH -> SearchScreen(vm)
+                        Screen.LIBRARY -> LibraryScreen(vm, settings.units)
+                        Screen.ROUTINE -> RoutineScreen(vm)
+                        else -> SettingsScreen(vm, settings)
                     }
-                    if (wide) {
-                        Box(
-                            Modifier
-                                .align(Alignment.CenterEnd)
-                                .fillMaxHeight()
-                                .width(1.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant),
-                        )
-                    }
+                }
+                if (wide) {
+                    // A floating card over the map, in the same place as the search bar and panel.
+                    Panel(
+                        Modifier.fillMaxSize()
+                            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Left))
+                            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+                        shape = MaterialTheme.shapes.extraLarge,
+                    ) { Surface(color = MaterialTheme.colorScheme.background, content = content) }
+                } else {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
                 }
             }
         }

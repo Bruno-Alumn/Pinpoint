@@ -70,7 +70,7 @@ private val TravelMode.icon: ImageVector
 
 /** Takes the search bar's place: where from, and where to. */
 @Composable
-fun DirectionsBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(108.dp), RoundedCornerShape(18.dp)) {
+fun DirectionsBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(108.dp), RoundedCornerShape(26.dp)) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             EndRow("From", vm.ends.first, "Choose where to start", Modifier.weight(1f)) { vm.pickEnd(origin = true) }

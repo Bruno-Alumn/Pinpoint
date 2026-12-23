@@ -6,6 +6,7 @@ import io.github.brunoalumn.pinpoint.auto.Automation
 import io.github.brunoalumn.pinpoint.auto.RoutineRunner
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import io.github.brunoalumn.pinpoint.data.PinpointStore
+import io.github.brunoalumn.pinpoint.data.RealLocation
 import io.github.brunoalumn.pinpoint.map.TileLoader
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockController
@@ -37,6 +38,7 @@ class PinpointApp : Application() {
     val access by lazy {
         MockAccess(this) { if (!session.state.value.active) MockProviders(this).clearLeftovers() }
     }
+    val realLocation by lazy { RealLocation(this) }
     val controller by lazy { MockController(this, session, store, access) { runner.cancel() } }
     val automation by lazy { Automation(this) }
     val runner by lazy { RoutineRunner(automation, scope) }
