@@ -18,6 +18,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EventRepeat
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NearMe
@@ -40,14 +42,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
-
-private enum class Shelf(val label: String) { FAVORITES("Favorites"), ROUTES("Routes"), RECENT("Recent") }
 
 @Composable
 fun ScreenHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) = Row(
@@ -62,7 +63,8 @@ fun ScreenHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> 
 @Composable
 fun LibraryScreen(vm: MainViewModel, units: Units) {
     val library by vm.store.library.collectAsStateWithLifecycle()
-    var shelf by rememberSaveable { mutableStateOf(Shelf.FAVORITES) }
+    val shelf = vm.shelf
+    val running by vm.runner.status.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Place?>(null) }
     var renaming by remember { mutableStateOf<SavedRoute?>(null) }
     val export = rememberExporter(vm)
@@ -72,8 +74,9 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
             if (shelf == Shelf.RECENT && library.history.isNotEmpty()) {
                 AccentTextButton("Clear", vm::clearHistory)
             }
+            if (shelf == Shelf.ROUTINES) AccentTextButton("New", { vm.editRoutine(null) })
         }
-        Segmented(Shelf.entries.map { it to it.label }, shelf, { shelf = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+        Segmented(Shelf.entries.map { it to it.label }, shelf, { vm.shelf = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
         LazyColumn(contentPadding = PaddingValues(top = 10.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)) {
             when (shelf) {
                 Shelf.FAVORITES -> {
@@ -107,6 +110,30 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 MenuItem("Rename", Icons.Rounded.Edit) { close(); renaming = route }
                                 MenuItem("Export GPX", Icons.Rounded.SaveAlt) { close(); export(route) }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeRoute(route.id) }
+                            }
+                        }
+                    }
+                }
+                Shelf.ROUTINES -> {
+                    if (library.routines.isEmpty()) item {
+                        EmptyState(Icons.Rounded.EventRepeat, "No routines yet", "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.")
+                        QuietButton("New routine", { vm.editRoutine(null) }, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
+                    }
+                    items(library.routines, key = { it.id }) { r ->
+                        val now = running?.takeIf { it.routine.id == r.id }
+                        ListRow(
+                            Icons.Rounded.EventRepeat, r.name, now?.text ?: describe(r), { vm.editRoutine(r) },
+                            Modifier.animateItem(), clickLabel = "Edit",
+                            tint = if (now != null) MaterialTheme.extra.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                        ) {
+                            if (now != null) {
+                                PlainIconButton(Icons.Rounded.Stop, "Stop ${r.name}", vm.runner::cancel, tint = MaterialTheme.colorScheme.error)
+                            } else {
+                                PlainIconButton(Icons.Rounded.PlayArrow, "Run ${r.name}", { vm.startRoutine(r) }, tint = MaterialTheme.colorScheme.secondary)
+                            }
+                            RowMenu(r.name) { close ->
+                                MenuItem("Edit", Icons.Rounded.Edit) { close(); vm.editRoutine(r) }
+                                MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeRoutine(r.id) }
                             }
                         }
                     }
@@ -153,6 +180,11 @@ private fun RowMenu(name: String, items: @Composable (close: () -> Unit) -> Unit
     var open by remember { mutableStateOf(false) }
     PlainIconButton(Icons.Rounded.MoreVert, "Options for $name", { open = true })
     DropdownMenu(open, { open = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) { items { open = false } }
+}
+
+private fun describe(r: Routine): String {
+    val schedule = r.schedule?.takeIf { it.on }?.let { "${Format.days(it.days)} at ${Format.minuteOfDay(it.minute)}" }
+    return listOfNotNull(schedule, if (r.steps.size == 1) "1 step" else "${r.steps.size} steps").joinToString("  ·  ")
 }
 
 @Composable

@@ -45,7 +45,7 @@ fun PinpointUi(vm: MainViewModel, settings: Settings, dark: Boolean) {
 
     Box(Modifier.fillMaxSize()) {
         MapScreen(vm, settings, settings.layer ?: if (dark) MapLayer.DARK else MapLayer.STANDARD)
-        for (screen in listOf(Screen.SEARCH, Screen.LIBRARY, Screen.SETTINGS)) {
+        for (screen in listOf(Screen.LIBRARY, Screen.ROUTINE, Screen.SEARCH, Screen.SETTINGS)) {
             AnimatedVisibility(
                 vm.screen == screen,
                 enter = fadeIn() + slideInVertically { it / 24 },
@@ -55,6 +55,7 @@ fun PinpointUi(vm: MainViewModel, settings: Settings, dark: Boolean) {
                     when (screen) {
                         Screen.SEARCH -> SearchScreen(vm)
                         Screen.LIBRARY -> LibraryScreen(vm, settings.units)
+                        Screen.ROUTINE -> RoutineScreen(vm)
                         else -> SettingsScreen(vm, settings)
                     }
                 }

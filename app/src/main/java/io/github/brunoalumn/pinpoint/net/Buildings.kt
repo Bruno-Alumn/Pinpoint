@@ -8,20 +8,14 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.IOException
 
-/** Building outlines from OpenStreetMap, by way of the public Overpass server. */
-class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 15_000).decodeToString() }) {
+/** Building outlines from OpenStreetMap, by way of the public Overpass servers. */
+class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 8_000).decodeToString() }) {
 
-    /** The building at [p], or the closest one a few steps away. Null if there is none, or no connection. */
+    /** The building at [p], or the closest one a few steps away. Null if there is none. Throws [IOException] when no server answers. */
     suspend fun at(p: LatLng): Building? {
         val near = "around:$REACH_M,${p.lat},${p.lng}"
         val query = "[out:json][timeout:10];(way($near)[building];relation($near)[building];);out tags geom 60;"
-        val found = try {
-            JSON.decodeFromString<Answer>(fetch("$SERVER?data=${Http.encode(query)}")).elements
-        } catch (_: IOException) {
-            return null
-        } catch (_: SerializationException) {
-            return null
-        }
+        val found = ask("data=${Http.encode(query)}")
         return found.filter { it.tags["building"] !in listOf("roof", "no") }
             .flatMap { e -> e.outlines().map { Building(it, e.tags["name"], lively(e.tags)) } }
             .filter { Linger.area(it.outline) >= 15 }
@@ -29,6 +23,24 @@ class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, t
             .filter { it.second <= REACH_M }
             // Where several cover the spot, such as a shop inside a mall, the smallest fits best.
             .minWithOrNull(compareBy({ it.second }, { Linger.area(it.first.outline) }))?.first
+    }
+
+    /** These servers are run by volunteers and often busy, so a second one stands by. */
+    private suspend fun ask(query: String): List<Element> {
+        var problem: IOException? = null
+        for (server in SERVERS) {
+            try {
+                val answer = JSON.decodeFromString<Answer>(fetch("$server?$query"))
+                // Out of time or memory still counts as a success to the web server.
+                if ("error" !in answer.remark) return answer.elements
+                problem = IOException(answer.remark)
+            } catch (e: IOException) {
+                problem = e
+            } catch (e: SerializationException) {
+                problem = IOException("Unexpected answer", e)
+            }
+        }
+        throw problem ?: IOException()
     }
 
     private fun Element.outlines(): List<List<LatLng>> =
@@ -41,12 +53,13 @@ class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, t
         tags["building"] in setOf("retail", "supermarket", "train_station", "transportation", "commercial", "kiosk")
 
     private companion object {
-        const val SERVER = "https://overpass-api.de/api/interpreter"
+        // overpass-api.de is two machines behind one name. Asked one by one, either may be down.
+        val SERVERS = listOf("z.overpass-api.de", "lz4.overpass-api.de", "overpass.private.coffee").map { "https://$it/api/interpreter" }
         const val REACH_M = 30
         val JSON = Json { ignoreUnknownKeys = true }
     }
 
-    @Serializable private class Answer(val elements: List<Element> = emptyList())
+    @Serializable private class Answer(val elements: List<Element> = emptyList(), val remark: String = "")
     @Serializable private class Element(
         val tags: Map<String, String> = emptyMap(), val geometry: List<Node> = emptyList(), val members: List<Member> = emptyList(),
     )

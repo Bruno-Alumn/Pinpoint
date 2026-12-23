@@ -53,6 +53,7 @@ import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import android.os.PowerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -119,6 +120,26 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 ChoiceRow("Units", listOf(Units.METRIC to "Metric", Units.IMPERIAL to "Imperial"), settings.units) { v -> set { it.copy(units = v) } }
             }
 
+            Group("Automation") {
+                SwitchRow("Commands from other apps", "Lets apps like Tasker, or a computer over adb, move your location and run routines", settings.commands) { v ->
+                    set { it.copy(commands = v) }
+                }
+                if (settings.commands) {
+                    Line()
+                    TextRow("How to send commands", "Every action and an example of each", onClick = { uri.openUri("$SOURCE_URL#automation") })
+                    Line()
+                    val power = remember { context.getSystemService(PowerManager::class.java) }
+                    var free by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
+                    LifecycleResumeEffect(Unit) {
+                        free = power.isIgnoringBatteryOptimizations(context.packageName)
+                        onPauseOrDispose { }
+                    }
+                    StatusRow("Start from the background", if (free) "Allowed" else "Set battery use to unrestricted for Pinpoint", free) {
+                        MockAccess.openAppSettings(context)
+                    }
+                }
+            }
+
             Group("Storage") {
                 var bytes by remember { mutableLongStateOf(0L) }
                 LaunchedEffect(Unit) { bytes = withContext(Dispatchers.IO) { vm.mapCacheBytes() } }
@@ -133,7 +154,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 TextRow("Source code", "GPL-3.0, on GitHub", onClick = { uri.openUri(SOURCE_URL) })
                 Line()
                 TextRow(
-                    "Map data", "OpenStreetMap contributors, Esri, OpenTopoMap, OSRM, Nominatim, Terrain Tiles",
+                    "Map data", "OpenStreetMap contributors, Esri, OpenTopoMap, OSRM, Nominatim, Overpass, Transitous, Terrain Tiles",
                     onClick = { uri.openUri("https://www.openstreetmap.org/copyright") },
                 )
             }

@@ -23,7 +23,7 @@ Set your Android phone's location to any place, walk it around with a joystick, 
 Pinpoint is a mock location app for testing, demos and privacy. Search for a
 place or paste a map link, tap **Teleport here**, and every app on the phone
 sees you there. Ask for directions and it makes the whole journey for you, down
-to the wait at the bus stop. There are no ads, no accounts and no API keys.
+to the wait at the bus stop. Set up a routine and it lives the whole day. There are no ads, no accounts and no API keys.
 
 <div align="center">
   <picture>
@@ -46,6 +46,7 @@ to the wait at the bus stop. There are no ads, no accounts and no API keys.
 - Suggested routes for driving, public transport, walking and cycling, with alternatives where they exist.
 - Drives follow the speed of each road, slow for corners and wait at some junctions.
 - Public transport follows real timetables: walk to the stop, wait, ride line by line, pause at every stop on the way.
+- **Linger** wanders around inside the building you picked, resting and moving, with the weaker signal a phone gets indoors.
 - Or hold any steady speed from 1 to 200 km/h.
 
 **Draw your own way**
@@ -53,6 +54,12 @@ to the wait at the bus stop. There are no ads, no accounts and no API keys.
 - Tap to add stops, drag to move them, and snap them to roads and paths.
 - Play once, loop or ping-pong, with the distance and time left.
 - Import and export GPX, including recorded elevation.
+
+**Let it run by itself**
+
+- Routines chain places together: start at home, take the bus at 08:30, stay at work until 17:30, drive back.
+- Run a routine with a tap, or on the days and at the time you choose, also with the app closed.
+- Send commands from Tasker, MacroDroid or a computer over adb.
 
 **Steer by hand**
 
@@ -81,6 +88,9 @@ Pinpoint runs on Android 8.0 or later and needs no root.
 | Tap **Directions** on a pin, or in **Route** | Suggests ways to get there by car, public transport, foot or bike |
 | Tap **Start** on a suggestion | Sets off right away at a realistic pace |
 | Tap **Options** on a suggestion | Opens it as a route, to change its pace, save it or export it |
+| Tap **Linger** on a pin | Goes there and wanders around the building |
+| Turn on **Linger on arrival** in a route's options | Does the same where the route ends |
+| Open **Library › Routines › New** | Puts together a routine, step by step |
 | Tap the map in **Route** | Adds a stop. Tap a stop to select it, or drag it to move it |
 | Tap the gamepad button | Shows or hides the floating joystick |
 | Tap the lock on the joystick | Keeps moving in the same direction |
@@ -110,6 +120,18 @@ Some phones pause background apps. Open Android's **Settings › Apps › Pinpoi
 </details>
 
 <details>
+<summary><strong>It says "Lingering nearby" instead of inside</strong></summary>
+
+There is no building on OpenStreetMap within 30 m of that spot, or the server with the outlines did not answer. In the second case Pinpoint stays close by, tries again for a few minutes, and goes inside once it knows the walls.
+</details>
+
+<details>
+<summary><strong>A routine did not start on time</strong></summary>
+
+Check that Pinpoint is still the mock location app. If it is, open Android's **Settings › Apps › Pinpoint › Battery** and choose **Unrestricted**, since some phones hold back alarms. A start that was due while the phone was off is skipped.
+</details>
+
+<details>
 <summary><strong>No public transport is suggested</strong></summary>
 
 Suggestions depend on the agency publishing an open timetable, and on something running at this hour. [Transitous](https://transitous.org/sources/) lists what is covered. Over short distances walking is often quicker, and then no ride is offered.
@@ -124,7 +146,7 @@ Pinpoint knows the usual speed of each road and adds waits at some junctions, bu
 ## Privacy
 
 Pinpoint has no accounts, analytics, ads or tracking, and there is no Pinpoint
-server. Favorites, routes and history stay on your phone.
+server. Favorites, routes, routines and history stay on your phone.
 
 To show maps and find places it talks to these public services, which see your
 IP address and the area, search or route you asked for:
@@ -134,7 +156,8 @@ IP address and the area, search or route you asked for:
 | OpenStreetMap, OpenTopoMap, Esri | Map tiles for the layer you are looking at |
 | Nominatim | Search, and the name of a place you tap |
 | OSRM, FOSSGIS | Routes for driving, walking and cycling |
-| Transitous | Public transport journeys, only when you choose **Transit** |
+| Transitous | Public transport journeys, only when you choose **Transit** or a routine uses it |
+| Overpass (overpass-api.de, private.coffee) | The outline of a building you linger in |
 | Terrain Tiles on AWS | Ground height, while automatic altitude is on |
 | Google | Only to open a shortened Google Maps link that you share |
 
@@ -147,6 +170,7 @@ IP address and the area, search or route you asked for:
 | **Display over other apps** (`SYSTEM_ALERT_WINDOW`, optional) | Floats the joystick. Asked for when you first open it. |
 | **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Finds you on the map when you tap **My location**. Asked for then, and used for nothing else. |
 | **Foreground service, stay awake** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `WAKE_LOCK`) | Keeps the location in place, and moving, with the screen off. |
+| **Alarms, run at startup** (`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`) | Starts scheduled routines on time, and sets them again after a restart. |
 | **Internet** (`INTERNET`) | Maps, search and routes from the services above. |
 
 ## Contribute
@@ -156,6 +180,34 @@ IP address and the area, search or route you asked for:
 
 Much of Pinpoint was built with AI coding agents, then compiled, tested and
 exercised on an Android emulator before merging.
+
+<details id="automation">
+<summary><strong>Automation</strong></summary>
+<br>
+
+Turn on **Settings › Commands from other apps** first. It is off by default,
+because any app on the phone can send these. Commands are broadcasts to
+`io.github.brunoalumn.pinpoint/.auto.CommandReceiver`, and each action starts
+with `io.github.brunoalumn.pinpoint.action.`:
+
+| Action | Extras | What it does |
+|:--|:--|:--|
+| `TELEPORT` | `to`, `linger` | Jumps to a favorite, by name, or to coordinates |
+| `GO` | `to`, `by`, `linger` | Travels there by `drive`, `transit`, `walk` or `cycle`. Jumps if nothing is being mocked yet. |
+| `ROUTINE` | `name` | Runs a saved routine |
+| `PAUSE`, `RESUME`, `STOP` | | The same as the buttons in the app |
+
+```sh
+adb shell am broadcast -n io.github.brunoalumn.pinpoint/.auto.CommandReceiver \
+  -a io.github.brunoalumn.pinpoint.action.GO --es to "43.3080,-2.0110" --es by transit --ez linger true
+```
+
+In Tasker, use **Send Intent** with the same action, package, class and extras,
+and target **Broadcast Receiver**. To start from the background, set Pinpoint's
+battery use to **Unrestricted**. Sent over adb, a command answers with `OK` or
+the reason it was refused.
+
+</details>
 
 <details>
 <summary><strong>Build from source</strong></summary>
@@ -184,7 +236,8 @@ For a signed release APK, create a local `keystore.properties` (gitignored) with
 | `core` | Plain Kotlin: coordinates, GPX, joystick physics, the route simulator and trip timelines |
 | `mock` | The session, the foreground service that feeds Android, the joystick overlay and the tile |
 | `map` | The Compose tile map: gestures, loading, caching and drawing |
-| `net` | Search, routing, public transport and elevation |
+| `auto` | Routines, their schedule, and commands from other apps |
+| `net` | Search, routing, public transport, building outlines and elevation |
 | `data`, `ui` | Storage on the phone, and the screens |
 
 `MockSession` holds what is being mocked. The app, notification, tile and

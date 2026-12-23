@@ -1,5 +1,7 @@
 package io.github.brunoalumn.pinpoint.data
 
+import io.github.brunoalumn.pinpoint.auto.Routine
+import io.github.brunoalumn.pinpoint.auto.RoutineRun
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
@@ -88,6 +90,7 @@ data class Library(
     val favorites: List<Place> = emptyList(),
     val routes: List<SavedRoute> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
+    val routines: List<Routine> = emptyList(),
 )
 
 @Serializable
@@ -102,6 +105,8 @@ data class Settings(
     val jitter: Boolean = true,
     val stillIntervalMs: Long = 1000,
     val movingIntervalMs: Long = 500,
+    /** Whether other apps may control Pinpoint. */
+    val commands: Boolean = false,
 )
 
 @Serializable
@@ -121,6 +126,8 @@ data class Prefs(
     val lastPlace: Place? = null,
     /** Whether [lastPlace] was lingered in. */
     val lastLinger: Boolean = false,
+    /** The routine under way, if any. */
+    val run: RoutineRun? = null,
     val camera: CameraPosition? = null,
     val joystick: JoystickPrefs = JoystickPrefs(),
 )

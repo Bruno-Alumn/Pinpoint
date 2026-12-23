@@ -54,6 +54,9 @@ class MockAccess(private val context: Context, private val onGranted: () -> Unit
         fun openOverlaySettings(from: Context) =
             open(from, Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${from.packageName}")
 
+        fun openAppSettings(from: Context) =
+            open(from, Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${from.packageName}")
+
         private fun open(from: Context, action: String, data: String? = null) {
             val intent = Intent(action).apply { if (data != null) this.data = data.toUri() }
             try {

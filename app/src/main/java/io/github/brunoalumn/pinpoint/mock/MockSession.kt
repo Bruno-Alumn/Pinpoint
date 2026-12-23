@@ -117,12 +117,16 @@ class MockSession {
         }
     }
 
-    /** Starts wandering around [building], or around the spot itself if there is none. */
+    /**
+     * Starts wandering around [building], or around the spot itself if there is none. Someone
+     * already wandering around the spot goes inside when the building turns up later.
+     */
     @Synchronized
     fun linger(at: LatLng, building: Building?) {
         val now = _state.value
         val from = now.position
-        if (!now.active || now.lingerAt != at || from == null) return
+        val late = now.mode == MoveMode.LINGER && now.origin == at && now.building == null && building != null
+        if (!now.active || from == null || (now.lingerAt != at && !late)) return
         simulator = null
         physics.halt()
         lingering = Linger(building, from)

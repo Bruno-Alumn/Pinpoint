@@ -2,6 +2,8 @@ package io.github.brunoalumn.pinpoint
 
 import android.app.Application
 import android.content.Context
+import io.github.brunoalumn.pinpoint.auto.Automation
+import io.github.brunoalumn.pinpoint.auto.RoutineRunner
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.map.TileLoader
@@ -15,10 +17,17 @@ import io.github.brunoalumn.pinpoint.net.Elevation
 import io.github.brunoalumn.pinpoint.net.Geocoder
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SharedLocationResolver
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.Executors
 
 class PinpointApp : Application() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val store by lazy {
         PinpointStore(File(filesDir, "store"), Executors.newSingleThreadExecutor { Thread(it, "store") })
     }
@@ -28,7 +37,9 @@ class PinpointApp : Application() {
     val access by lazy {
         MockAccess(this) { if (!session.state.value.active) MockProviders(this).clearLeftovers() }
     }
-    val controller by lazy { MockController(this, session, store, access) }
+    val controller by lazy { MockController(this, session, store, access) { runner.cancel() } }
+    val automation by lazy { Automation(this) }
+    val runner by lazy { RoutineRunner(automation, scope) }
     val tileCache by lazy { DiskTileCache(File(cacheDir, "tiles")) }
     val tiles by lazy { TileLoader(tileCache) }
     val elevation by lazy { Elevation(this, tileCache) }
@@ -41,6 +52,9 @@ class PinpointApp : Application() {
     override fun onCreate() {
         super.onCreate()
         MockProviders(this).clearLeftovers()
+        scope.launch {
+            store.library.map { it.routines }.distinctUntilChanged().collect(automation::schedule)
+        }
     }
 }
 
