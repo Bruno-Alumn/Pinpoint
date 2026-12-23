@@ -107,6 +107,8 @@ data class Settings(
     val movingIntervalMs: Long = 500,
     /** Whether other apps may control Pinpoint. */
     val commands: Boolean = false,
+    /** Check GitHub Releases quietly once a day. */
+    val autoCheckUpdates: Boolean = true,
 )
 
 @Serializable

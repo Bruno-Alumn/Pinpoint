@@ -12,7 +12,7 @@ class HttpStatusException(val code: Int) : IOException("HTTP $code")
 
 /** The few plain GET requests Pinpoint makes. OpenStreetMap services require a named client. */
 object Http {
-    const val USER_AGENT = "Pinpoint/${BuildConfig.VERSION_NAME} (Android mock location app)"
+    const val USER_AGENT = "Pinpoint/${BuildConfig.VERSION_NAME} (https://github.com/Bruno-Alumn/Pinpoint)"
 
     suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 10_000): ByteArray =
         withContext(Dispatchers.IO) { getBlocking(url, headers, timeoutMs) }

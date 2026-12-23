@@ -65,6 +65,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 - A joystick floats over other apps, with speeds from walking to driving.
 - Lock the direction to keep moving, or shrink the stick to a dot at the edge.
+- Built-in GitHub Releases updater checks once a day (optional) and downloads signed APKs directly for Android's installer.
 
 ## Install
 
@@ -160,6 +161,7 @@ IP address and the area, search or route you asked for:
 | Overpass (overpass-api.de, private.coffee) | The outline of a building you linger in |
 | Terrain Tiles on AWS | Ground height, while automatic altitude is on |
 | Google | Only to open a shortened Google Maps link that you share |
+| GitHub | Checks for newer releases once a day (toggleable in Settings) and downloads the APK when you tap Update |
 
 ### Permissions
 
@@ -171,7 +173,8 @@ IP address and the area, search or route you asked for:
 | **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Finds you on the map when you tap **My location**. Asked for then, and used for nothing else. |
 | **Foreground service, stay awake** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `WAKE_LOCK`) | Keeps the location in place, and moving, with the screen off. |
 | **Alarms, run at startup** (`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`) | Starts scheduled routines on time, and sets them again after a restart. |
-| **Internet** (`INTERNET`) | Maps, search and routes from the services above. |
+| **Internet** (`INTERNET`) | Maps, search, routes and update checks from the services above. |
+| **Install packages** (`REQUEST_INSTALL_PACKAGES`, optional) | Hands a downloaded GitHub release APK to Android's installer when you choose to update in-app. |
 
 ## Contribute
 
@@ -260,4 +263,4 @@ Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributor
 
 **GPL-3.0:** © 2026 Bruno-Alumn. See [LICENSE](LICENSE).
 
-<sub>More apps by Bruno-Alumn: [SolStream](https://github.com/Bruno-Alumn/SolStream) · [Tuckaway](https://github.com/Bruno-Alumn/Tuckaway) · [ThockBox](https://github.com/Bruno-Alumn/ThockBox) · [Rinsewrite](https://github.com/Bruno-Alumn/Rinsewrite) · [TailClip](https://github.com/Bruno-Alumn/TailClip) · [AutoHotspot](https://github.com/Bruno-Alumn/AutoHotspot)</sub>
+<sub>More apps by Bruno-Alumn: [SolStream](https://github.com/Bruno-Alumn/SolStream) · [Tuckaway](https://github.com/Bruno-Alumn/Tuckaway) · [ThockBox](https://github.com/Bruno-Alumn/ThockBox) · [Rinsewrite](https://github.com/Bruno-Alumn/Rinsewrite) · [TailClip](https://github.com/Bruno-Alumn/TailClip) · [AutoHotspot](https://github.com/Bruno-Alumn/AutoHotspot) · [Skysplit](https://github.com/Bruno-Alumn/Skysplit)</sub>
