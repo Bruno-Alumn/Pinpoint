@@ -21,6 +21,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -145,10 +146,13 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
         }
     }
     if (allowed) {
-        PrimaryButton(
-            if (mock.active) "Move here" else "Teleport here", Icons.Rounded.NearMe, { vm.teleport() },
-            Modifier.fillMaxWidth(), enabled = !vm.opening,
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            PrimaryButton(
+                if (mock.active) "Move here" else "Teleport here", Icons.Rounded.NearMe, { vm.teleport() },
+                Modifier.weight(1f), enabled = !vm.opening,
+            )
+            QuietButton("Linger", { if (!vm.opening) vm.teleport(linger = true) }, Modifier.height(50.dp), Icons.Rounded.Apartment)
+        }
     } else {
         SetupCard(vm.access, context)
     }
@@ -192,6 +196,8 @@ private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
             Text(
                 when {
                     paused && mock.mode != MoveMode.ROUTE -> "Paused, real location in use"
+                    mock.lingerAt != null -> "Finding the building"
+                    mock.mode == MoveMode.LINGER -> "${mock.modeLabel}, ${if (mock.speedMps > 0) "walking around" else "standing still"}"
                     mock.speedMps > 0 -> "${mock.modeLabel} at ${Format.speed(mock.speedMps * 3.6, units)}"
                     else -> mock.modeLabel
                 },
@@ -292,6 +298,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
         vm, draft.speedKmh, draft.loop, settings.units,
         snap = draft.snap.takeIf { draft.track.isEmpty() || draft.stops.isNotEmpty() },
         realistic = draft.realistic.takeIf { draft.trip != null },
+        linger = draft.linger,
     )
     if (draft.isEmpty) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -342,7 +349,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, units: Units) {
             strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {},
         )
     }
-    RouteOptions(vm, r.route.speedKmh, r.route.loop, units, snap = null, realistic = r.route.realistic.takeIf { r.route.trip != null })
+    RouteOptions(vm, r.route.speedKmh, r.route.loop, units, snap = null, realistic = r.route.realistic.takeIf { r.route.trip != null }, linger = r.route.linger)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PrimaryButton(
             if (r.playing) "Pause" else if (r.finished) "Play again" else "Resume",
@@ -356,7 +363,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, units: Units) {
 
 /** Speed, looping and road snapping, or a suggested trip's own pace, folded into one line so the map keeps its room. */
 @Composable
-private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: Units, snap: Boolean?, realistic: Boolean?) {
+private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: Units, snap: Boolean?, realistic: Boolean?, linger: Boolean) {
     val open = vm.routeOptionsOpen
     Row(
         Modifier
@@ -378,6 +385,7 @@ private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: 
                     LoopMode.PING_PONG -> "Ping-pong"
                 },
                 snap?.let { if (it) "On roads" else "Straight" },
+                if (linger && loop == LoopMode.ONCE) "Linger" else null,
             ).joinToString("  ·  "),
             Modifier.weight(1f).padding(horizontal = 12.dp),
             style = MaterialTheme.typography.bodyMedium.tabular, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -392,6 +400,7 @@ private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: 
             LoopControl(loop, vm::setLoop, if (realistic == null) LoopMode.entries else listOf(LoopMode.ONCE, LoopMode.PING_PONG))
             if (snap != null) OptionSwitch("Snap to roads", null, snap, vm::setSnap)
             if (realistic != null) OptionSwitch("Realistic pace", "Real speeds, corners, waits and stops", realistic, vm::setRealistic)
+            if (loop == LoopMode.ONCE) OptionSwitch("Linger on arrival", "Wander around the building at the end", linger, vm::setLingerOnArrival)
         }
     }
     Spacer(Modifier.height(10.dp))

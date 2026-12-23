@@ -209,6 +209,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
                 ends = if (vm.directionsOpen) listOfNotNull(vm.ends.first?.at, vm.ends.second?.at) else emptyList(),
                 stops = if (vm.directionsOpen) emptyList() else if (active != null) active.route.stops else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList(),
                 selectedStop = vm.selectedStop,
+                building = mock.building?.outline.orEmpty(),
                 pin = vm.pin?.at?.takeIf { vm.tab == PanelTab.PIN },
                 crosshair = vm.tab == PanelTab.PIN && vm.pin == null && !vm.following,
             ),

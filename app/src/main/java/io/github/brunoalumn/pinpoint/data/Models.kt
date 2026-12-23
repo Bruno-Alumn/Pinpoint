@@ -67,6 +67,8 @@ data class SavedRoute(
     val trip: Trip? = null,
     /** Follows [trip] when there is one, instead of holding [speedKmh]. */
     val realistic: Boolean = true,
+    /** Wander around the building at the end after arriving. */
+    val linger: Boolean = false,
 ) {
     val realisticTrip: Trip? get() = trip?.takeIf { realistic && it.fits(path) }
 }
@@ -117,6 +119,8 @@ data class JoystickPrefs(
 data class Prefs(
     val settings: Settings = Settings(),
     val lastPlace: Place? = null,
+    /** Whether [lastPlace] was lingered in. */
+    val lastLinger: Boolean = false,
     val camera: CameraPosition? = null,
     val joystick: JoystickPrefs = JoystickPrefs(),
 )

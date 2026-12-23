@@ -68,6 +68,7 @@ data class RouteDraft(
     /** How to travel [track], if it came from directions. */
     val suggested: Trip? = null,
     val realistic: Boolean = true,
+    val linger: Boolean = false,
 ) {
     /** The suggested trip, for as long as the line is still the one it was made for. */
     val trip: Trip? get() = suggested?.takeIf { it.fits(path) }
@@ -85,7 +86,7 @@ data class RouteDraft(
         }
 
     fun toRoute(name: String) = 
-        SavedRoute(id, name, stops, track, path, snap, profile, loop, speedKmh, trip = trip, realistic = realistic)
+        SavedRoute(id, name, stops, track, path, snap, profile, loop, speedKmh, trip = trip, realistic = realistic, linger = linger)
 }
 
 sealed interface SearchState {
@@ -268,13 +269,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pin = null
     }
 
-    fun teleport(name: String? = pin?.name, at: LatLng = target) {
-        if (!controller.teleport(name ?: UNNAMED, at)) {
+    /** With [linger], wanders around the building there instead of standing still. */
+    fun teleport(name: String? = pin?.name, at: LatLng = target, linger: Boolean = false) {
+        if (!controller.teleport(name ?: UNNAMED, at, linger)) {
             say("Choose Pinpoint as the mock location app first")
             return
         }
         following = false
         if (pin?.at == at) pin = null
+        if (linger) map.flyTo(at, map.zoom.coerceAtLeast(18.0))
         if (name == null) nameSession(at)
     }
 
@@ -449,8 +452,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         planJob?.cancel()
         planning = false
         selectedStop = null
-        draft = RouteDraft(snap = before.snap, loop = before.loop, speedKmh = before.speedKmh)
+        draft = RouteDraft(snap = before.snap, loop = before.loop, speedKmh = before.speedKmh, linger = before.linger)
         say("Route cleared", "Undo") { draft = before }
+    }
+
+    fun setLingerOnArrival(on: Boolean) {
+        if (routeActive) session.setLingerOnArrival(on)
+        draft = draft.copy(linger = on)
     }
 
     fun setRealistic(on: Boolean) {
@@ -533,7 +541,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         following = false
         draft = RouteDraft(
             route.id, route.name, route.stops, route.track, route.snap, route.loop, route.speedKmh, route.path,
-            snapped = route.snap && route.stops.size > 1, suggested = route.trip, realistic = route.realistic,
+            snapped = route.snap && route.stops.size > 1, suggested = route.trip, realistic = route.realistic, linger = route.linger,
         )
         if (play) play() else map.fit(route.path.map { it.latLng })
     }
@@ -653,13 +661,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         chosen = index
     }
 
-    private fun suggestedRoute(s: Suggestion) = SavedRoute(
+    private fun suggestedRoute(
+        s: Suggestion,
+        path: List<RoutePoint> = s.planned.path.let { it.dropLast(1) + it.last().copy(name = ends.second?.name) },
+    ) = SavedRoute(
         id = "",
         name = "${ends.first?.name ?: UNNAMED} to ${ends.second?.name ?: UNNAMED}",
-        track = s.planned.path,
-        path = s.planned.path,
+        track = path,
+        path = path,
         speedKmh = s.mode.kmh,
         trip = s.planned.trip,
+        linger = draft.linger,
     )
 
     /** Loads the chosen suggestion as the current route, and sets off if [play]. */
