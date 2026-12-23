@@ -1,0 +1,750 @@
+package io.github.brunoalumn.pinpoint.ui
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.Intent
+import android.location.Location
+import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
+import android.os.CancellationSignal
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.brunoalumn.pinpoint.app
+import io.github.brunoalumn.pinpoint.core.CoordinateParser
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.GpxCodec
+import io.github.brunoalumn.pinpoint.core.GpxException
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.ParsedLocation
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.Timeline
+import io.github.brunoalumn.pinpoint.core.Trip
+import io.github.brunoalumn.pinpoint.core.toRoutePoint
+import io.github.brunoalumn.pinpoint.data.CameraPosition
+import io.github.brunoalumn.pinpoint.data.HistoryEntry
+import io.github.brunoalumn.pinpoint.data.Pace
+import io.github.brunoalumn.pinpoint.data.SavedRoute
+import io.github.brunoalumn.pinpoint.data.Settings
+import io.github.brunoalumn.pinpoint.data.TravelProfile
+import io.github.brunoalumn.pinpoint.map.MapState
+import io.github.brunoalumn.pinpoint.net.DirectionsMode
+import io.github.brunoalumn.pinpoint.net.RoutePlanner
+import io.github.brunoalumn.pinpoint.net.SearchResult
+import io.github.brunoalumn.pinpoint.net.Suggestion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+
+enum class Screen { MAP, SEARCH, LIBRARY, SETTINGS }
+
+enum class PanelTab { PIN, ROUTE }
+
+data class Pin(val at: LatLng, val name: String? = null)
+
+/** A route being drawn. */
+data class RouteDraft(
+    val id: String = "",
+    val name: String? = null,
+    val stops: List<RoutePoint> = emptyList(),
+    val track: List<RoutePoint> = emptyList(),
+    val snap: Boolean = true,
+    val loop: LoopMode = LoopMode.ONCE,
+    val speedKmh: Double = Pace.WALK.kmh,
+    /** The whole line to travel, kept in step with everything above. */
+    val path: List<RoutePoint> = emptyList(),
+    val snapped: Boolean = false,
+    /** How to travel [track], if it came from directions. */
+    val suggested: Trip? = null,
+    val realistic: Boolean = true,
+) {
+    /** The suggested trip, for as long as the line is still the one it was made for. */
+    val trip: Trip? get() = suggested?.takeIf { it.fits(path) }
+    val seconds: Double by lazy {
+        trip?.takeIf { realistic }?.let { Timeline(path, it).seconds } ?: (meters / (speedKmh / 3.6))
+    }
+    val isEmpty: Boolean get() = stops.isEmpty() && track.isEmpty()
+    val playable: Boolean get() = path.size > 1
+    val meters: Double by lazy { Geo.length(path) }
+    val profile: TravelProfile
+        get() = when (Pace.nearest(speedKmh)) {
+            Pace.WALK, Pace.JOG -> TravelProfile.FOOT
+            Pace.CYCLE -> TravelProfile.BIKE
+            Pace.DRIVE -> TravelProfile.CAR
+        }
+
+    fun toRoute(name: String) = 
+        SavedRoute(id, name, stops, track, path, snap, profile, loop, speedKmh, trip = trip, realistic = realistic)
+}
+
+sealed interface SearchState {
+    data object Idle : SearchState
+    data object Loading : SearchState
+    data object Offline : SearchState
+    data class Found(val results: List<SearchResult>) : SearchState
+}
+
+/** One end of the directions being asked for. */
+data class Endpoint(val name: String?, val at: LatLng)
+
+sealed interface DirectionsState {
+    data object Idle : DirectionsState
+    data object Loading : DirectionsState
+    data object Offline : DirectionsState
+    data class Found(val options: List<Suggestion>) : DirectionsState
+}
+
+class Notice(val text: String, val action: String? = null, val onAction: () -> Unit = {})
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val graph = application.app
+    val store = graph.store
+    val session = graph.session
+    val access = graph.access
+    val tiles = graph.tiles
+    private val controller = graph.controller
+
+    val map = MapState(store.prefs.value.camera ?: CameraPosition(LatLng(40.4168, -3.7038), 6.0))
+
+    var screen by mutableStateOf(Screen.MAP)
+    var tab by mutableStateOf(PanelTab.PIN)
+        private set
+    var pin by mutableStateOf<Pin?>(null)
+        private set
+    var draft by mutableStateOf(RouteDraft())
+        private set
+    var planning by mutableStateOf(false)
+        private set
+    var selectedStop by mutableStateOf<Int?>(null)
+        private set
+
+    var routeOptionsOpen by mutableStateOf(false)
+
+    /** The camera keeps the moving dot centered until the user pans away. */
+    var following by mutableStateOf(false)
+        private set
+    var opening by mutableStateOf(false)
+        private set
+    var locating by mutableStateOf(false)
+        private set
+    var askOverlay by mutableStateOf(false)
+    private var joystickWaiting = false
+
+    var query by mutableStateOf("")
+        private set
+    var search by mutableStateOf<SearchState>(SearchState.Idle)
+        private set
+    var typedLocation by mutableStateOf<ParsedLocation?>(null)
+        private set
+
+    var directionsOpen by mutableStateOf(false)
+        private set
+    /** Origin and destination. */
+    var ends by mutableStateOf<Pair<Endpoint?, Endpoint?>>(null to null)
+        private set
+    var directionsMode by mutableStateOf(DirectionsMode.WALK)
+        private set
+    var directions by mutableStateOf<DirectionsState>(DirectionsState.Idle)
+        private set
+    var chosen by mutableIntStateOf(0)
+        private set
+    /** Set while the search screen is picking the origin (true) or the destination (false). */
+    var pickingOrigin by mutableStateOf<Boolean?>(null)
+        private set
+
+    val notices = Channel<Notice>(Channel.BUFFERED)
+
+    private var planJob: Job? = null
+    private var searchJob: Job? = null
+    private var nameJob: Job? = null
+    private var openJob: Job? = null
+    private var directionsJob: Job? = null
+    private val answered = HashMap<DirectionsMode, List<Suggestion>>()
+
+    val settings: Settings get() = store.prefs.value.settings
+    fun updateSettings(change: (Settings) -> Settings) = store.updateSettings(change)
+
+    private fun say(text: String, action: String? = null, onAction: () -> Unit = {}) {
+        notices.trySend(Notice(text, action, onAction))
+    }
+
+    // Lifecycle
+
+    fun onResume() {
+        access.refresh()
+        if (joystickWaiting) {
+            joystickWaiting = false
+            if (access.canDrawOverlays()) toggleJoystick()
+        }
+    }
+
+    fun saveCamera() {
+        val camera = map.camera
+        store.updatePrefs { it.copy(camera = camera) }
+    }
+
+    fun onIntent(intent: Intent) {
+        val file = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
+        if (file != null) {
+            importGpx(file)
+            return
+        }
+        val text = when (intent.action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            Intent.ACTION_VIEW -> intent.dataString
+            else -> null
+        } ?: return
+        openText(text)
+    }
+
+    /** Opens anything that points at a place: coordinates, a geo URI or a map link. */
+    fun openText(text: String) {
+        screen = Screen.MAP
+        CoordinateParser.find(text)?.let { return show(it.label, it.latLng) }
+        openJob?.cancel()
+        opening = true
+        openJob = viewModelScope.launch {
+            try {
+                val found = graph.shares.resolve(text)
+                if (found != null) show(found.label, found.latLng) else say("No location found in that text")
+            } catch (_: IOException) {
+                say("Opening this link needs a connection", "Retry") { openText(text) }
+            } finally {
+                opening = false
+            }
+        }
+    }
+
+    // Pins
+
+    val target: LatLng get() = pin?.at ?: map.center
+
+    fun choose(tab: PanelTab) {
+        this.tab = tab
+        selectedStop = null
+        directionsOpen = false
+    }
+
+    fun show(name: String?, at: LatLng) {
+        screen = Screen.MAP
+        pickingOrigin?.let { origin ->
+            pickingOrigin = null
+            return setEnd(origin, Endpoint(name, at))
+        }
+        directionsOpen = false
+        choose(PanelTab.PIN)
+        following = false
+        dropPin(at, name)
+        map.flyTo(at, map.zoom.coerceAtLeast(15.0))
+    }
+
+    fun dropPinAt(at: LatLng) = dropPin(at, null)
+
+    private fun dropPin(at: LatLng, name: String?) {
+        pin = Pin(at, name ?: store.favoriteAt(at)?.name)
+        nameJob?.cancel()
+        if (pin?.name == null) {
+            nameJob = viewModelScope.launch {
+                delay(300)
+                val found = graph.geocoder.nameOf(at) ?: return@launch
+                if (pin?.at == at) pin = Pin(at, found)
+            }
+        }
+    }
+
+    fun clearPin() {
+        nameJob?.cancel()
+        pin = null
+    }
+
+    fun teleport(name: String? = pin?.name, at: LatLng = target) {
+        if (!controller.teleport(name ?: UNNAMED, at)) {
+            say("Choose Pinpoint as the mock location app first")
+            return
+        }
+        following = false
+        if (pin?.at == at) pin = null
+        if (name == null) nameSession(at)
+    }
+
+    /** Swaps the placeholder name for a real one once the lookup returns. */
+    private fun nameSession(at: LatLng) {
+        viewModelScope.launch {
+            val found = graph.geocoder.nameOf(at) ?: return@launch
+            session.rename(at, found)
+            if (store.library.value.history.any { it.route == null && it.at == at }) store.recordPlace(found, at)
+            store.updatePrefs { p -> if (p.lastPlace?.at == at) p.copy(lastPlace = p.lastPlace.copy(name = found)) else p }
+        }
+    }
+
+    /** From a list: teleport and go look at it. */
+    fun teleportTo(name: String?, at: LatLng) {
+        screen = Screen.MAP
+        directionsOpen = false
+        choose(PanelTab.PIN)
+        clearPin()
+        map.flyTo(at, map.zoom.coerceAtLeast(15.0))
+        teleport(name, at)
+    }
+
+    fun toggleFavorite() {
+        val at = target
+        val existing = store.favoriteAt(at)
+        if (existing != null) {
+            removeFavorite(existing.id)
+        } else {
+            val name = pin?.name
+            val saved = store.addFavorite(name ?: UNNAMED, at)
+            say("Saved to favorites")
+            if (name == null) viewModelScope.launch {
+                graph.geocoder.nameOf(at)?.let { found ->
+                    if (store.library.value.favorites.any { it.id == saved.id && it.name == UNNAMED }) {
+                        store.updateFavorite(saved.id, found, at)
+                    }
+                }
+            }
+        }
+    }
+
+    fun removeFavorite(id: String) {
+        val index = store.library.value.favorites.indexOfFirst { it.id == id }
+        val place = store.library.value.favorites.getOrNull(index) ?: return
+        store.removeFavorite(id)
+        say("Removed ${place.name}", "Undo") { store.restoreFavorite(place, index) }
+    }
+
+    // Following and finding
+
+    fun onMapMoved() {
+        following = false
+    }
+
+    /** Centers on the mock position, or returns false when the real one is wanted instead. */
+    fun centerOnMock(): Boolean {
+        val s = session.state.value
+        val at = s.position
+        if (!s.injecting || at == null) return false
+        map.flyTo(at, map.zoom.coerceAtLeast(15.0))
+        following = true
+        return true
+    }
+
+    /** Needs the location permission, which the caller has just checked. */
+    @SuppressLint("MissingPermission")
+    fun findMe() {
+        val manager = graph.getSystemService(LocationManager::class.java)
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return say("Location is turned off on this phone")
+        val providers = manager.getProviders(true)
+        val recent = providers.mapNotNull { manager.getLastKnownLocation(it) }.maxByOrNull { it.time }
+        if (recent != null) showMe(recent)
+        val provider = when {
+            Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in providers -> LocationManager.FUSED_PROVIDER
+            LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
+            else -> providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
+        } ?: return
+        locating = true
+        val cancel = CancellationSignal()
+        val timeout = viewModelScope.launch {
+            delay(12_000)
+            cancel.cancel()
+            locating = false
+            if (recent == null) say("No location fix yet. Try again outdoors.")
+        }
+        LocationManagerCompat.getCurrentLocation(manager, provider, cancel, ContextCompat.getMainExecutor(graph)) { fix ->
+            timeout.cancel()
+            locating = false
+            if (fix != null) showMe(fix) else if (recent == null) say("No location fix yet. Try again outdoors.")
+        }
+    }
+
+    private fun showMe(l: Location) {
+        map.flyTo(LatLng(l.latitude, l.longitude), map.zoom.coerceAtLeast(15.0))
+    }
+
+    // Joystick
+
+    fun toggleJoystick() {
+        when {
+            session.state.value.joystick.visible -> session.showJoystick(false)
+            !access.refresh() -> say("Choose Pinpoint as the mock location app first")
+            !access.canDrawOverlays() -> askOverlay = true
+            else -> {
+                val fresh = !session.state.value.active
+                val at = target
+                val name = pin?.name
+                if (controller.showJoystick(name ?: UNNAMED, at) && fresh) {
+                    clearPin()
+                    if (name == null) nameSession(at)
+                }
+                centerOnMock()
+            }
+        }
+    }
+
+    fun waitForOverlayPermission() {
+        askOverlay = false
+        joystickWaiting = true
+    }
+
+    // Routes
+
+    private val routeActive: Boolean get() = session.state.value.route != null
+
+    fun addStop(at: LatLng) {
+        if (routeActive) return
+        selectedStop = null
+        editDraft { it.copy(stops = it.stops + at.toRoutePoint()) }
+    }
+
+    fun selectStop(index: Int?) {
+        selectedStop = if (index == selectedStop) null else index
+    }
+
+    fun removeStop(index: Int) {
+        selectedStop = null
+        editDraft { it.copy(stops = it.stops.filterIndexed { i, _ -> i != index }) }
+    }
+
+    fun moveStop(index: Int, to: LatLng, done: Boolean) {
+        val stops = draft.stops.toMutableList()
+        if (index !in stops.indices) return
+        stops[index] = to.toRoutePoint()
+        draft = draft.copy(stops = stops)
+        // Straight lines follow the finger; the router is only asked once it lifts.
+        if (done) replan() else draft = draft.copy(path = draft.track + RoutePlanner.straight(legs(draft)).drop(if (draft.track.isEmpty()) 0 else 1), snapped = false)
+    }
+
+    fun undoStop() {
+        val before = draft
+        selectedStop = null
+        if (before.stops.isNotEmpty()) editDraft { it.copy(stops = it.stops.dropLast(1)) } else clearRoute()
+    }
+
+    fun reverseRoute() {
+        selectedStop = null
+        editDraft {
+            if (it.track.isEmpty()) {
+                it.copy(stops = it.stops.reversed())
+            } else {
+                // The track is no longer at the front, so the whole line becomes the track.
+                it.copy(track = it.path.reversed(), stops = emptyList(), suggested = null)
+            }
+        }
+    }
+
+    fun clearRoute() {
+        val before = draft
+        if (before.isEmpty) return
+        planJob?.cancel()
+        planning = false
+        selectedStop = null
+        draft = RouteDraft(snap = before.snap, loop = before.loop, speedKmh = before.speedKmh)
+        say("Route cleared", "Undo") { draft = before }
+    }
+
+    fun setRealistic(on: Boolean) {
+        if (routeActive) session.setRealistic(on)
+        draft = draft.copy(realistic = on)
+    }
+
+    fun setSnap(on: Boolean) = editDraft { it.copy(snap = on) }
+
+    fun setLoop(loop: LoopMode) {
+        if (routeActive) session.setLoop(loop)
+        val needsPlan = (loop == LoopMode.LOOP) != (draft.loop == LoopMode.LOOP)
+        draft = draft.copy(loop = loop)
+        if (needsPlan && !routeActive) replan()
+    }
+
+    fun setSpeed(kmh: Double) {
+        if (routeActive) session.setRouteSpeed(kmh)
+        val before = draft.profile
+        draft = draft.copy(speedKmh = kmh)
+        if (!routeActive && draft.snap && draft.profile != before) replan()
+    }
+
+    private fun editDraft(change: (RouteDraft) -> RouteDraft) {
+        draft = change(draft)
+        replan()
+    }
+
+    /** The stops the planner has to connect, including the way back when looping. */
+    private fun legs(d: RouteDraft): List<RoutePoint> {
+        val open = listOfNotNull(d.track.lastOrNull()) + d.stops
+        val start = d.track.firstOrNull() ?: d.stops.firstOrNull() ?: return open
+        val closes = d.loop == LoopMode.LOOP && d.track.size + d.stops.size > 1 &&
+            Geo.distance(open.last().latLng, start.latLng) > 1
+        return if (closes) open + start else open
+    }
+
+    private fun replan() {
+        planJob?.cancel()
+        planning = false
+        val d = draft
+        val legs = legs(d)
+        // The first leg starts on the track's last point, which is already in the line.
+        val skip = if (d.track.isEmpty()) 0 else 1
+        draft = d.copy(path = d.track + RoutePlanner.straight(legs).drop(skip), snapped = false)
+        if (!d.snap || legs.size < 2) return
+        planning = true
+        planJob = viewModelScope.launch {
+            delay(250)
+            val planned = graph.planner.plan(legs, d.profile, snap = true)
+            draft = draft.copy(path = d.track + planned.points.drop(skip), snapped = planned.snapped)
+            planning = false
+        }
+    }
+
+    fun play() {
+        val route = draft.toRoute(draft.name ?: suggestedName())
+        if (!controller.playRoute(route)) return say("Choose Pinpoint as the mock location app first")
+        clearPin()
+        map.flyTo(route.path.first().latLng, map.zoom.coerceAtLeast(15.0))
+        following = true
+    }
+
+    fun suggestedName(): String = "Route, ${Format.distance(draft.meters, settings.units)}"
+
+    fun saveRoute(name: String) {
+        val saved = store.saveRoute(draft.toRoute(name))
+        draft = draft.copy(id = saved.id, name = saved.name)
+        say("Route saved")
+    }
+
+    /** Loads a saved route onto the map, ready to play or change. */
+    fun openRoute(route: SavedRoute, play: Boolean = false) {
+        // Going from one route straight to the next must not let the real location through.
+        if (routeActive && !play) session.stop()
+        planJob?.cancel()
+        planning = false
+        screen = Screen.MAP
+        choose(PanelTab.ROUTE)
+        following = false
+        draft = RouteDraft(
+            route.id, route.name, route.stops, route.track, route.snap, route.loop, route.speedKmh, route.path,
+            snapped = route.snap && route.stops.size > 1, suggested = route.trip, realistic = route.realistic,
+        )
+        if (play) play() else map.fit(route.path.map { it.latLng })
+    }
+
+    fun removeRoute(id: String) {
+        val index = store.library.value.routes.indexOfFirst { it.id == id }
+        val route = store.library.value.routes.getOrNull(index) ?: return
+        store.removeRoute(id)
+        say("Removed ${route.name}", "Undo") { store.restoreRoute(route, index) }
+    }
+
+    fun openHistory(entry: HistoryEntry) = entry.route?.let { openRoute(it.copy(id = "")) } ?: show(entry.name, entry.at)
+
+    fun replay(entry: HistoryEntry) =
+        entry.route?.let { openRoute(it.copy(id = ""), play = true) } ?: teleportTo(entry.name, entry.at)
+
+    fun clearHistory() {
+        val before = store.library.value.history
+        if (before.isEmpty()) return
+        store.clearHistory()
+        say("History cleared", "Undo") { store.restoreHistory(before) }
+    }
+
+    // Directions
+
+    fun openDirections() {
+        val mock = session.state.value
+        val pinned = pin?.takeIf { tab == PanelTab.PIN }
+        choose(PanelTab.ROUTE)
+        following = false
+        directionsOpen = true
+        val here = mock.position?.takeIf { mock.injecting }?.let { Endpoint(mock.name, it) }
+        when {
+            pinned != null -> placeEnds((here ?: ends.first)?.takeIf { it.at != pinned.at } to Endpoint(pinned.name, pinned.at))
+            ends.first == null && here != null -> placeEnds(here to ends.second)
+        }
+    }
+
+    fun closeDirections() {
+        directionsOpen = false
+    }
+
+    fun pickEnd(origin: Boolean) {
+        pickingOrigin = origin
+        onQuery("")
+        screen = Screen.SEARCH
+    }
+
+    fun closeScreen() {
+        pickingOrigin = null
+        screen = Screen.MAP
+    }
+
+    /** A tap on the map fills the first empty end, then moves the destination. */
+    fun tapEnd(at: LatLng) = setEnd(ends.first == null, Endpoint(store.favoriteAt(at)?.name, at))
+
+    fun swapEnds() = placeEnds(ends.second to ends.first)
+
+    private fun setEnd(origin: Boolean, end: Endpoint) {
+        directionsOpen = true
+        placeEnds(if (origin) end to ends.second else ends.first to end)
+        if (end.name == null) viewModelScope.launch {
+            val found = graph.geocoder.nameOf(end.at) ?: return@launch
+            val (from, to) = ends
+            ends = from?.named(end.at, found) to to?.named(end.at, found)
+        }
+    }
+
+    private fun Endpoint.named(at: LatLng, name: String) = if (this.at == at && this.name == null) copy(name = name) else this
+
+    private fun placeEnds(new: Pair<Endpoint?, Endpoint?>) {
+        val (from, to) = new
+        val fresh = (ends.first == null || ends.second == null) && from != null && to != null
+        ends = new
+        answered.clear()
+        if (fresh) directionsMode = if (Geo.distance(from.at, to.at) < 2_000) DirectionsMode.WALK else DirectionsMode.DRIVE
+        if (from == null || to == null) (from ?: to)?.let { map.flyTo(it.at, map.zoom.coerceAtLeast(14.0)) }
+        findDirections()
+    }
+
+    fun travelBy(mode: DirectionsMode) {
+        directionsMode = mode
+        findDirections()
+    }
+
+    fun findDirections() {
+        directionsJob?.cancel()
+        chosen = 0
+        val mode = directionsMode
+        val from = ends.first?.at
+        val to = ends.second?.at
+        if (from == null || to == null) {
+            directions = DirectionsState.Idle
+            return
+        }
+        answered[mode]?.let { return showDirections(it) }
+        directions = DirectionsState.Loading
+        directionsJob = viewModelScope.launch {
+            try {
+                val found = graph.directions.suggest(from, to, mode)
+                // Departures go stale, so public transport is asked for afresh each time.
+                if (mode != DirectionsMode.TRANSIT) answered[mode] = found
+                showDirections(found)
+            } catch (_: IOException) {
+                directions = DirectionsState.Offline
+            }
+        }
+    }
+
+    private fun showDirections(found: List<Suggestion>) {
+        directions = DirectionsState.Found(found)
+    }
+
+    val suggestion: Suggestion? get() = (directions as? DirectionsState.Found)?.options?.getOrNull(chosen)
+
+    fun chooseSuggestion(index: Int) {
+        chosen = index
+    }
+
+    private fun suggestedRoute(s: Suggestion) = SavedRoute(
+        id = "",
+        name = "${ends.first?.name ?: UNNAMED} to ${ends.second?.name ?: UNNAMED}",
+        track = s.planned.path,
+        path = s.planned.path,
+        speedKmh = s.mode.kmh,
+        trip = s.planned.trip,
+    )
+
+    /** Loads the chosen suggestion as the current route, and sets off if [play]. */
+    fun useSuggestion(play: Boolean) {
+        val s = suggestion ?: return
+        openRoute(suggestedRoute(s), play)
+    }
+
+    // GPX
+
+    fun importGpx(uri: Uri) = viewModelScope.launch {
+        try {
+            val doc = withContext(Dispatchers.IO) {
+                graph.contentResolver.openInputStream(uri)?.use(GpxCodec::parse) ?: throw IOException()
+            }
+            // A handful of planned points stays editable; a recorded track is kept as it is.
+            val asTrack = doc.isTrack || doc.path.size > 25
+            openRoute(
+                SavedRoute(
+                    id = "",
+                    name = doc.name ?: "Imported route",
+                    stops = if (asTrack) emptyList() else doc.path,
+                    track = if (asTrack) doc.path else emptyList(),
+                    path = if (asTrack) doc.path else RoutePlanner.straight(doc.path),
+                    loop = draft.loop,
+                    speedKmh = draft.speedKmh,
+                ),
+            )
+            say("Imported ${doc.path.size} points")
+        } catch (e: GpxException) {
+            say(e.message ?: "This file is not valid GPX.")
+        } catch (_: IOException) {
+            say("This file could not be read")
+        } catch (_: SecurityException) {
+            say("This file could not be read")
+        }
+    }
+
+    fun exportGpx(uri: Uri, route: SavedRoute) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) {
+                graph.contentResolver.openOutputStream(uri, "wt")?.use {
+                    it.write(GpxCodec.write(route.name, route.path, route.stops).toByteArray())
+                } ?: throw IOException()
+            }
+            say("Exported ${route.name}")
+        } catch (_: IOException) {
+            say("The file could not be saved")
+        } catch (_: SecurityException) {
+            say("The file could not be saved")
+        }
+    }
+
+    // Search
+
+    fun onQuery(text: String) {
+        query = text
+        searchJob?.cancel()
+        val trimmed = text.trim()
+        typedLocation = CoordinateParser.parse(trimmed)
+        if (typedLocation != null || trimmed.length < 3 || CoordinateParser.firstUrl(trimmed) != null) {
+            search = SearchState.Idle
+            return
+        }
+        search = SearchState.Loading
+        searchJob = viewModelScope.launch {
+            delay(350)
+            search = try {
+                SearchState.Found(graph.geocoder.search(trimmed))
+            } catch (_: IOException) {
+                SearchState.Offline
+            }
+        }
+    }
+
+    fun retrySearch() = onQuery(query)
+
+    fun mapCacheBytes(): Long = graph.tileCache.sizeBytes
+
+    suspend fun clearMapCache() {
+        withContext(Dispatchers.IO) { graph.tileCache.clear() }
+        say("Map cache cleared")
+    }
+
+    private companion object {
+        const val UNNAMED = "Dropped pin"
+    }
+}

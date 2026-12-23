@@ -1,0 +1,287 @@
+package io.github.brunoalumn.pinpoint.mock
+
+import io.github.brunoalumn.pinpoint.core.JoystickPhysics
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RouteSimulator
+import io.github.brunoalumn.pinpoint.core.Timeline
+import io.github.brunoalumn.pinpoint.data.Pace
+import io.github.brunoalumn.pinpoint.data.SavedRoute
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+enum class RunState { IDLE, RUNNING, PAUSED }
+
+enum class MoveMode { PINNED, ROUTE, JOYSTICK }
+
+data class RouteStatus(
+    val route: SavedRoute,
+    val travelled: Double,
+    val remaining: Double,
+    val lap: Int,
+    val playing: Boolean,
+    val finished: Boolean,
+    val etaSeconds: Double = 0.0,
+    val activity: String? = null,
+)
+
+data class JoystickState(
+    val visible: Boolean = false,
+    val speedKmh: Double = Pace.WALK.kmh,
+    val cruise: Boolean = false,
+)
+
+data class MockState(
+    val run: RunState = RunState.IDLE,
+    val mode: MoveMode = MoveMode.PINNED,
+    val name: String = "",
+    val position: LatLng? = null,
+    val bearing: Double = 0.0,
+    val speedMps: Double = 0.0,
+    val route: RouteStatus? = null,
+    val joystick: JoystickState = JoystickState(),
+) {
+    val active: Boolean get() = run != RunState.IDLE
+
+    /**
+     * Whether other apps should be getting the mock position. Pausing a pin hands the real
+     * location back; pausing a route holds still where it stopped.
+     */
+    val injecting: Boolean get() = run == RunState.RUNNING || (run == RunState.PAUSED && mode == MoveMode.ROUTE)
+
+    val modeLabel: String
+        get() = when {
+            run == RunState.PAUSED -> "Paused"
+            mode == MoveMode.JOYSTICK -> "Joystick"
+            mode == MoveMode.ROUTE && route?.finished == true -> "Arrived"
+            mode == MoveMode.ROUTE && route?.activity != null -> route.activity
+            mode == MoveMode.ROUTE -> when (Pace.nearest(route?.route?.speedKmh ?: 0.0)) {
+                Pace.WALK -> "Walking"
+                Pace.JOG -> "Jogging"
+                Pace.CYCLE -> "Cycling"
+                Pace.DRIVE -> "Driving"
+            }
+            else -> "Pinned"
+        }
+}
+
+/** One simulated instant, before jitter. */
+data class MockFix(val position: LatLng, val bearing: Double, val speedMps: Double, val elevation: Double?)
+
+/**
+ * What is being mocked right now. The screen, notification, tile and joystick all act on this
+ * one object, and the service asks it where to be on each tick. It has no Android dependencies.
+ */
+class MockSession {
+    private val _state = MutableStateFlow(MockState())
+    val state: StateFlow<MockState> = _state.asStateFlow()
+
+    /** Signals the service that waiting for the next tick would feel slow. */
+    val wake = Channel<Unit>(Channel.CONFLATED)
+
+    private val physics = JoystickPhysics()
+    private var simulator: RouteSimulator? = null
+    private var stickHeld = false
+
+    @Synchronized
+    fun teleport(name: String, at: LatLng) {
+        simulator = null
+        physics.halt()
+        publish {
+            it.copy(
+                run = RunState.RUNNING,
+                mode = if (it.joystick.visible) MoveMode.JOYSTICK else MoveMode.PINNED,
+                name = name,
+                position = at,
+                speedMps = 0.0,
+                route = null,
+                joystick = it.joystick.copy(cruise = false),
+            )
+        }
+    }
+
+    /** Names a pin after the fact, once the lookup for that spot has come back. */
+    @Synchronized
+    fun rename(at: LatLng, name: String) {
+        if (_state.value.position == at) _state.value = _state.value.copy(name = name)
+    }
+
+    @Synchronized
+    fun startRoute(route: SavedRoute) {
+        val timeline = route.trip?.takeIf { it.fits(route.path) }?.let { Timeline(route.path, it) }
+        val sim = RouteSimulator(route.path, route.loop, timeline)
+        val first = sim.step(0.0, pace(route))
+        simulator = sim
+        physics.halt()
+        publish {
+            it.copy(
+                run = RunState.RUNNING,
+                mode = MoveMode.ROUTE,
+                name = route.name,
+                position = route.path.first().latLng,
+                route = RouteStatus(route, 0.0, sim.lapMeters, 1, playing = true, finished = false, first.remainingSeconds, first.activity),
+                joystick = it.joystick.copy(cruise = false),
+            )
+        }
+    }
+
+    @Synchronized
+    fun pause() {
+        if (_state.value.run != RunState.RUNNING) return
+        simulator?.pause()
+        physics.halt()
+        publish {
+            it.copy(
+                run = RunState.PAUSED,
+                speedMps = 0.0,
+                route = it.route?.copy(playing = false),
+                joystick = it.joystick.copy(cruise = false),
+            )
+        }
+    }
+
+    /** Picks up where [pause] left off. */
+    @Synchronized
+    fun resume() {
+        if (_state.value.run != RunState.PAUSED) return
+        if (_state.value.mode == MoveMode.ROUTE) {
+            resumeRoute()
+        } else {
+            publish { it.copy(run = RunState.RUNNING) }
+        }
+    }
+
+    /** Continues the route, also after the joystick has led away from it. Replays a finished one. */
+    @Synchronized
+    fun resumeRoute() {
+        val sim = simulator ?: return
+        if (sim.finished) sim.restart()
+        sim.resume()
+        physics.halt()
+        publish {
+            it.copy(
+                run = RunState.RUNNING,
+                mode = MoveMode.ROUTE,
+                name = it.route?.route?.name ?: it.name,
+                route = it.route?.copy(playing = true, finished = false),
+                joystick = it.joystick.copy(cruise = false),
+            )
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        simulator = null
+        stickHeld = false
+        physics.halt()
+        publish { MockState(joystick = JoystickState(speedKmh = it.joystick.speedKmh)) }
+    }
+
+    /** Null follows the trip's own timeline. */
+    private fun pace(route: SavedRoute): Double? = if (route.realisticTrip != null) null else route.speedKmh / 3.6
+
+    @Synchronized
+    fun setRealistic(on: Boolean) = updateRoute { it.copy(realistic = on) }
+
+    @Synchronized
+    fun setRouteSpeed(kmh: Double) = updateRoute { it.copy(speedKmh = kmh) }
+
+    @Synchronized
+    fun setLoop(loop: LoopMode) {
+        val sim = simulator ?: return
+        sim.loop = loop
+        updateRoute { it.copy(loop = loop) }
+    }
+
+    private fun updateRoute(change: (SavedRoute) -> SavedRoute) = publish {
+        it.copy(route = it.route?.let { r -> r.copy(route = change(r.route)) })
+    }
+
+    @Synchronized
+    fun showJoystick(visible: Boolean) {
+        if (!visible) {
+            stickHeld = false
+            physics.halt()
+        }
+        publish {
+            val mode = when {
+                it.mode == MoveMode.ROUTE -> MoveMode.ROUTE
+                visible -> MoveMode.JOYSTICK
+                else -> MoveMode.PINNED
+            }
+            it.copy(mode = mode, joystick = it.joystick.copy(visible = visible, cruise = false))
+        }
+    }
+
+    /** [x] is right and [y] is up, -1..1. Touching the stick takes over from a playing route. */
+    @Synchronized
+    fun stick(x: Double, y: Double, held: Boolean) {
+        val current = _state.value
+        if (!current.active) return
+        val wasMoving = physics.moving
+        stickHeld = held
+        physics.stick(x, y)
+        if (physics.moving && !wasMoving) takeOver()
+    }
+
+    @Synchronized
+    fun setCruise(on: Boolean) {
+        if (!_state.value.active) return
+        physics.lockCruise(on, stickHeld)
+        publish { it.copy(joystick = it.joystick.copy(cruise = on)) }
+        if (on) takeOver()
+    }
+
+    @Synchronized
+    fun setJoystickSpeed(kmh: Double) = publish { it.copy(joystick = it.joystick.copy(speedKmh = kmh)) }
+
+    private fun takeOver() {
+        simulator?.pause()
+        publish {
+            it.copy(run = RunState.RUNNING, mode = MoveMode.JOYSTICK, route = it.route?.copy(playing = false))
+        }
+    }
+
+    /** Moves the simulation on by [dtSeconds]. Null means nothing should be injected. */
+    @Synchronized
+    fun tick(dtSeconds: Double): MockFix? {
+        val now = _state.value
+        val position = now.position
+        if (!now.injecting || position == null) return null
+        val sim = simulator
+        val fix = when {
+            now.mode == MoveMode.ROUTE && sim != null -> {
+                val r = sim.step(dtSeconds, now.route?.let { pace(it.route) })
+                _state.value = now.copy(
+                    position = r.position,
+                    bearing = r.bearing,
+                    speedMps = r.speedMps,
+                    route = now.route?.copy(
+                        travelled = r.travelled,
+                        remaining = r.remaining,
+                        lap = r.lap,
+                        finished = r.finished,
+                        etaSeconds = r.remainingSeconds,
+                        activity = r.activity,
+                        playing = !sim.paused && !r.finished,
+                    ),
+                )
+                return MockFix(r.position, r.bearing, r.speedMps, r.elevation)
+            }
+            physics.moving -> {
+                val max = now.joystick.speedKmh / 3.6
+                MockFix(physics.advance(position, max, dtSeconds), physics.heading, physics.speed(max), null)
+            }
+            else -> MockFix(position, now.bearing, 0.0, null)
+        }
+        _state.value = now.copy(position = fix.position, bearing = fix.bearing, speedMps = fix.speedMps)
+        return fix
+    }
+
+    private fun publish(change: (MockState) -> MockState) {
+        _state.value = change(_state.value)
+        wake.trySend(Unit)
+    }
+}

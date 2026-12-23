@@ -1,0 +1,172 @@
+package io.github.brunoalumn.pinpoint.data
+
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.LatLng
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.Executor
+
+/**
+ * Everything Pinpoint remembers, in two JSON files. The library (favorites, routes, history)
+ * can grow large, so the small preferences that change often live apart from it.
+ */
+class PinpointStore(
+    dir: File,
+    private val io: Executor,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val libraryFile = JsonFile(File(dir, "library.json"), Library.serializer(), Library())
+    private val prefsFile = JsonFile(File(dir, "prefs.json"), Prefs.serializer(), Prefs())
+
+    val library: StateFlow<Library> = libraryFile.state
+    val prefs: StateFlow<Prefs> = prefsFile.state
+
+    // Favorites
+
+    /** Saves a place. Saving the same spot again renames the existing favorite. */
+    fun addFavorite(name: String, at: LatLng): Place {
+        var saved: Place? = null
+        libraryFile.update { lib ->
+            val twin = lib.favorites.firstOrNull { samePlace(it.at, at) }
+            val place = twin?.copy(name = clean(name)) ?: Place(newId(), clean(name), at, clock())
+            saved = place
+            lib.copy(favorites = if (twin == null) listOf(place) + lib.favorites else lib.favorites.replace(place) { it.id == twin.id })
+        }
+        return saved!!
+    }
+
+    fun updateFavorite(id: String, name: String, at: LatLng) = libraryFile.update { lib ->
+        lib.copy(
+            favorites = lib.favorites
+                .filterNot { it.id != id && samePlace(it.at, at) }
+                .map { if (it.id == id) it.copy(name = clean(name), at = at) else it },
+        )
+    }
+
+    fun removeFavorite(id: String) = libraryFile.update { lib ->
+        lib.copy(favorites = lib.favorites.filterNot { it.id == id })
+    }
+
+    fun restoreFavorite(place: Place, index: Int) = libraryFile.update { lib ->
+        if (lib.favorites.any { it.id == place.id }) lib else lib.copy(favorites = lib.favorites.insert(index, place))
+    }
+
+    fun favoriteAt(at: LatLng): Place? = library.value.favorites.firstOrNull { samePlace(it.at, at) }
+
+    // Routes
+
+    /** Saves a route. The same id, or the same path under a new name, updates in place. */
+    fun saveRoute(route: SavedRoute): SavedRoute {
+        var saved = route
+        libraryFile.update { lib ->
+            val twin = lib.routes.firstOrNull { it.id == route.id || it.path == route.path }
+            saved = route.copy(
+                id = twin?.id ?: route.id.ifEmpty(newId),
+                name = clean(route.name),
+                savedAt = clock(),
+            )
+            lib.copy(routes = if (twin == null) listOf(saved) + lib.routes else lib.routes.replace(saved) { it.id == twin.id })
+        }
+        return saved
+    }
+
+    fun renameRoute(id: String, name: String) = libraryFile.update { lib ->
+        lib.copy(routes = lib.routes.map { if (it.id == id) it.copy(name = clean(name)) else it })
+    }
+
+    fun removeRoute(id: String) = libraryFile.update { lib -> lib.copy(routes = lib.routes.filterNot { it.id == id }) }
+
+    fun restoreRoute(route: SavedRoute, index: Int) = libraryFile.update { lib ->
+        if (lib.routes.any { it.id == route.id }) lib else lib.copy(routes = lib.routes.insert(index, route))
+    }
+
+    // History
+
+    /** Records a use. Repeats move to the top instead of piling up. */
+    fun recordPlace(name: String, at: LatLng) = record(HistoryEntry(newId(), clean(name), at, clock())) {
+        it.route == null && samePlace(it.at, at)
+    }
+
+    fun recordRoute(route: SavedRoute) =
+        record(HistoryEntry(newId(), clean(route.name), route.path.first().latLng, clock(), route)) {
+            it.route?.path == route.path
+        }
+
+    private fun record(entry: HistoryEntry, isRepeat: (HistoryEntry) -> Boolean) = libraryFile.update { lib ->
+        lib.copy(history = (listOf(entry) + lib.history.filterNot(isRepeat)).take(MAX_HISTORY))
+    }
+
+    fun removeHistory(id: String) = libraryFile.update { lib -> lib.copy(history = lib.history.filterNot { it.id == id }) }
+
+    fun clearHistory() = libraryFile.update { it.copy(history = emptyList()) }
+
+    fun restoreHistory(entries: List<HistoryEntry>) = libraryFile.update { lib ->
+        lib.copy(history = (lib.history + entries).distinctBy { it.id }.sortedByDescending { it.usedAt }.take(MAX_HISTORY))
+    }
+
+    // Preferences
+
+    fun updatePrefs(change: (Prefs) -> Prefs) = prefsFile.update(change)
+
+    fun updateSettings(change: (Settings) -> Settings) = prefsFile.update { it.copy(settings = change(it.settings)) }
+
+    private inner class JsonFile<T : Any>(private val file: File, private val serializer: KSerializer<T>, empty: T) {
+        private val flow = MutableStateFlow(load() ?: empty)
+        val state = flow.asStateFlow()
+
+        fun update(change: (T) -> T) {
+            synchronized(this) {
+                val next = change(flow.value)
+                if (next == flow.value) return
+                flow.value = next
+            }
+            // Each write saves whatever is current, so queued writes converge on the last state.
+            io.execute(::save)
+        }
+
+        private fun load(): T? {
+            if (!file.exists()) return null
+            return try {
+                JSON.decodeFromString(serializer, file.readText())
+            } catch (e: Exception) {
+                if (e !is SerializationException && e !is IllegalArgumentException && e !is IOException) throw e
+                // Keep the unreadable file for rescue rather than overwriting it.
+                file.renameTo(File(file.path + ".damaged"))
+                null
+            }
+        }
+
+        private fun save() {
+            try {
+                file.parentFile?.mkdirs()
+                val temp = File(file.path + ".tmp")
+                temp.outputStream().use {
+                    it.write(JSON.encodeToString(serializer, flow.value).toByteArray())
+                    it.fd.sync()
+                }
+                if (!temp.renameTo(file)) temp.delete()
+            } catch (_: IOException) {
+                // A full disk loses this save, not the running session; the next change retries.
+            }
+        }
+    }
+
+    companion object {
+        const val MAX_HISTORY = 50
+        private const val SAME_PLACE_M = 5.0
+        private val JSON = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+        private fun samePlace(a: LatLng, b: LatLng) = Geo.distance(a, b) <= SAME_PLACE_M
+        private fun clean(name: String) = name.trim().replace(Regex("\\s+"), " ").take(80).ifEmpty { "Unnamed" }
+        private fun <T> List<T>.replace(item: T, match: (T) -> Boolean) = map { if (match(it)) item else it }
+        private fun <T> List<T>.insert(index: Int, item: T) = toMutableList().apply { add(index.coerceIn(0, size), item) }
+    }
+}
