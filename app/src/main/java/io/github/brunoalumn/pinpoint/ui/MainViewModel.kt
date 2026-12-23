@@ -232,7 +232,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val waitingApk = pendingInstallApk
         if (waitingApk != null && waitingApk.exists() && graph.packageManager.canRequestPackageInstalls()) {
             pendingInstallApk = null
-            runCatching { AppUpdater.installApk(graph, waitingApk) }
+            try {
+                AppUpdater.installApk(graph, waitingApk)
+            } catch (_: Throwable) {
+            }
         }
         maybeAutoCheckUpdates()
     }

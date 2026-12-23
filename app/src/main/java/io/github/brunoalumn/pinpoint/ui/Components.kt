@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -138,7 +139,7 @@ fun PlainIconButton(
     colors = IconButtonDefaults.iconButtonColors(contentColor = tint, disabledContentColor = tint.copy(alpha = 0.35f)),
 ) { Icon(icon, label, Modifier.size(22.dp)) }
 
-/** A compact single-choice row. */
+/** A compact single-choice row that tightens smoothly in narrow panes and cover screens. */
 @Composable
 fun <T> Segmented(
     options: List<Pair<T, String>>,
@@ -147,33 +148,50 @@ fun <T> Segmented(
     modifier: Modifier = Modifier,
     icons: Map<T, ImageVector> = emptyMap(),
 ) {
-    Row(
-        modifier
-            .clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .padding(3.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        options.forEach { (value, label) ->
-            val on = value == selected
-            val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, label = "segment")
-            val ink by animateColorAsState(
-                if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, label = "ink",
-            )
-            Row(
-                Modifier
-                    .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(fill)
-                    .selectable(on, role = Role.RadioButton) { onSelect(value) }
-                    .padding(horizontal = 6.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                icons[value]?.let { Icon(it, null, Modifier.padding(end = 6.dp).size(17.dp), tint = ink) }
-                Text(label, color = ink, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
+    BoxWithConstraints(modifier) {
+        val perItem = if (options.isNotEmpty()) (maxWidth - 6.dp) / options.size else maxWidth
+        val compact = (icons.isNotEmpty() && perItem < 88.dp) || perItem < 78.dp
+        val hPad = if (compact) 3.dp else 6.dp
+        val iconSize = if (compact) 15.dp else 17.dp
+        val iconGap = if (compact) 3.dp else 6.dp
+        val fontSize = if (compact) 12.sp else 13.sp
+
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.medium)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(3.dp)
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            options.forEach { (value, label) ->
+                val on = value == selected
+                val fill by animateColorAsState(if (on) MaterialTheme.colorScheme.primary else Color.Transparent, label = "segment")
+                val ink by animateColorAsState(
+                    if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant, label = "ink",
+                )
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(fill)
+                        .selectable(on, role = Role.RadioButton) { onSelect(value) }
+                        .padding(horizontal = hPad),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    icons[value]?.let { Icon(it, null, Modifier.padding(end = iconGap).size(iconSize), tint = ink) }
+                    Text(
+                        label,
+                        color = ink,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = fontSize),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

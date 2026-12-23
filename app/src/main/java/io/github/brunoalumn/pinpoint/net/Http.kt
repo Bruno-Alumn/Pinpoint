@@ -23,7 +23,7 @@ object Http {
         val code = connection.responseCode
         if (code != HttpURLConnection.HTTP_OK) {
             // Draining the error body lets the connection go back to the pool.
-            connection.errorStream?.use { it.readBytes() }
+            connection.errorStream?.use { it.readBytes() }.let { }
             throw HttpStatusException(code)
         }
         return connection.inputStream.use { it.readBytes() }
