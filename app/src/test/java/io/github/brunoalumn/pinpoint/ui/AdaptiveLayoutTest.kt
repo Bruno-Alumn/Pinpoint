@@ -35,4 +35,12 @@ class AdaptiveLayoutTest {
         assertEquals(400.dp, sidePaneWidth(900.dp))
         assertEquals(400.dp, sidePaneWidth(1200.dp))
     }
+
+    @Test
+    fun sidePaneStopsAtAHalfOpenHinge() {
+        assertEquals(312.dp, sidePaneWidth(673.dp, hinge = 336.dp))
+        // A hinge that leaves too little on either side is ignored.
+        assertEquals(sidePaneWidth(700.dp), sidePaneWidth(700.dp, hinge = 200.dp))
+        assertEquals(sidePaneWidth(700.dp), sidePaneWidth(700.dp, hinge = 600.dp))
+    }
 }

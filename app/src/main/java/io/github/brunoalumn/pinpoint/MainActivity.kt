@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         vm.saveCamera()
+        vm.onStop()
         super.onStop()
     }
 }

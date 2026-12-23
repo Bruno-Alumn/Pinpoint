@@ -273,4 +273,10 @@ class TripTest {
         val old = Json.decodeFromString<SavedRoute>("""{"id":"b","name":"Old","path":[{"lat":1.0,"lng":2.0},{"lat":1.1,"lng":2.0}]}""")
         assertNull(old.trip)
     }
+
+    @Test
+    fun noTripBetweenAPlaceAndItself() {
+        val spot = RoutePoint(40.4168, -3.7038)
+        assertNull(TripBuilder().apply { road(TravelMode.WALK, listOf(spot, spot), listOf(1.4), emptySet()) }.build())
+    }
 }

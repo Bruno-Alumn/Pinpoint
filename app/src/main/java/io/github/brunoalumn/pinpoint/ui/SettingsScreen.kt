@@ -160,7 +160,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 TextRow("Source code", "GPL-3.0, on GitHub", onClick = { uri.openUri(SOURCE_URL) })
                 Line()
                 TextRow(
-                    "Map data", "OpenStreetMap contributors, Esri, OpenTopoMap, OSRM, Nominatim, Overpass, Transitous, Terrain Tiles",
+                    "Map data", "OpenStreetMap contributors, OpenFreeMap, OpenMapTiles, Esri, OpenTopoMap, OSRM, Nominatim, Overpass, Transitous, Terrain Tiles",
                     onClick = { uri.openUri("https://www.openstreetmap.org/copyright") },
                 )
             }
@@ -211,7 +211,6 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) { Column(content = content) }
 }
 

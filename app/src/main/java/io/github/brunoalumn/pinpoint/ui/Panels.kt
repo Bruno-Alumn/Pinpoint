@@ -106,9 +106,11 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    if (mock.active) ActiveStrip(vm, mock, settings.units)
     TabRow(vm)
-    Row(Modifier.padding(top = 10.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (mock.active) ActiveStrip(vm, mock, settings.units)
+    // The map is centered on the mock position, so there is nothing new to go to.
+    if (mock.injecting && pin == null && vm.following && allowed) return
+    Row(Modifier.padding(top = if (mock.active) 8.dp else 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 6.dp)) {
             Text(
                 when {
@@ -129,7 +131,7 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
                         if (Build.VERSION.SDK_INT < 33) vm.notices.trySend(Notice("Coordinates copied"))
                     }
                 }.padding(vertical = 3.dp),
-                style = MaterialTheme.typography.bodyLarge.tabular,
+                style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
@@ -141,10 +143,7 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
             vm::toggleFavorite,
             tint = if (saved) MaterialTheme.extra.star else MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (pin != null) {
-            PlainIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, tint = MaterialTheme.colorScheme.secondary)
-            PlainIconButton(Icons.Rounded.Close, "Clear pin", vm::clearPin)
-        }
+        if (pin != null) PlainIconButton(Icons.Rounded.Close, "Clear pin", vm::clearPin)
     }
     if (allowed) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -152,7 +151,8 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
                 if (mock.active) "Move here" else "Teleport here", Icons.Rounded.NearMe, { vm.teleport() },
                 Modifier.weight(1f), enabled = !vm.opening,
             )
-            QuietButton("Linger", { if (!vm.opening) vm.teleport(linger = true) }, Modifier.height(50.dp), Icons.Rounded.Apartment)
+            TonalIconButton(Icons.Rounded.Apartment, "Linger here", { vm.teleport(linger = true) }, enabled = !vm.opening)
+            if (pin != null) TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections)
         }
     } else {
         SetupCard(vm.access, context)
@@ -164,8 +164,7 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
 fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Modifier = Modifier) {
     val developer = remember(access.allowed.collectAsStateWithLifecycle().value, context) { access.developerOptionsEnabled() }
     Column(
-        modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(14.dp),
+        modifier.fillMaxWidth().padding(6.dp),
     ) {
         Text("One step before your first teleport", style = MaterialTheme.typography.titleSmall)
         Text(
@@ -188,10 +187,10 @@ fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Mo
 private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
     val paused = mock.run == RunState.PAUSED
     val routine by vm.runner.status.collectAsStateWithLifecycle()
-    Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.padding(start = 8.dp, end = 12.dp).size(9.dp).clip(CircleShape)
-                .background(if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.live),
+                .background(if (paused) MaterialTheme.colorScheme.outline else MaterialTheme.extra.simulated),
         )
         Column(Modifier.weight(1f).clip(MaterialTheme.shapes.extraSmall).clickable(onClickLabel = "Show on map") { vm.centerOnMock() }) {
             Text(mock.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -242,11 +241,10 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
     val export = rememberExporter(vm)
 
-    if (mock.active) ActiveStrip(vm, mock, settings.units)
     TabRow(vm) {
         Box {
             PlainIconButton(Icons.Rounded.MoreVert, "Route options", { menu = true }, Modifier.padding(start = 4.dp))
-            DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
                 MenuItem("Directions", Icons.Rounded.Directions) { menu = false; vm.openDirections() }
                 MenuItem("Import GPX", Icons.Rounded.FileOpen) { menu = false; open.launch(arrayOf("*/*")) }
                 MenuItem("Export GPX", Icons.Rounded.SaveAlt, draft.playable) {
@@ -260,6 +258,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
         }
     }
 
+    if (mock.active) ActiveStrip(vm, mock, settings.units)
     Row(Modifier.padding(top = 10.dp, bottom = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 6.dp)) {
             val selected = vm.selectedStop
@@ -309,7 +308,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     if (draft.isEmpty) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("Directions", Icons.Rounded.Directions, vm::openDirections, Modifier.weight(1f))
-            QuietButton("Import GPX", { open.launch(arrayOf("*/*")) }, Modifier.height(50.dp), Icons.Rounded.FileOpen)
+            TonalIconButton(Icons.Rounded.FileOpen, "Import GPX", { open.launch(arrayOf("*/*")) })
         }
     } else if (allowed) {
         PrimaryButton("Start route", Icons.Rounded.PlayArrow, vm::play, Modifier.fillMaxWidth(), enabled = draft.playable && !vm.planning)

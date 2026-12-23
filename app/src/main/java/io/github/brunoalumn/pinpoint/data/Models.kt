@@ -131,5 +131,7 @@ data class Prefs(
     /** The routine under way, if any. */
     val run: RoutineRun? = null,
     val camera: CameraPosition? = null,
+    /** Whether the location permission has been asked for once. After that only a tap on "My location" asks. */
+    val askedLocation: Boolean = false,
     val joystick: JoystickPrefs = JoystickPrefs(),
 )

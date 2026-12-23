@@ -25,7 +25,7 @@
     <!-- Asked for only when the joystick is switched on. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
-    <!-- Asked for only when "My location" is tapped. -->
+    <!-- For the blue dot. Asked for once on the first start, and after that when "My location" is tapped. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
 

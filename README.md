@@ -38,7 +38,8 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 - Search by name or address, or paste decimal coordinates, degrees and minutes, or a `geo:` or Google Maps link.
 - Share a place from Google Maps to Pinpoint and it opens on the map.
-- Switch between a standard, dark, satellite and terrain map. Tiles you have seen stay available offline.
+- See your real location as a blue dot, next to the orange one other apps get.
+- Switch between a clean light or dark map, satellite and terrain. Tiles you have seen stay available offline.
 - Keep favorites and recent places, and toggle the last one from a Quick Settings tile.
 
 **Get there like a person would**
@@ -65,7 +66,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 - A joystick floats over other apps, with speeds from walking to driving.
 - Lock the direction to keep moving, or shrink the stick to a dot at the edge.
-- Adapts to unfolded foldables and tablets with a left control rail beside the live map.
+- Adapts to unfolded foldables and tablets with floating controls beside the live map, and keeps them clear of a half-open hinge.
 - Built-in GitHub Releases updater checks once a day (optional) and downloads signed APKs directly for Android's installer.
 
 ## Install
@@ -155,7 +156,7 @@ IP address and the area, search or route you asked for:
 
 | Service | Used for |
 |:--|:--|
-| OpenStreetMap, OpenTopoMap, Esri | Map tiles for the layer you are looking at |
+| OpenFreeMap, OpenTopoMap, Esri | Map tiles for the layer you are looking at |
 | Nominatim | Search, and the name of a place you tap |
 | OSRM, FOSSGIS | Routes for driving, walking and cycling |
 | Transitous | Public transport journeys, only when you choose **Transit** or a routine uses it |
@@ -171,7 +172,7 @@ IP address and the area, search or route you asked for:
 | **Mock location** (`ACCESS_MOCK_LOCATION`) | Lets you choose Pinpoint in Developer options. Nothing is mocked until you do. |
 | **Notifications** (`POST_NOTIFICATIONS`) | Shows what is being mocked, with **Pause** and **Stop**. |
 | **Display over other apps** (`SYSTEM_ALERT_WINDOW`, optional) | Floats the joystick. Asked for when you first open it. |
-| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Finds you on the map when you tap **My location**. Asked for then, and used for nothing else. |
+| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Shows your real location as a blue dot while Pinpoint is on screen. Asked for on the first start or when you tap **My location**. It is not stored or sent, but the map tiles for the area you look at are requested. |
 | **Foreground service, stay awake** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `WAKE_LOCK`) | Keeps the location in place, and moving, with the screen off. |
 | **Alarms, run at startup** (`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`) | Starts scheduled routines on time, and sets them again after a restart. |
 | **Internet** (`INTERNET`) | Maps, search, routes and update checks from the services above. |
@@ -253,14 +254,17 @@ acceleration and braking of the vehicle and a speed for each bend. For public
 transport, `TripBuilder` picks speeds and waits that meet the timetable at every
 stop. Routers do not report traffic lights, so waits at junctions are estimated.
 
-The dark map is the standard one, recolored on the phone, so both share one
-cache of about 30 MB.
+The light and dark maps are painted on the phone from OpenFreeMap vector tiles:
+`VectorTile` decodes them, `MapPainter` draws the shapes and `MapLabels` places
+the names. Both share one cache of about 30 MB.
 
 </details>
 
 ---
 
-Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. Public transport data from the [sources of Transitous](https://transitous.org/sources/).
+Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. Map tiles by [OpenFreeMap](https://openfreemap.org), © [OpenMapTiles](https://www.openmaptiles.org/). Public transport data from the [sources of Transitous](https://transitous.org/sources/).
+
+The glass controls use [Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) by Kyant, under Apache-2.0.
 
 **GPL-3.0:** © 2026 Bruno-Alumn. See [LICENSE](LICENSE).
 

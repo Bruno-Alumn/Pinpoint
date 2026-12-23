@@ -50,7 +50,8 @@ class TripBuilder {
                 sinceWait = 0.0
             }
         }
-        if (path.size > start) clock = Timeline(path.toList(), Trip(listOf(TripLeg(mode, 0, path.lastIndex)), limits, halts)).seconds
+        // Both ends in the same spot leave a single point, which is no way to travel.
+        if (path.size > start && path.size > 1) clock = Timeline(path.toList(), Trip(listOf(TripLeg(mode, 0, path.lastIndex)), limits, halts)).seconds
     }
 
     private class Waits(val apart: Double, val percent: Int, val seconds: IntRange)
