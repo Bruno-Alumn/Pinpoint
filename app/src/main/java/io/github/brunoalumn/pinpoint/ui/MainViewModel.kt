@@ -67,6 +67,51 @@ class Picking(val hint: String, val back: Screen, val onPick: (Endpoint) -> Unit
 
 enum class PanelTab { PIN, ROUTE }
 
+internal enum class MapBackStep {
+    CLOSE_ROUTE_OPTIONS,
+    CLOSE_DIRECTIONS,
+    DESELECT_STOP,
+    LEAVE_ROUTE_TAB,
+    CLEAR_PIN,
+}
+
+internal fun nextMapBackStep(
+    routeOptionsOpen: Boolean,
+    directionsOpen: Boolean,
+    hasSelectedStop: Boolean,
+    tab: PanelTab,
+    hasPin: Boolean,
+): MapBackStep? = when {
+    routeOptionsOpen -> MapBackStep.CLOSE_ROUTE_OPTIONS
+    directionsOpen -> MapBackStep.CLOSE_DIRECTIONS
+    hasSelectedStop -> MapBackStep.DESELECT_STOP
+    tab == PanelTab.ROUTE -> MapBackStep.LEAVE_ROUTE_TAB
+    hasPin -> MapBackStep.CLEAR_PIN
+    else -> null
+}
+
+internal fun resolveDirectionsEnds(
+    tab: PanelTab,
+    pin: Pin?,
+    mapCenter: LatLng,
+    favoriteAtCenter: String?,
+    here: Endpoint?,
+    currentEnds: Pair<Endpoint?, Endpoint?>,
+    following: Boolean,
+): Pair<Endpoint?, Endpoint?> {
+    val focusedLive = here != null && pin == null && following
+    if (tab == PanelTab.PIN && !focusedLive) {
+        val dest = pin?.let { Endpoint(it.name, it.at) } ?: Endpoint(favoriteAtCenter, mapCenter)
+        val origin = (here ?: currentEnds.first)?.takeIf { Geo.distance(it.at, dest.at) > 5.0 }
+        return origin to dest
+    }
+    if (here != null && (currentEnds.first == null || focusedLive)) {
+        val dest = currentEnds.second?.takeIf { Geo.distance(it.at, here.at) > 5.0 }
+        return here to dest
+    }
+    return currentEnds
+}
+
 data class Pin(val at: LatLng, val name: String? = null)
 
 /** A route being drawn. */
@@ -240,13 +285,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** True once, on the first start without the location permission. */
-    fun shouldAskLocation(): Boolean {
-        if (real.allowed || store.prefs.value.askedLocation) return false
-        store.updatePrefs { it.copy(askedLocation = true) }
-        return true
-    }
-
     fun onStop() = real.stop()
 
     fun onResume() {
@@ -312,6 +350,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         this.tab = tab
         selectedStop = null
         directionsOpen = false
+        routeOptionsOpen = false
     }
 
     fun show(name: String?, at: LatLng) {
@@ -420,6 +459,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         map.flyTo(at, map.zoom.coerceAtLeast(15.0))
         following = true
         return true
+    }
+
+    /** Brings the live mock session into focus, returning to the route player if a route is active. */
+    fun focusMock() {
+        directionsOpen = false
+        if (session.state.value.route != null) {
+            tab = PanelTab.ROUTE
+            selectedStop = null
+            routeOptionsOpen = false
+        }
+        centerOnMock()
+    }
+
+    /** Leaves the active route player to inspect the map without stopping the route. */
+    fun browseMap() {
+        following = false
+        choose(PanelTab.PIN)
     }
 
     /** Shows the last real location while a mock one is in use, or returns false when none is known. */
@@ -686,14 +742,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openDirections() {
         val mock = session.state.value
-        val pinned = pin?.takeIf { tab == PanelTab.PIN }
+        val here = mock.position?.takeIf { mock.injecting }?.let { Endpoint(mock.name, it) }
+        val resolved = resolveDirectionsEnds(
+            tab = tab,
+            pin = pin,
+            mapCenter = map.center,
+            favoriteAtCenter = store.favoriteAt(map.center)?.name,
+            here = here,
+            currentEnds = ends,
+            following = following,
+        )
         choose(PanelTab.ROUTE)
         following = false
         directionsOpen = true
-        val here = mock.position?.takeIf { mock.injecting }?.let { Endpoint(mock.name, it) }
-        when {
-            pinned != null -> placeEnds((here ?: ends.first)?.takeIf { it.at != pinned.at } to Endpoint(pinned.name, pinned.at))
-            ends.first == null && here != null -> placeEnds(here to ends.second)
+        if (resolved != ends) {
+            placeEnds(resolved)
+            val dest = resolved.second
+            if (dest != null && dest.name == null) nameEnd(dest.at)
         }
     }
 
@@ -721,15 +786,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (directionsOpen) setEnd(origin = true, Endpoint(null, at))
     }
 
-    /** Whether the map screen has something for the back gesture to undo before it leaves the app. */
-    val canStepBack: Boolean get() = directionsOpen || selectedStop != null || tab == PanelTab.ROUTE || pin != null
+    private val nextBackStep: MapBackStep?
+        get() = nextMapBackStep(routeOptionsOpen, directionsOpen, selectedStop != null, tab, pin != null)
 
-    /** One step back on the map: out of directions, off a stop, back to Pin, then off the pin. */
-    fun stepBack() = when {
-        directionsOpen -> closeDirections()
-        selectedStop != null -> selectStop(null)
-        tab == PanelTab.ROUTE -> choose(PanelTab.PIN)
-        else -> clearPin()
+    /** Whether the map screen has something for the back gesture to undo before it leaves the app. */
+    val canStepBack: Boolean get() = nextBackStep != null
+
+    /** One step back on the map: collapse route options, exit directions, deselect stop, return to Pin, then clear pin. */
+    fun stepBack() {
+        when (nextBackStep) {
+            MapBackStep.CLOSE_ROUTE_OPTIONS -> routeOptionsOpen = false
+            MapBackStep.CLOSE_DIRECTIONS -> closeDirections()
+            MapBackStep.DESELECT_STOP -> selectStop(null)
+            MapBackStep.LEAVE_ROUTE_TAB -> choose(PanelTab.PIN)
+            MapBackStep.CLEAR_PIN -> clearPin()
+            null -> Unit
+        }
     }
 
     /** A tap on the map fills the first empty end, then moves the destination. */
@@ -740,10 +812,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun setEnd(origin: Boolean, end: Endpoint) {
         directionsOpen = true
         placeEnds(if (origin) end to ends.second else ends.first to end)
-        if (end.name == null) viewModelScope.launch {
-            val found = graph.geocoder.nameOf(end.at) ?: return@launch
+        if (end.name == null) nameEnd(end.at)
+    }
+
+    private fun nameEnd(at: LatLng) {
+        viewModelScope.launch {
+            val found = graph.geocoder.nameOf(at) ?: return@launch
             val (from, to) = ends
-            ends = from?.named(end.at, found) to to?.named(end.at, found)
+            ends = from?.named(at, found) to to?.named(at, found)
         }
     }
 

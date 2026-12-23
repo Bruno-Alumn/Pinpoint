@@ -9,7 +9,7 @@
         android:translateX="18"
         android:translateY="18">
         <path
-            android:strokeAlpha="0.88"
+            android:strokeAlpha="0.9"
             android:strokeWidth="2.6"
             android:strokeLineCap="round"
             android:pathData="M60.4074,41.4110 A25,25 0 0,1 41.4110,60.4074 M30.5890,60.4074 A25,25 0 0,1 11.5926,41.4110 M11.5926,30.5890 A25,25 0 0,1 30.5890,11.5926 M41.4110,11.5926 A25,25 0 0,1 60.4074,30.5890">
@@ -20,8 +20,8 @@
                     android:startY="9"
                     android:endX="36"
                     android:endY="64"
-                    android:startColor="#B3E5FF"
-                    android:endColor="#61ABFF" />
+                    android:startColor="#BDF7F0"
+                    android:endColor="#5FD6CC" />
             </aapt:attr>
         </path>
         <path

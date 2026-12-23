@@ -11,10 +11,15 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.data.ThemeMode
 import io.github.brunoalumn.pinpoint.ui.MainViewModel
 import io.github.brunoalumn.pinpoint.ui.PinpointUi
+import io.github.brunoalumn.pinpoint.ui.activeMapLayer
+import io.github.brunoalumn.pinpoint.ui.isStatusBarDark
 import io.github.brunoalumn.pinpoint.ui.theme.PinpointTheme
 
 class MainActivity : ComponentActivity() {
@@ -32,11 +37,26 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.DARK -> true
                 ThemeMode.LIGHT -> false
             }
-            LaunchedEffect(dark) {
-                val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                enableEdgeToEdge(style, style)
+            val initialLayer = activeMapLayer(prefs.settings.layer, dark)
+            var statusBarDark by remember {
+                mutableStateOf(isStatusBarDark(dark, initialLayer, vm.screen, wide = false))
             }
-            PinpointTheme(dark) { PinpointUi(vm, prefs.settings, dark) }
+            LaunchedEffect(statusBarDark, dark) {
+                val statusStyle = if (statusBarDark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                val navStyle = if (dark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusStyle, navStyle)
+            }
+            PinpointTheme(dark) {
+                PinpointUi(vm, prefs.settings, dark) { statusBarDark = it }
+            }
         }
     }
 

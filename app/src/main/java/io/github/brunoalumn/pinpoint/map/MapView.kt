@@ -24,22 +24,22 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -54,14 +54,14 @@ import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.data.MapLayer
-import io.github.brunoalumn.pinpoint.ui.theme.Accent
-import io.github.brunoalumn.pinpoint.ui.theme.Simulated
-import io.github.brunoalumn.pinpoint.ui.theme.You
+import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
+import io.github.brunoalumn.pinpoint.ui.theme.pinpointExtraColors
+import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import java.util.Locale
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max
@@ -92,6 +92,29 @@ data class MapMarkers(
 /** The real position. It is not [live] while a mock position hides it, and then shows the last one known. */
 data class RealMarker(val at: LatLng, val accuracyM: Double, val live: Boolean)
 
+/** Map overlay colors derived strictly from Pinpoint's design tokens for the active map brightness. */
+private class MapStyle(val onDark: Boolean) {
+    private val scheme = pinpointColorScheme(onDark)
+    private val extra = pinpointExtraColors(onDark)
+
+    val route: Color = scheme.primary
+    val routeAlternative: Color = scheme.onSurfaceVariant.copy(alpha = if (onDark) 0.56f else 0.52f)
+    val routeCasing: Color = if (onDark) scheme.surfaceContainerLowest.copy(alpha = 0.86f) else Color.White
+    val pin: Color = scheme.primary
+    val stopFill: Color = scheme.primary
+    val stopInk: Color = scheme.onPrimary
+    val selectedStopFill: Color = extra.simulated
+    val selectedStopInk: Color = Color.White
+    val simulated: Color = extra.simulated
+    val paused: Color = extra.paused
+    val real: Color = extra.real
+    val pillFill: Color = scheme.surfaceContainer.copy(alpha = 0.94f)
+    val pillBorder: Color = scheme.outlineVariant
+    val pillInk: Color = scheme.onSurface
+    val crosshairInk: Color = scheme.onSurface
+    val crosshairHalo: Color = if (onDark) scheme.surfaceContainerLowest.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.92f)
+}
+
 @Composable
 fun MapView(
     state: MapState,
@@ -121,7 +144,8 @@ fun MapView(
         }
     }
 
-    val lines = remember(markers.path, markers.trip, markers.alternatives, layer.isDark) { strokes(markers, layer.isDark) }
+    val style = remember(layer.isDark) { MapStyle(layer.isDark) }
+    val lines = remember(markers.path, markers.trip, markers.alternatives, style) { strokes(markers, style) }
     val text = rememberTextMeasurer(cacheSize = 32)
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
 
@@ -168,14 +192,15 @@ fun MapView(
             drawLabels(state, labels, pens, palette, System.nanoTime())
         }
         Canvas(Modifier.fillMaxSize()) {
-            drawBuilding(state, markers.building, layer.isDark)
-            for (line in lines) drawLine(state, line, layer.isDark)
-            markers.you?.let { drawYou(state, it, layer.isDark, text) }
-            for (at in markers.ends) drawEnd(state.toScreen(at))
-            drawStops(state, markers, text)
-            live()?.let { drawLive(state, it, layer.isDark) }
-            markers.pin?.let { drawPin(state.toScreen(it)) }
-            if (markers.crosshair) drawCrosshair(state.anchor, layer.isDark)
+            val currentLive = live()
+            drawBuilding(state, markers.building, style, paused = currentLive?.paused == true)
+            for (line in lines) drawLine(state, line, style)
+            markers.you?.let { drawYou(state, it, style, text) }
+            drawEnds(state, markers.ends, style)
+            drawStops(state, markers, style, text)
+            currentLive?.let { drawLive(state, it, style) }
+            markers.pin?.let { drawPin(state.toScreen(it), style) }
+            if (markers.crosshair) drawCrosshair(state.anchor, style)
         }
     }
 }
@@ -187,7 +212,7 @@ private val MapLayer.background: Color
         MapLayer.STANDARD -> Color(Palette.LIGHT.ground)
         MapLayer.DARK -> Color(Palette.DARK.ground)
         MapLayer.TERRAIN -> Color(0xFFE4E7DE)
-        MapLayer.SATELLITE -> Color(0xFF0B0D12)
+        MapLayer.SATELLITE -> pinpointColorScheme(dark = true).surfaceContainerLowest
     }
 
 private class Grid(state: MapState, source: TileSource) {
@@ -278,16 +303,15 @@ private class WorldLine(points: List<RoutePoint>, val color: Color, val dotted: 
     val ys = DoubleArray(points.size) { Mercator.y(points[it].lat) }
 }
 
-private fun strokes(m: MapMarkers, onDark: Boolean): List<WorldLine> {
-    val main = if (onDark) Color(0xFF4A8BFF) else Accent
-    val faint = if (onDark) Color(0xFF6B7488) else Color(0xFF98A1B3)
-    val others = m.alternatives.map { WorldLine(it, faint) }
+private fun strokes(m: MapMarkers, style: MapStyle): List<WorldLine> {
+    val main = style.route
+    val others = m.alternatives.map { WorldLine(it, style.routeAlternative) }
     val trip = m.trip?.takeIf { it.fits(m.path) }
     // A closed loop or a single way of travelling is one line.
     if (trip == null || trip.legs.size < 2) return others + WorldLine(m.path, main)
     return others + trip.legs.map { leg ->
         val points = m.path.subList(leg.from, leg.to + 1)
-        if (leg.mode == TravelMode.WALK) WorldLine(points, main, dotted = true) else WorldLine(points, leg.lineColor(onDark) ?: main)
+        if (leg.mode == TravelMode.WALK) WorldLine(points, main, dotted = true) else WorldLine(points, leg.lineColor(style.onDark) ?: main)
     }
 }
 
@@ -295,7 +319,7 @@ private fun strokes(m: MapMarkers, onDark: Boolean): List<WorldLine> {
 fun TripLeg.lineColor(onDark: Boolean): Color? = color?.let { Color(0xFF000000 or it.toLong()) }
     ?.takeIf { if (onDark) it.luminance() > 0.12f else it.luminance() in 0.02f..0.55f }
 
-private fun DrawScope.drawLine(state: MapState, line: WorldLine, onDark: Boolean) {
+private fun DrawScope.drawLine(state: MapState, line: WorldLine, style: MapStyle) {
     if (line.xs.size < 2) return
     val world = state.worldPx
     val anchor = state.anchor
@@ -321,77 +345,106 @@ private fun DrawScope.drawLine(state: MapState, line: WorldLine, onDark: Boolean
         lastX = x
         lastY = y
     }
-    val casing = if (onDark) Color(0xFF101216).copy(alpha = 0.8f) else Color.White
     // Zero-length dashes with round caps make dots.
     val dots = if (line.dotted) PathEffect.dashPathEffect(floatArrayOf(0.1f, 9.dp.toPx())) else null
-    drawPath(path, casing, style = Stroke(8.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
+    drawPath(path, style.routeCasing, style = Stroke(8.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
     drawPath(path, line.color, style = Stroke((if (line.dotted) 6 else 5).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
 }
 
-private fun DrawScope.drawBuilding(state: MapState, outline: List<LatLng>, onDark: Boolean) {
+/** Building footprint highlighted in Signal Orange while lingering (Amber while paused). */
+private fun DrawScope.drawBuilding(state: MapState, outline: List<LatLng>, style: MapStyle, paused: Boolean) {
     if (outline.size < 3) return
     val path = Path().apply {
         outline.forEachIndexed { i, p -> state.toScreen(p).let { if (i == 0) moveTo(it.x, it.y) else lineTo(it.x, it.y) } }
         close()
     }
-    val color = if (onDark) Color(0xFF7FAAFF) else Accent
-    drawPath(path, color.copy(alpha = 0.18f))
+    val color = if (paused) style.paused else style.simulated
+    drawPath(path, color.copy(alpha = if (style.onDark) 0.22f else 0.16f))
     drawPath(path, color, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
 }
 
-private fun DrawScope.drawEnd(o: Offset) {
-    drawCircle(Color.Black.copy(alpha = 0.25f), 9.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
-    drawCircle(Color.White, 8.dp.toPx(), o)
-    drawCircle(Color(0xFF12151D), 4.5.dp.toPx(), o)
+/** Distinct origin (hollow Teal ring) vs destination (solid Teal badge) so route direction reads at a glance. */
+private fun DrawScope.drawEnds(state: MapState, ends: List<LatLng>, style: MapStyle) {
+    if (ends.isEmpty()) return
+    if (ends.size == 1) {
+        drawDestinationEnd(state.toScreen(ends[0]), style)
+        return
+    }
+    drawOriginEnd(state.toScreen(ends[0]), style)
+    drawDestinationEnd(state.toScreen(ends[1]), style)
 }
 
-private fun DrawScope.drawStops(state: MapState, markers: MapMarkers, text: TextMeasurer) {
+private fun DrawScope.drawOriginEnd(o: Offset, style: MapStyle) {
+    drawCircle(Color.Black.copy(alpha = 0.22f), 9.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, 8.5.dp.toPx(), o)
+    drawCircle(style.route, 6.25.dp.toPx(), o)
+    drawCircle(Color.White, 3.25.dp.toPx(), o)
+}
+
+private fun DrawScope.drawDestinationEnd(o: Offset, style: MapStyle) {
+    drawCircle(style.route.copy(alpha = 0.2f), 13.dp.toPx(), o)
+    drawCircle(Color.Black.copy(alpha = 0.24f), 10.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, 9.dp.toPx(), o)
+    drawCircle(style.route, 6.75.dp.toPx(), o)
+    drawCircle(Color.White, 2.dp.toPx(), o)
+}
+
+private fun DrawScope.drawStops(state: MapState, markers: MapMarkers, style: MapStyle, text: TextMeasurer) {
     markers.stops.forEachIndexed { i, stop ->
         val o = state.toScreen(stop.latLng)
         if (o.x < -60 || o.y < -60 || o.x > size.width + 60 || o.y > size.height + 60) return@forEachIndexed
         val selected = i == markers.selectedStop
-        val r = (if (selected) 15.dp else 12.dp).toPx()
-        drawCircle(Color.Black.copy(alpha = 0.25f), r + 2.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+        val r = (if (selected) 14.5.dp else 12.dp).toPx()
+        if (selected) {
+            drawCircle(style.selectedStopFill.copy(alpha = 0.26f), r + 5.dp.toPx(), o)
+        }
+        drawCircle(Color.Black.copy(alpha = 0.26f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
         drawCircle(Color.White, r, o)
-        drawCircle(if (selected) Color(0xFF0B0D12) else Accent, r - 2.dp.toPx(), o)
+        drawCircle(if (selected) style.selectedStopFill else style.stopFill, r - 2.25.dp.toPx(), o)
         val label = text.measure(
             (i + 1).toString(),
-            TextStyle(Color.White, if (i > 98) 9.sp else 12.sp, FontWeight.Bold),
+            TextStyle(
+                color = if (selected) style.selectedStopInk else style.stopInk,
+                fontSize = if (i > 98) 9.sp else 12.sp,
+                fontWeight = FontWeight.Bold,
+            ).tabular,
         )
         drawText(label, topLeft = o - Offset(label.size.width / 2f, label.size.height / 2f))
     }
 }
 
-/** The familiar blue dot. While mocking it turns hollow and says what it is, to tell it from the mock position. */
-private fun DrawScope.drawYou(state: MapState, you: RealMarker, onDark: Boolean, text: TextMeasurer) {
+/** The familiar GPS blue dot. While mocking it turns hollow and carries a themed pill label. */
+private fun DrawScope.drawYou(state: MapState, you: RealMarker, style: MapStyle, text: TextMeasurer) {
     val o = state.toScreen(you.at)
     if (you.live) {
         val halo = (you.accuracyM / Mercator.metersPerPixel(you.at.lat, state.worldPx)).toFloat()
         // Below the size of the dot it says nothing, and beyond the screen it is only a tint.
         if (halo > 14.dp.toPx() && halo < size.maxDimension) {
-            drawCircle(You.copy(alpha = if (onDark) 0.18f else 0.12f), halo, o)
-            drawCircle(You.copy(alpha = 0.3f), halo, o, style = Stroke(1.dp.toPx()))
+            drawCircle(style.real.copy(alpha = if (style.onDark) 0.18f else 0.12f), halo, o)
+            drawCircle(style.real.copy(alpha = 0.34f), halo, o, style = Stroke(1.dp.toPx()))
         }
     }
     drawCircle(Color.Black.copy(alpha = 0.22f), 10.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
     drawCircle(Color.White, 9.5.dp.toPx(), o)
-    drawCircle(You, 6.75.dp.toPx(), o)
+    drawCircle(style.real, 6.75.dp.toPx(), o)
     if (!you.live) {
         drawCircle(Color.White, 3.75.dp.toPx(), o)
-        val label = text.measure("Real location", TextStyle(if (onDark) Color.White else Color(0xFF1C1E22), 11.5.sp, FontWeight.Medium))
-        val pad = Offset(8.dp.toPx(), 3.dp.toPx())
+        val label = text.measure("Real location", TextStyle(style.pillInk, 11.5.sp, FontWeight.Medium))
+        val pad = Offset(9.dp.toPx(), 4.dp.toPx())
         val corner = o + Offset(-label.size.width / 2f - pad.x, 14.dp.toPx())
         val box = Size(label.size.width + pad.x * 2, label.size.height + pad.y * 2)
-        drawRoundRect(if (onDark) Color(0xE6202329) else Color(0xE6FFFFFF), corner, box, CornerRadius(box.height / 2))
+        val radius = CornerRadius(box.height / 2)
+        drawRoundRect(style.pillFill, corner, box, radius)
+        drawRoundRect(style.pillBorder, corner, box, radius, style = Stroke(1.dp.toPx()))
         drawText(label, topLeft = corner + pad)
     }
 }
 
-private fun DrawScope.drawLive(state: MapState, m: LiveMarker, onDark: Boolean) {
+/** Live mock position: Signal Orange while broadcasting, Amber while paused. */
+private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle) {
     val o = state.toScreen(m.at)
-    val color = if (m.paused) Color(0xFF8A93A5) else Simulated
+    val color = if (m.paused) style.paused else style.simulated
     if (m.moving) {
-        val beam = if (onDark) Color(0xFFFFB27A) else color
         val reach = 50.dp.toPx()
         val cone = Path().apply {
             moveTo(o.x, o.y)
@@ -399,44 +452,60 @@ private fun DrawScope.drawLive(state: MapState, m: LiveMarker, onDark: Boolean) 
             close()
         }
         rotate(m.bearing.toFloat(), o) {
-            drawPath(cone, Brush.radialGradient(listOf(beam.copy(alpha = 0.85f), beam.copy(alpha = 0f)), o, reach))
+            drawPath(
+                cone,
+                Brush.radialGradient(listOf(color.copy(alpha = if (style.onDark) 0.78f else 0.72f), color.copy(alpha = 0f)), o, reach),
+            )
         }
     } else if (!m.paused) {
-        drawCircle(color.copy(alpha = 0.2f), 24.dp.toPx(), o)
+        val pulseR = 23.dp.toPx()
+        drawCircle(color.copy(alpha = if (style.onDark) 0.22f else 0.16f), pulseR, o)
+        drawCircle(color.copy(alpha = 0.4f), pulseR, o, style = Stroke(1.dp.toPx()))
+    } else {
+        drawCircle(color.copy(alpha = 0.16f), 17.dp.toPx(), o)
     }
     drawCircle(Color.Black.copy(alpha = 0.3f), 11.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
     drawCircle(Color.White, 10.5.dp.toPx(), o)
     drawCircle(color, 7.5.dp.toPx(), o)
 }
 
-/** The launcher icon's pin: 42 wide, tip at (54, 81). */
+/** Precision Reticle Pin matching ic_launcher_foreground.xml: 32 wide, tip at (36, 56). */
 private val PinShape = PathParser().parsePathString(
-    "M54,26 C42.4,26 33,35.4 33,47 C33,61.6 49.6,77.4 53,80.5 C53.6,81 54.4,81 55,80.5 " +
-        "C58.4,77.4 75,61.6 75,47 C75,35.4 65.6,26 54,26 Z",
+    "M36,16 C27.163,16 20,23.163 20,32 C20,42.15 30.68,51.74 34.91,55.55 Q36,56.53 37.09,55.55 " +
+        "C41.32,51.74 52,42.15 52,32 C52,23.163 44.837,16 36,16 Z",
 ).toPath().apply { fillType = PathFillType.NonZero }
 
-private fun DrawScope.drawPin(tip: Offset) {
-    val s = 0.78.dp.toPx()
-    drawOval(Color.Black.copy(alpha = 0.3f), tip - Offset(6.dp.toPx(), 2.5.dp.toPx()), Size(12.dp.toPx(), 5.dp.toPx()))
-    translate(tip.x - 54f, tip.y - 81f) {
-        scale(s, Offset(54f, 81f)) {
-            drawPath(PinShape, Color.White, style = Stroke(4.5f, join = StrokeJoin.Round))
-            drawPath(PinShape, Accent)
-            drawCircle(Color.White, 8.5f, Offset(54f, 47f))
+private fun DrawScope.drawPin(tip: Offset, style: MapStyle) {
+    val s = 0.92.dp.toPx()
+    drawOval(Color.Black.copy(alpha = 0.26f), tip - Offset(6.5.dp.toPx(), 2.5.dp.toPx()), Size(13.dp.toPx(), 5.dp.toPx()))
+    translate(tip.x - 36f, tip.y - 56f) {
+        scale(s, Offset(36f, 56f)) {
+            val head = Offset(36f, 32f)
+            // Subtle precision reticle ticks echoing the launcher icon.
+            for (d in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, -1f))) {
+                drawLine(Color.White.copy(alpha = 0.9f), head + d * 18.5f, head + d * 23f, 4.2f, StrokeCap.Round)
+                drawLine(style.pin, head + d * 18.5f, head + d * 23f, 2.2f, StrokeCap.Round)
+            }
+            drawPath(PinShape, Color.White, style = Stroke(4.2f, join = StrokeJoin.Round))
+            drawPath(PinShape, style.pin)
+            // Concentric reticle ring + center dot inside pin head.
+            drawCircle(Color.White, 8.2f, head)
+            drawCircle(style.pin, 3.6f, head)
         }
     }
 }
 
-private fun DrawScope.drawCrosshair(o: Offset, onDark: Boolean) {
-    val ink = if (onDark) Color.White else Color(0xFF12151D)
-    val halo = if (onDark) Color(0xFF0B0D12).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.9f)
+private fun DrawScope.drawCrosshair(o: Offset, style: MapStyle) {
     val inner = 9.dp.toPx()
-    val outer = 19.dp.toPx()
-    for ((width, color) in listOf(4.5.dp.toPx() to halo, 2.dp.toPx() to ink)) {
+    val outer = 18.dp.toPx()
+    val ring = 11.5.dp.toPx()
+    drawCircle(style.crosshairHalo, ring, o, style = Stroke(3.2.dp.toPx()))
+    drawCircle(style.crosshairInk.copy(alpha = 0.45f), ring, o, style = Stroke(1.2.dp.toPx()))
+    for ((width, color) in listOf(4.2.dp.toPx() to style.crosshairHalo, 1.9.dp.toPx() to style.crosshairInk)) {
         for (d in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))) {
             drawLine(color, o + d * inner, o + d * outer, width, StrokeCap.Round)
         }
     }
-    drawCircle(halo, 4.5.dp.toPx(), o)
-    drawCircle(Accent, 3.25.dp.toPx(), o)
+    drawCircle(style.crosshairHalo, 4.75.dp.toPx(), o)
+    drawCircle(style.pin, 3.25.dp.toPx(), o)
 }

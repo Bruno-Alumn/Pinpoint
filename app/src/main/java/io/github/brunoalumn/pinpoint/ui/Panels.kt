@@ -17,9 +17,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -37,20 +37,16 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
-import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -64,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
@@ -71,7 +68,6 @@ import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.data.Pace
@@ -88,14 +84,39 @@ import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlinx.coroutines.launch
 
 @Composable
-private fun TabRow(vm: MainViewModel, trailing: @Composable () -> Unit = {}) =
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Segmented(
-            listOf(PanelTab.PIN to "Pin", PanelTab.ROUTE to "Route"), vm.tab, vm::choose, Modifier.weight(1f),
-            mapOf(PanelTab.PIN to Icons.Rounded.Place, PanelTab.ROUTE to Icons.Rounded.Route),
-        )
-        trailing()
+private fun TabRow(vm: MainViewModel) = Segmented(
+    listOf(PanelTab.PIN to "Pin", PanelTab.ROUTE to "Route"),
+    vm.tab,
+    vm::choose,
+    Modifier.fillMaxWidth(),
+    mapOf(PanelTab.PIN to Icons.Rounded.Place, PanelTab.ROUTE to Icons.Rounded.Route),
+)
+
+/** Unified active-session bar promoted above planning controls so live spoofing is unmistakable. */
+@Composable
+private fun ActiveSession(vm: MainViewModel, mock: MockState, units: Units, modifier: Modifier = Modifier) {
+    val paused = mock.run == RunState.PAUSED
+    val routine by vm.runner.status.collectAsStateWithLifecycle()
+    val detail = when {
+        paused && mock.mode != MoveMode.ROUTE -> "Paused · Real location in use"
+        paused && mock.mode == MoveMode.ROUTE -> "Paused · Holding position"
+        routine != null -> routine?.text.orEmpty()
+        mock.lingerAt != null -> "Finding building outline…"
+        mock.mode == MoveMode.LINGER -> "${mock.modeLabel} · ${if (mock.speedMps > 0) "Walking inside" else "Resting"}"
+        mock.speedMps > 0 -> "${mock.modeLabel} · ${Format.speed(mock.speedMps * 3.6, units)}"
+        else -> mock.modeLabel
     }
+    LiveSessionBar(
+        title = mock.name,
+        detail = detail,
+        paused = paused,
+        onRecenter = vm::focusMock,
+        onTogglePause = { if (paused) vm.session.resume() else vm.session.pause() },
+        onStop = vm.session::stop,
+        modifier = modifier,
+        onSkip = if (routine?.staying == true) vm.runner::skip else null,
+    )
+}
 
 @Composable
 fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
@@ -107,12 +128,24 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
+    // Focused live dock: keep chrome compact around LiveSessionBar while centered on the active mock dot.
+    if (mock.injecting && pin == null && vm.following && allowed) {
+        ActiveSession(vm, mock, settings.units)
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            PinpointChip("Directions", false, vm::openDirections, Modifier.weight(1f), Icons.Rounded.Directions)
+            PinpointChip("Draw route", false, { vm.choose(PanelTab.ROUTE) }, Modifier.weight(1f), Icons.Rounded.Route)
+        }
+        return
+    }
+
+    if (mock.active) ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
     TabRow(vm)
-    if (mock.active) ActiveStrip(vm, mock, settings.units)
-    // The map is centered on the mock position, so there is nothing new to go to.
-    if (mock.injecting && pin == null && vm.following && allowed) return
-    Row(Modifier.padding(top = if (mock.active) 8.dp else 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(start = 6.dp)) {
+
+    Row(Modifier.padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(
                 when {
                     vm.opening -> "Opening shared location"
@@ -131,7 +164,7 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
                         // From Android 13 the system shows its own confirmation.
                         if (Build.VERSION.SDK_INT < 33) vm.notices.trySend(Notice("Coordinates copied"))
                     }
-                }.padding(vertical = 3.dp),
+                }.padding(vertical = 2.dp),
                 style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -146,14 +179,23 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
         )
         if (pin != null) PlainIconButton(Icons.Rounded.Close, "Clear pin", vm::clearPin)
     }
+
     if (allowed) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton(
-                if (mock.active) "Move here" else "Teleport here", Icons.Rounded.NearMe, { vm.teleport() },
-                Modifier.weight(1f), enabled = !vm.opening,
+                if (mock.active) "Move here" else "Teleport",
+                Icons.Rounded.NearMe,
+                { vm.teleport() },
+                Modifier.weight(1f),
+                enabled = !vm.opening,
             )
-            TonalIconButton(Icons.Rounded.Apartment, "Linger here", { vm.teleport(linger = true) }, enabled = !vm.opening)
-            if (pin != null) TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections)
+            SecondaryButton(
+                "Linger",
+                { vm.teleport(linger = true) },
+                icon = Icons.Rounded.Apartment,
+                enabled = !vm.opening,
+            )
+            TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, enabled = !vm.opening)
         }
     } else {
         SetupCard(vm.access, context)
@@ -164,60 +206,31 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
 @Composable
 fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Modifier = Modifier) {
     val developer = remember(access.allowed.collectAsStateWithLifecycle().value, context) { access.developerOptionsEnabled() }
-    Column(
-        modifier.fillMaxWidth().padding(6.dp),
-    ) {
-        Text("One step before your first teleport", style = MaterialTheme.typography.titleSmall)
+    Column(modifier.fillMaxWidth().padding(4.dp)) {
+        Text(
+            if (developer) "One step before your first teleport" else "Step 1 of 2 · Enable Developer options",
+            style = MaterialTheme.typography.titleSmall,
+        )
         Text(
             if (developer) {
                 "In Developer options, tap \"Select mock location app\" and choose Pinpoint."
             } else {
-                "Turn on Developer options: in About phone, tap \"Build number\" seven times. Then choose Pinpoint under \"Select mock location app\"."
+                "Open About phone and tap \"Build number\" seven times. Then return to choose Pinpoint under \"Select mock location app\"."
             },
             Modifier.padding(top = 4.dp, bottom = 12.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        PrimaryButton("Open Developer Options", null, { MockAccess.openDeveloperOptions(context) }, Modifier.fillMaxWidth())
-        if (!developer) QuietButton("Open About phone", { MockAccess.openAboutPhone(context) }, Modifier.fillMaxWidth().padding(top = 6.dp))
-    }
-}
-
-/** What is being mocked right now, with its controls. */
-@Composable
-private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
-    val paused = mock.run == RunState.PAUSED
-    val routine by vm.runner.status.collectAsStateWithLifecycle()
-    Row(Modifier.padding(top = 10.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.padding(start = 8.dp, end = 12.dp).size(9.dp).clip(CircleShape)
-                .background(if (paused) MaterialTheme.colorScheme.outline else MaterialTheme.extra.simulated),
-        )
-        Column(Modifier.weight(1f).clip(MaterialTheme.shapes.extraSmall).clickable(onClickLabel = "Show on map") { vm.centerOnMock() }) {
-            Text(mock.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                when {
-                    paused && mock.mode != MoveMode.ROUTE -> "Paused, real location in use"
-                    routine != null -> routine?.text.orEmpty()
-                    mock.lingerAt != null -> "Finding the building"
-                    mock.mode == MoveMode.LINGER -> "${mock.modeLabel}, ${if (mock.speedMps > 0) "walking around" else "standing still"}"
-                    mock.speedMps > 0 -> "${mock.modeLabel} at ${Format.speed(mock.speedMps * 3.6, units)}"
-                    else -> mock.modeLabel
-                },
-                style = MaterialTheme.typography.bodySmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+        if (developer) {
+            PrimaryButton("Open Developer Options", null, { MockAccess.openDeveloperOptions(context) }, Modifier.fillMaxWidth())
+        } else {
+            PrimaryButton("Open About phone", null, { MockAccess.openAboutPhone(context) }, Modifier.fillMaxWidth())
+            SecondaryButton(
+                "Open Developer Options",
+                { MockAccess.openDeveloperOptions(context) },
+                Modifier.fillMaxWidth().padding(top = 8.dp),
             )
         }
-        if (routine?.staying == true) {
-            PlainIconButton(Icons.Rounded.SkipNext, "Go to the next step", vm.runner::skip, tint = MaterialTheme.colorScheme.onSurface)
-        }
-        if (paused) {
-            PlainIconButton(Icons.Rounded.PlayArrow, "Resume", vm.session::resume, tint = MaterialTheme.colorScheme.onSurface)
-        } else {
-            PlainIconButton(Icons.Rounded.Pause, "Pause", vm.session::pause, tint = MaterialTheme.colorScheme.onSurface)
-        }
-        PlainIconButton(Icons.Rounded.Stop, "Stop", vm.session::stop, tint = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -225,8 +238,7 @@ private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
 fun RoutePanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val route = mock.route
     if (route != null) {
-        TabRow(vm)
-        Player(vm, route, settings.units)
+        Player(vm, route, mock, settings.units)
     } else {
         Editor(vm, mock, settings)
     }
@@ -245,27 +257,12 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     // While mocking, a route carries on from the mock position.
     val addHere = { mock.position?.takeIf { mock.injecting }?.let(vm::addStopHere) ?: addReal() }
 
-    TabRow(vm) {
-        Box {
-            PlainIconButton(Icons.Rounded.MoreVert, "Route options", { menu = true }, Modifier.padding(start = 4.dp))
-            DropdownMenu(menu, { menu = false }, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-                MenuItem("Directions", Icons.Rounded.Directions) { menu = false; vm.openDirections() }
-                MenuItem("Import GPX", Icons.Rounded.FileOpen) { menu = false; open.launch(arrayOf("*/*")) }
-                MenuItem("Export GPX", Icons.Rounded.SaveAlt, draft.playable) {
-                    menu = false
-                    export(draft.toRoute(draft.name ?: vm.suggestedName()))
-                }
-                MenuItem("Save route", Icons.Rounded.BookmarkAdd, draft.playable) { menu = false; naming = true }
-                MenuItem("Reverse", Icons.Rounded.SwapVert, draft.playable) { menu = false; vm.reverseRoute() }
-                MenuItem("Clear", Icons.Rounded.DeleteOutline, !draft.isEmpty) { menu = false; vm.clearRoute() }
-            }
-        }
-    }
+    if (mock.active) ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
+    TabRow(vm)
 
-    if (mock.active) ActiveStrip(vm, mock, settings.units)
-    Row(Modifier.padding(top = 10.dp, bottom = 8.dp).height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(start = 6.dp)) {
-            val selected = vm.selectedStop
+    val selected = vm.selectedStop
+    Row(Modifier.padding(top = 10.dp, bottom = 8.dp).height(46.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(
                 when {
                     selected != null -> "Stop ${selected + 1} of ${draft.stops.size}"
@@ -281,39 +278,64 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
                 when {
                     selected != null -> "Drag it on the map to move it"
                     draft.isEmpty -> "Or get directions between two places"
-                    vm.planning -> "Finding the way"
-                    draft.stops.size + draft.track.size < 2 -> "1 stop"
+                    vm.planning -> "Finding the way…"
+                    draft.stops.size + draft.track.size < 2 -> "1 stop placed"
                     draft.snap && draft.stops.isNotEmpty() && !draft.snapped -> "Straight lines, no road route found"
                     draft.track.isNotEmpty() -> draft.name ?: "Imported track"
                     draft.snapped -> "${draft.stops.size} stops along roads"
                     else -> "${draft.stops.size} stops in straight lines"
                 },
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val selected = vm.selectedStop
         if (selected != null) {
             PlainIconButton(Icons.Rounded.DeleteOutline, "Remove stop", { vm.removeStop(selected) }, tint = MaterialTheme.colorScheme.error)
-            PlainIconButton(Icons.Rounded.Close, "Done", { vm.selectStop(null) })
-        } else if (!draft.isEmpty) {
-            PlainIconButton(Icons.Rounded.MyLocation, "Add current location as a stop", addHere)
-            PlainIconButton(Icons.AutoMirrored.Rounded.Undo, "Undo last stop", vm::undoStop)
+            PlainIconButton(Icons.Rounded.Close, "Done editing stop", { vm.selectStop(null) })
+        }
+    }
+
+    // Consistent compact toolbar so route editing actions never jump between empty and populated states.
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PinpointChip("Add here", false, addHere, icon = Icons.Rounded.MyLocation)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PlainIconButton(Icons.AutoMirrored.Rounded.Undo, "Undo last stop", vm::undoStop, enabled = !draft.isEmpty)
+            PlainIconButton(Icons.Rounded.SwapVert, "Reverse route", vm::reverseRoute, enabled = draft.playable)
+            PlainIconButton(Icons.Rounded.BookmarkAdd, "Save route", { naming = true }, enabled = draft.playable)
+            Box {
+                PlainIconButton(Icons.Rounded.MoreVert, "More route actions", { menu = true })
+                PinpointMenu(menu, { menu = false }) {
+                    MenuItem("Directions", Icons.Rounded.Directions) { menu = false; vm.openDirections() }
+                    MenuItem("Import GPX", Icons.Rounded.FileOpen) { menu = false; open.launch(arrayOf("*/*")) }
+                    MenuItem("Export GPX", Icons.Rounded.SaveAlt, draft.playable) {
+                        menu = false
+                        export(draft.toRoute(draft.name ?: vm.suggestedName()))
+                    }
+                    MenuItem("Clear route", Icons.Rounded.DeleteOutline, !draft.isEmpty) { menu = false; vm.clearRoute() }
+                }
+            }
         }
     }
 
     if (!draft.isEmpty) RouteOptions(
-        vm, draft.speedKmh, draft.loop, settings.units,
+        vm = vm,
+        kmh = draft.speedKmh,
+        loop = draft.loop,
+        units = settings.units,
         snap = draft.snap.takeIf { draft.track.isEmpty() || draft.stops.isNotEmpty() },
         realistic = draft.realistic.takeIf { draft.trip != null },
         linger = draft.linger,
     )
+
     if (draft.isEmpty) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton("Directions", Icons.Rounded.Directions, vm::openDirections, Modifier.weight(1f))
-            TonalIconButton(Icons.Rounded.MyLocation, "Add current location as a stop", addHere)
             TonalIconButton(Icons.Rounded.FileOpen, "Import GPX", { open.launch(arrayOf("*/*")) })
         }
     } else if (allowed) {
@@ -326,15 +348,39 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
 }
 
 @Composable
-private fun Player(vm: MainViewModel, r: RouteStatus, units: Units) {
-    val away = !r.playing && !r.finished && vm.session.state.collectAsStateWithLifecycle().value.mode == MoveMode.JOYSTICK
-    Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)) {
-        Text(r.route.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(Modifier.padding(top = 2.dp, bottom = 10.dp)) {
+private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Units) {
+    val extra = MaterialTheme.extra
+    val paused = mock.run == RunState.PAUSED
+    val away = !r.playing && !r.finished && mock.mode == MoveMode.JOYSTICK
+    val statusAccent = when {
+        r.finished -> extra.live
+        paused -> extra.paused
+        else -> extra.simulated
+    }
+
+    Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+                if (!paused && !r.finished) {
+                    Box(Modifier.size(14.dp).clip(CircleShape).background(statusAccent.copy(alpha = 0.22f)))
+                }
+                Box(Modifier.size(8.dp).clip(CircleShape).background(statusAccent))
+            }
+            Text(
+                r.route.name,
+                Modifier.weight(1f).padding(start = 8.dp),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            PlainIconButton(Icons.Rounded.Place, "Browse map", vm::browseMap)
+        }
+        Row(Modifier.padding(top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
                     r.finished -> "Arrived"
                     away -> "Joystick in control"
+                    paused -> "Paused · Holding position"
                     else -> listOfNotNull(r.activity, "${Format.distance(r.remaining, units)} left").joinToString("  ·  ")
                 },
                 Modifier.weight(1f).padding(end = 12.dp),
@@ -353,28 +399,60 @@ private fun Player(vm: MainViewModel, r: RouteStatus, units: Units) {
             )
         }
         LinearProgressIndicator(
-            { (r.travelled / (r.travelled + r.remaining).coerceAtLeast(1.0)).toFloat() },
-            Modifier.fillMaxWidth().height(5.dp),
-            color = MaterialTheme.colorScheme.primary,
+            progress = { (r.travelled / (r.travelled + r.remaining).coerceAtLeast(1.0)).toFloat() },
+            modifier = Modifier.fillMaxWidth().height(5.dp),
+            color = statusAccent,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            strokeCap = StrokeCap.Round, gapSize = 0.dp, drawStopIndicator = {},
+            strokeCap = StrokeCap.Round,
+            gapSize = 0.dp,
+            drawStopIndicator = {},
         )
     }
-    RouteOptions(vm, r.route.speedKmh, r.route.loop, units, snap = null, realistic = r.route.realistic.takeIf { r.route.trip != null }, linger = r.route.linger)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+    RouteOptions(
+        vm = vm,
+        kmh = r.route.speedKmh,
+        loop = r.route.loop,
+        units = units,
+        snap = null,
+        realistic = r.route.realistic.takeIf { r.route.trip != null },
+        linger = r.route.linger,
+        accentColor = statusAccent,
+    )
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (r.playing) {
+            SecondaryButton("Pause", vm.session::pause, Modifier.weight(1f), Icons.Rounded.Pause)
+        } else {
+            PrimaryButton(
+                if (r.finished) "Play again" else "Resume",
+                Icons.Rounded.PlayArrow,
+                vm.session::resumeRoute,
+                Modifier.weight(1f),
+            )
+        }
         PrimaryButton(
-            if (r.playing) "Pause" else if (r.finished) "Play again" else "Resume",
-            if (r.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-            { if (r.playing) vm.session.pause() else vm.session.resumeRoute() },
-            Modifier.weight(1f),
+            text = "Stop",
+            icon = Icons.Rounded.Stop,
+            onClick = vm.session::stop,
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
         )
-        QuietButton("Stop", vm.session::stop, Modifier.height(50.dp), Icons.Rounded.Stop)
     }
 }
 
 /** Speed, looping and road snapping, or a suggested trip's own pace, folded into one line so the map keeps its room. */
 @Composable
-private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: Units, snap: Boolean?, realistic: Boolean?, linger: Boolean) {
+private fun RouteOptions(
+    vm: MainViewModel,
+    kmh: Double,
+    loop: LoopMode,
+    units: Units,
+    snap: Boolean?,
+    realistic: Boolean?,
+    linger: Boolean,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+) {
     val open = vm.routeOptionsOpen
     Row(
         Modifier
@@ -383,10 +461,10 @@ private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: 
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .clickable(role = Role.Button, onClickLabel = if (open) "Hide options" else "Show options") { vm.routeOptionsOpen = !open }
             .padding(start = 14.dp, end = 10.dp)
-            .height(46.dp),
+            .height(44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Rounded.Tune, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             listOfNotNull(
                 if (realistic == true) "Realistic pace" else "${Pace.nearest(kmh).label} ${Format.speed(kmh, units)}",
@@ -398,48 +476,44 @@ private fun RouteOptions(vm: MainViewModel, kmh: Double, loop: LoopMode, units: 
                 snap?.let { if (it) "On roads" else "Straight" },
                 if (linger && loop == LoopMode.ONCE) "Linger" else null,
             ).joinToString("  ·  "),
-            Modifier.weight(1f).padding(horizontal = 12.dp),
-            style = MaterialTheme.typography.bodyMedium.tabular, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Modifier.weight(1f).padding(horizontal = 10.dp),
+            style = MaterialTheme.typography.bodyMedium.tabular,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
         Icon(Icons.Rounded.ExpandMore, null, Modifier.size(22.dp).rotate(turn), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     AnimatedVisibility(open) {
         Column(Modifier.padding(top = 10.dp)) {
-            if (realistic != true) PaceControl(kmh, vm::setSpeed, units)
+            if (realistic != true) PaceControl(kmh, vm::setSpeed, units, accentColor = accentColor)
             // A trip has nothing to say about getting back to where it began.
             LoopControl(loop, vm::setLoop, if (realistic == null) LoopMode.entries else listOf(LoopMode.ONCE, LoopMode.PING_PONG))
-            if (snap != null) OptionSwitch("Snap to roads", null, snap, vm::setSnap)
-            if (realistic != null) OptionSwitch("Realistic pace", "Real speeds, corners, waits and stops", realistic, vm::setRealistic)
-            if (loop == LoopMode.ONCE) OptionSwitch("Linger on arrival", "Wander around the building at the end", linger, vm::setLingerOnArrival)
+            if (snap != null) PinpointSwitchRow("Snap to roads", snap, vm::setSnap, horizontalPadding = 6.dp)
+            if (realistic != null) PinpointSwitchRow("Realistic pace", realistic, vm::setRealistic, detail = "Real speeds, corners, waits and stops", horizontalPadding = 6.dp)
+            if (loop == LoopMode.ONCE) PinpointSwitchRow("Linger on arrival", linger, vm::setLingerOnArrival, detail = "Wander around the building at the end", horizontalPadding = 6.dp)
         }
     }
     Spacer(Modifier.height(10.dp))
 }
 
 @Composable
-private fun OptionSwitch(title: String, detail: String?, on: Boolean, onChange: (Boolean) -> Unit) = Row(
-    Modifier.fillMaxWidth().padding(top = 4.dp).clip(MaterialTheme.shapes.small)
-        .toggleable(on, role = Role.Switch, onValueChange = onChange).padding(horizontal = 6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    Switch(on, null, Modifier.padding(vertical = 4.dp))
-}
-
-@Composable
 private fun LoopControl(loop: LoopMode, onChange: (LoopMode) -> Unit, modes: List<LoopMode>) = Segmented(
     listOf(LoopMode.ONCE to "Once", LoopMode.LOOP to "Loop", LoopMode.PING_PONG to "Ping-pong").filter { it.first in modes },
-    loop, onChange, Modifier.fillMaxWidth(),
+    loop,
+    onChange,
+    Modifier.fillMaxWidth(),
     mapOf(LoopMode.ONCE to Icons.AutoMirrored.Rounded.TrendingFlat, LoopMode.LOOP to Icons.Rounded.Repeat, LoopMode.PING_PONG to Icons.Rounded.SwapHoriz),
 )
 
 @Composable
 fun MenuItem(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector, enabled: Boolean = true, onClick: () -> Unit) =
-    DropdownMenuItem({ Text(text, fontSize = 15.sp) }, onClick, leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) }, enabled = enabled)
+    DropdownMenuItem(
+        text = { Text(text, style = MaterialTheme.typography.bodyLarge) },
+        onClick = onClick,
+        leadingIcon = { Icon(icon, null, Modifier.size(20.dp)) },
+        enabled = enabled,
+    )
 
 /** Asks where to save a route, then writes it there. */
 @Composable

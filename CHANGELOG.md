@@ -2,6 +2,19 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.3.0
+
+A unified Pinpoint design, clearer live session controls, and smoother flows across every screen.
+
+- New Precision Teal and Signal Orange visual system on warm stone (light) and deep graphite (dark) surfaces: Precision Teal marks planning, routes and pins, Signal Orange marks active mocking, Amber marks paused state, and GPS Blue is reserved exclusively for your real location.
+- Updated Precision Teal app icon and matching Precision Reticle pin and crosshair on the map, with distinct origin and destination route markers and Signal Orange building outlines while lingering.
+- Refined liquid glass on floating map controls with calmer refraction and stronger contrast over satellite, terrain and mixed-theme maps, paired with unified matte-ceramic cards across Search, Library, Routines, Settings and wide-screen side rails.
+- First-class Live Session bar and floating live status pill for active mocking, plus a focused Route Player without redundant tabs above it.
+- Split top map bar into a dedicated Search pill beside separate Library and Settings buttons, labeled **Linger** and **Directions** directly from the map center, a tighter Directions sheet with an inline **Linger on arrival** chip, and a consistent Route builder toolbar.
+- One-tap **Paste** button and compact quick-pick chips in Search, breathable 4-tab Library pills with **Import GPX** and **Save to favorites** from Recent, a collapsible vertical timeline in the Routine editor, and **Battery unrestricted** status surfaced in Settings › Setup.
+- Floating joystick now follows your theme (System, Dark or Light), uses Signal Orange for active steering and cruise lock, and adds larger touch targets and a clearer minimize button.
+- Fixed light-theme status bar icons staying dark over Satellite and Dark map layers, and deferred the real-location permission prompt until you tap Locate or Current location.
+
 ## 1.2.1
 
 - Use your current location in a route: as a stop, or as either end of directions.

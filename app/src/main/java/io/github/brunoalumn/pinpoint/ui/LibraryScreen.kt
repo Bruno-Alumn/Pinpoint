@@ -1,6 +1,11 @@
 package io.github.brunoalumn.pinpoint.ui
 
 import android.text.format.DateUtils
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -11,15 +16,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NearMe
@@ -29,17 +39,22 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.auto.Routine
@@ -48,15 +63,24 @@ import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
+
+private val SHELF_TABS = listOf(Shelf.FAVORITES, Shelf.RECENT, Shelf.ROUTES, Shelf.ROUTINES)
 
 @Composable
 fun ScreenHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) = Row(
-    Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(64.dp),
+    Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(60.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
-    Text(title, Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleLarge)
+    Text(
+        title,
+        Modifier.weight(1f).padding(start = 6.dp),
+        style = MaterialTheme.typography.titleLarge,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
     trailing()
 }
 
@@ -65,29 +89,63 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     val library by vm.store.library.collectAsStateWithLifecycle()
     val shelf = vm.shelf
     val running by vm.runner.status.collectAsStateWithLifecycle()
+    val mock by vm.session.state.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<Place?>(null) }
     var renaming by remember { mutableStateOf<SavedRoute?>(null) }
     val export = rememberExporter(vm)
+    val importGpx = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
+    val paused = mock.run == RunState.PAUSED
 
     Column(Modifier.statusBarsPadding()) {
         ScreenHeader("Library", { vm.screen = Screen.MAP }) {
-            if (shelf == Shelf.RECENT && library.history.isNotEmpty()) {
-                AccentTextButton("Clear", vm::clearHistory)
+            when (shelf) {
+                Shelf.RECENT -> if (library.history.isNotEmpty()) AccentTextButton("Clear", vm::clearHistory)
+                Shelf.ROUTES -> AccentTextButton("Import GPX", { importGpx.launch(arrayOf("*/*")) })
+                Shelf.ROUTINES -> AccentTextButton("New", { vm.editRoutine(null) })
+                Shelf.FAVORITES -> Unit
             }
-            if (shelf == Shelf.ROUTINES) AccentTextButton("New", { vm.editRoutine(null) })
         }
-        Segmented(Shelf.entries.map { it to it.label }, shelf, { vm.shelf = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-        LazyColumn(contentPadding = PaddingValues(top = 10.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SHELF_TABS.forEach { tab ->
+                PinpointChip(
+                    label = tab.label,
+                    selected = shelf == tab,
+                    onClick = { vm.shelf = tab },
+                    role = Role.Tab,
+                )
+            }
+        }
+        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)) {
             when (shelf) {
                 Shelf.FAVORITES -> {
                     if (library.favorites.isEmpty()) item {
                         EmptyState(Icons.Rounded.StarBorder, "No favorites yet", "Tap the star next to any place on the map to keep it here.")
                     }
                     items(library.favorites, key = { it.id }) { place ->
+                        val activeHere = mock.injecting && mock.position?.let { Geo.distance(it, place.at) <= 5.0 } == true
+                        val detail = if (activeHere) {
+                            "${if (paused) "Paused" else "Active"}  ·  ${Format.coordinates(place.at)}"
+                        } else {
+                            Format.coordinates(place.at)
+                        }
                         ListRow(
-                            Icons.Rounded.Star, place.name, Format.coordinates(place.at), { vm.show(place.name, place.at) },
+                            Icons.Rounded.Star, place.name, detail, { vm.show(place.name, place.at) },
                             Modifier.animateItem(), tint = MaterialTheme.extra.star, clickLabel = "Show on map",
                         ) {
+                            if (activeHere) {
+                                LiveStatusDot(
+                                    color = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated,
+                                    label = if (paused) "Mock location paused here" else "Active mock location",
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                            }
                             PlainIconButton(Icons.Rounded.NearMe, "Teleport to ${place.name}", { vm.teleportTo(place.name, place.at) }, tint = MaterialTheme.colorScheme.secondary)
                             RowMenu(place.name) { close ->
                                 MenuItem("Edit", Icons.Rounded.Edit) { close(); editing = place }
@@ -98,13 +156,30 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 }
                 Shelf.ROUTES -> {
                     if (library.routes.isEmpty()) item {
-                        EmptyState(Icons.Rounded.Route, "No saved routes yet", "Draw or import a route on the map, then save it from the route menu.")
+                        EmptyState(Icons.Rounded.Route, "No saved routes yet", "Draw or import a GPX route on the map, then save it to keep it here.")
+                        SecondaryButton(
+                            "Import GPX",
+                            { importGpx.launch(arrayOf("*/*")) },
+                            Modifier.fillMaxWidth().padding(horizontal = 40.dp),
+                            Icons.Rounded.FileOpen,
+                        )
                     }
                     items(library.routes, key = { it.id }) { route ->
+                        val activeRoute = route.id.isNotEmpty() && mock.route?.route?.id == route.id
+                        val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated
                         ListRow(
                             Icons.Rounded.Route, route.name, describe(route, units), { vm.openRoute(route) },
-                            Modifier.animateItem(), clickLabel = "Show on map",
+                            Modifier.animateItem(),
+                            tint = if (activeRoute) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            clickLabel = "Show on map",
                         ) {
+                            if (activeRoute) {
+                                LiveStatusDot(
+                                    color = statusColor,
+                                    label = if (paused) "Route paused" else "Route active",
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
+                            }
                             PlainIconButton(Icons.Rounded.PlayArrow, "Play ${route.name}", { vm.openRoute(route, play = true) }, tint = MaterialTheme.colorScheme.secondary)
                             RowMenu(route.name) { close ->
                                 MenuItem("Rename", Icons.Rounded.Edit) { close(); renaming = route }
@@ -117,16 +192,22 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 Shelf.ROUTINES -> {
                     if (library.routines.isEmpty()) item {
                         EmptyState(Icons.Rounded.EventRepeat, "No routines yet", "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.")
-                        QuietButton("New routine", { vm.editRoutine(null) }, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
+                        SecondaryButton("New routine", { vm.editRoutine(null) }, Modifier.fillMaxWidth().padding(horizontal = 40.dp), Icons.Rounded.Add)
                     }
                     items(library.routines, key = { it.id }) { r ->
                         val now = running?.takeIf { it.routine.id == r.id }
+                        val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.live
                         ListRow(
                             Icons.Rounded.EventRepeat, r.name, now?.text ?: describe(r), { vm.editRoutine(r) },
                             Modifier.animateItem(), clickLabel = "Edit",
-                            tint = if (now != null) MaterialTheme.extra.live else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (now != null) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         ) {
                             if (now != null) {
+                                LiveStatusDot(
+                                    color = statusColor,
+                                    label = if (paused) "Routine paused" else "Routine running",
+                                    modifier = Modifier.padding(end = 4.dp),
+                                )
                                 PlainIconButton(Icons.Rounded.Stop, "Stop ${r.name}", vm.runner::cancel, tint = MaterialTheme.colorScheme.error)
                             } else {
                                 PlainIconButton(Icons.Rounded.PlayArrow, "Run ${r.name}", { vm.startRoutine(r) }, tint = MaterialTheme.colorScheme.secondary)
@@ -144,6 +225,9 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     }
                     items(library.history, key = { it.id }) { entry ->
                         val route = entry.route
+                        val fav = remember(library.favorites, entry.at, route) {
+                            if (route == null) vm.store.favoriteAt(entry.at) else null
+                        }
                         ListRow(
                             if (route == null) Icons.Rounded.Place else Icons.Rounded.Route,
                             entry.name,
@@ -156,6 +240,20 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 { vm.replay(entry) }, tint = MaterialTheme.colorScheme.secondary,
                             )
                             RowMenu(entry.name) { close ->
+                                if (route == null) {
+                                    if (fav == null) {
+                                        MenuItem("Save to favorites", Icons.Rounded.StarBorder) {
+                                            close()
+                                            vm.store.addFavorite(entry.name, entry.at)
+                                            vm.notices.trySend(Notice("Saved to favorites"))
+                                        }
+                                    } else {
+                                        MenuItem("Remove favorite", Icons.Rounded.Star) {
+                                            close()
+                                            vm.removeFavorite(fav.id)
+                                        }
+                                    }
+                                }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.store.removeHistory(entry.id) }
                             }
                         }
@@ -176,10 +274,21 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
 }
 
 @Composable
+private fun LiveStatusDot(color: Color, label: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier.size(16.dp).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(16.dp).clip(CircleShape).background(color.copy(alpha = 0.22f)))
+        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
+    }
+}
+
+@Composable
 private fun RowMenu(name: String, items: @Composable (close: () -> Unit) -> Unit) = Box {
     var open by remember { mutableStateOf(false) }
     PlainIconButton(Icons.Rounded.MoreVert, "Options for $name", { open = true })
-    DropdownMenu(open, { open = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) { items { open = false } }
+    PinpointMenu(open, { open = false }) { items { open = false } }
 }
 
 private fun describe(r: Routine): String {

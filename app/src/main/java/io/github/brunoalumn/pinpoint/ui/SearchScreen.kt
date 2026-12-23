@@ -1,19 +1,26 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import android.content.ClipboardManager
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CenterFocusWeak
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MyLocation
@@ -34,6 +42,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,10 +55,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.CoordinateParser
@@ -57,12 +68,14 @@ import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
+import io.github.brunoalumn.pinpoint.ui.theme.tabular
 
 @Composable
 fun SearchScreen(vm: MainViewModel) {
     val library by vm.store.library.collectAsStateWithLifecycle()
     val prefs by vm.store.prefs.collectAsStateWithLifecycle()
     val units = prefs.settings.units
+    val context = LocalContext.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalFocusManager.current
     var field by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(0, vm.query.length))) }
@@ -86,45 +99,84 @@ fun SearchScreen(vm: MainViewModel) {
             else -> keyboard.clearFocus()
         }
     }
+    // Reads the clipboard only on explicit tap so Android 13+ never flashes an unsolicited paste toast.
+    val pasteFromClipboard: () -> Unit = {
+        val clip = context.getSystemService(ClipboardManager::class.java)
+            ?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(context)
+            ?.toString()
+            ?.trim()
+        if (!clip.isNullOrEmpty()) {
+            field = TextFieldValue(clip, TextRange(clip.length))
+            vm.onQuery(clip)
+        } else {
+            vm.notices.trySend(Notice("Clipboard is empty"))
+        }
+    }
 
     Column(Modifier.statusBarsPadding().imePadding()) {
-        Row(Modifier.padding(horizontal = 6.dp).height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-            PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", vm::closeScreen)
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
-                if (field.text.isEmpty()) Text(
-                    vm.picking?.hint ?: "Place, coordinates or map link",
-                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                BasicTextField(
-                    field,
-                    {
-                        val changed = it.text != field.text
-                        field = it
-                        if (changed) vm.onQuery(it.text)
-                    },
-                    Modifier.fillMaxWidth().focusRequester(focus),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                    singleLine = true,
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions { submit() },
-                )
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).heightIn(min = 52.dp),
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", vm::closeScreen)
+                Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                    if (field.text.isEmpty()) Text(
+                        vm.picking?.hint ?: "Place, coordinates or map link",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    BasicTextField(
+                        field,
+                        {
+                            val changed = it.text != field.text
+                            field = it
+                            if (changed) vm.onQuery(it.text)
+                        },
+                        Modifier.fillMaxWidth().focusRequester(focus),
+                        textStyle = MaterialTheme.typography.bodyLarge.tabular.copy(color = MaterialTheme.colorScheme.onSurface),
+                        singleLine = true,
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions { submit() },
+                    )
+                }
+                if (field.text.isNotEmpty()) {
+                    PlainIconButton(Icons.Rounded.Close, "Clear", {
+                        field = TextFieldValue("")
+                        vm.onQuery("")
+                        focus.requestFocus()
+                    })
+                } else {
+                    PinpointChip(
+                        label = "Paste",
+                        selected = false,
+                        onClick = pasteFromClipboard,
+                        modifier = Modifier.padding(end = 4.dp),
+                        icon = Icons.Rounded.ContentPaste,
+                    )
+                }
             }
-            if (field.text.isNotEmpty()) PlainIconButton(Icons.Rounded.Close, "Clear", {
-                field = TextFieldValue("")
-                vm.onQuery("")
-                focus.requestFocus()
-            })
         }
         Box(Modifier.fillMaxWidth().height(2.dp)) {
             if (vm.search is SearchState.Loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), trackColor = MaterialTheme.colorScheme.outlineVariant)
-            } else {
-                androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth().height(2.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant,
+                )
             }
         }
 
-        LazyColumn(contentPadding = PaddingValues(top = 6.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp)) {
+        LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp)) {
             when {
                 typed != null -> item {
                     PlaceRow(typed.label ?: Format.coordinates(typed.latLng), "Coordinates", typed.latLng, vm)
@@ -134,15 +186,37 @@ fun SearchScreen(vm: MainViewModel) {
                 }
                 vm.query.isBlank() -> {
                     if (vm.picking != null) item {
-                        ListRow(
-                            Icons.Rounded.MyLocation, if (mock.injecting) "Real location" else "Current location",
-                            if (vm.locating) "Finding you" else if (mock.injecting) "Where this phone last was" else "Where this phone is now", pickReal,
-                            tint = MaterialTheme.colorScheme.secondary,
-                        )
-                        val at = mock.position
-                        if (mock.injecting && at != null) ListRow(Icons.Rounded.NearMe, "Mock location", mock.name, { vm.show(null, at) })
-                        val center = vm.map.center
-                        ListRow(Icons.Rounded.CenterFocusWeak, "Map center", Format.coordinates(center), { vm.show(null, center) })
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            PinpointChip(
+                                label = if (vm.locating) "Finding…" else if (mock.injecting) "Real" else "Current",
+                                selected = vm.locating,
+                                onClick = pickReal,
+                                icon = Icons.Rounded.MyLocation,
+                                accent = MaterialTheme.extra.real,
+                            )
+                            val at = mock.position
+                            if (mock.injecting && at != null) {
+                                PinpointChip(
+                                    label = "Mock",
+                                    selected = false,
+                                    onClick = { vm.show(null, at) },
+                                    icon = Icons.Rounded.NearMe,
+                                    accent = MaterialTheme.extra.simulated,
+                                )
+                            }
+                            PinpointChip(
+                                label = "Map center",
+                                selected = false,
+                                onClick = { vm.show(null, vm.map.center) },
+                                icon = Icons.Rounded.CenterFocusWeak,
+                            )
+                        }
                     }
                     if (library.favorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
@@ -186,7 +260,7 @@ fun SearchScreen(vm: MainViewModel) {
                     }
                     SearchState.Offline -> item {
                         EmptyState(Icons.Rounded.CloudOff, "Search needs a connection", "Coordinates, favorites and history work offline.")
-                        QuietButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
+                        SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
                     }
                     else -> Unit
                 }

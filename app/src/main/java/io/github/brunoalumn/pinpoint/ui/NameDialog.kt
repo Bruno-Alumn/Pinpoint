@@ -7,7 +7,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -46,28 +45,35 @@ fun NameDialog(title: String, name: String, onDismiss: () -> Unit, at: LatLng? =
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
             Column {
-                OutlinedTextField(
-                    text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus),
-                    label = { Text("Name") }, singleLine = true,
+                PinpointTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = "Name",
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions { save() },
                 )
-                if (at != null) OutlinedTextField(
-                    coordinates, { coordinates = it }, Modifier.fillMaxWidth().padding(top = 10.dp),
-                    label = { Text("Coordinates") }, singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyLarge.tabular,
-                    isError = parsed == null,
-                    supportingText = if (parsed == null) ({ Text("Use latitude, longitude") }) else null,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions { save() },
-                )
+                if (at != null) {
+                    PinpointTextField(
+                        value = coordinates,
+                        onValueChange = { coordinates = it },
+                        label = "Coordinates",
+                        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                        textStyle = MaterialTheme.typography.bodyLarge.tabular,
+                        isError = parsed == null,
+                        supportingText = if (parsed == null) "Use latitude, longitude" else null,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions { save() },
+                    )
+                }
             }
         },
         confirmButton = { AccentTextButton("Save", save, valid) },
         dismissButton = { AccentTextButton("Cancel", onDismiss) },
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
 }

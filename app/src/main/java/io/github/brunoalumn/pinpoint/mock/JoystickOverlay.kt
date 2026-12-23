@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.mock
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.os.Build
@@ -11,6 +12,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,27 +28,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Navigation
-import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -63,7 +69,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -73,12 +78,13 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.PinpointStore
+import io.github.brunoalumn.pinpoint.data.ThemeMode
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.Format
 import io.github.brunoalumn.pinpoint.ui.SpeedScale
 import io.github.brunoalumn.pinpoint.ui.ThinSlider
-import io.github.brunoalumn.pinpoint.ui.theme.Accent
 import io.github.brunoalumn.pinpoint.ui.theme.PinpointTheme
+import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
@@ -93,6 +99,7 @@ class JoystickOverlay(
     private val windows = context.getSystemService(WindowManager::class.java)
     private var view: ComposeView? = null
     private var owner: OverlayOwner? = null
+    private var systemDark by mutableStateOf(isNightMode(context.resources.configuration))
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -109,6 +116,7 @@ class JoystickOverlay(
 
     fun show() {
         if (view != null) return
+        systemDark = isNightMode(context.resources.configuration)
         val saved = store.prefs.value.joystick
         val screen = screenSize()
         val density = context.resources.displayMetrics.density
@@ -143,6 +151,11 @@ class JoystickOverlay(
         windows.removeView(view)
         owner?.stop()
         owner = null
+    }
+
+    fun onConfigurationChanged(newConfig: Configuration) {
+        systemDark = isNightMode(newConfig)
+        keepOnScreen()
     }
 
     fun keepOnScreen() {
@@ -213,121 +226,177 @@ class JoystickOverlay(
     }
 
     @Composable
-    private fun JoystickUi() = PinpointTheme(dark = true) {
+    private fun JoystickUi() {
         val state by session.state.collectAsStateWithLifecycle()
         val prefs by store.prefs.collectAsStateWithLifecycle()
-        val collapse: (Boolean) -> Unit = { c -> store.updatePrefs { it.copy(joystick = it.joystick.copy(collapsed = c)) } }
-        if (prefs.joystick.collapsed) {
-            MiniDot(state) { collapse(false) }
-        } else {
-            Expanded(state, prefs.settings.units) { collapse(true) }
+        val dark = when (prefs.settings.theme) {
+            ThemeMode.SYSTEM -> systemDark
+            ThemeMode.DARK -> true
+            ThemeMode.LIGHT -> false
+        }
+        PinpointTheme(dark = dark) {
+            val collapse: (Boolean) -> Unit = { c -> store.updatePrefs { it.copy(joystick = it.joystick.copy(collapsed = c)) } }
+            if (prefs.joystick.collapsed) {
+                MiniDot(state) { collapse(false) }
+            } else {
+                Expanded(state, prefs.settings.units) { collapse(true) }
+            }
         }
     }
 
     @Composable
     private fun MiniDot(state: MockState, onExpand: () -> Unit) {
-        Box(
+        val colors = MaterialTheme.colorScheme
+        val extra = MaterialTheme.extra
+        val paused = state.run == RunState.PAUSED
+        val active = state.joystick.cruise || state.speedMps > 0
+        val signalColor = if (paused) extra.paused else extra.simulated
+        val shade = Color.Black.copy(alpha = if (extra.dark) 0.45f else 0.16f)
+        Surface(
             Modifier
+                .padding(4.dp)
                 .size(52.dp)
-                .clip(CircleShape)
-                .background(Color(0xE610131A))
-                .border(1.5.dp, if (state.joystick.cruise) Accent else Color(0xFF3A4050), CircleShape)
+                .shadow(if (extra.dark) 8.dp else 10.dp, CircleShape, clip = false, ambientColor = shade, spotColor = shade)
                 .semantics { contentDescription = "Expand joystick"; role = Role.Button }
                 .dragWindow(onExpand),
-            contentAlignment = Alignment.Center,
+            shape = CircleShape,
+            color = colors.surfaceContainer.copy(alpha = 0.96f),
+            border = BorderStroke(1.5.dp, if (active || paused) signalColor else colors.outlineVariant),
         ) {
-            Icon(
-                Icons.Rounded.Navigation, null,
-                Modifier.size(24.dp).rotate(state.bearing.toFloat()),
-                tint = if (state.speedMps > 0) Color(0xFF7FAAFF) else Color.White,
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Rounded.Navigation, null,
+                    Modifier.size(23.dp).rotate(state.bearing.toFloat()),
+                    tint = if (active || paused) signalColor else colors.onSurface,
+                )
+            }
         }
     }
 
     @Composable
     private fun Expanded(state: MockState, units: Units, onCollapse: () -> Unit) {
         val haptics = LocalHapticFeedback.current
+        val colors = MaterialTheme.colorScheme
+        val extra = MaterialTheme.extra
         val kmh = state.joystick.speedKmh
         val setSpeed: (Double) -> Unit = { v ->
             session.setJoystickSpeed(v)
             store.updatePrefs { it.copy(joystick = it.joystick.copy(speedKmh = v)) }
         }
-        Column(
+        val shade = Color.Black.copy(alpha = if (extra.dark) 0.45f else 0.16f)
+        Surface(
             Modifier
+                .padding(4.dp)
                 .width(WIDTH_DP.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xE610131A))
-                .border(1.dp, Color(0xFF2B3040), RoundedCornerShape(22.dp))
-                .padding(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .shadow(if (extra.dark) 10.dp else 12.dp, MaterialTheme.shapes.large, clip = false, ambientColor = shade, spotColor = shade),
+            shape = MaterialTheme.shapes.large,
+            color = colors.surfaceContainer.copy(alpha = 0.96f),
+            contentColor = colors.onSurface,
+            border = BorderStroke(1.dp, colors.outlineVariant),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.weight(1f).height(36.dp).dragWindow().semantics { contentDescription = "Drag to move" },
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    Icon(Icons.Rounded.DragIndicator, null, Modifier.padding(start = 4.dp).size(20.dp).rotate(90f), tint = Muted)
-                }
-                SmallButton(Icons.Rounded.Remove, "Collapse", onClick = onCollapse)
-                SmallButton(Icons.Rounded.Close, "Close joystick") { session.showJoystick(false) }
-            }
-            Stick(state, Modifier.padding(vertical = 6.dp))
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val pace = Pace.nearest(kmh)
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF222631))
-                        .clickable(onClickLabel = "Next speed") {
-                            setSpeed(Pace.entries[(pace.ordinal + 1) % Pace.entries.size].kmh)
-                        }
-                        .padding(horizontal = 12.dp),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(pace.label, fontSize = 11.sp, lineHeight = 13.sp, color = Muted)
-                    Text(
-                        Format.speed(kmh, units), color = Color.White, maxLines = 1, lineHeight = 17.sp,
-                        style = MaterialTheme.typography.labelLarge.tabular,
-                    )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.weight(1f).height(40.dp).dragWindow().semantics { contentDescription = "Drag joystick" },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Icon(
+                            Icons.Rounded.DragIndicator, null,
+                            Modifier.padding(start = 4.dp).size(20.dp).rotate(90f),
+                            tint = colors.onSurfaceVariant,
+                        )
+                    }
+                    SmallButton(Icons.Rounded.CloseFullscreen, "Minimize joystick", onClick = onCollapse)
+                    SmallButton(Icons.Rounded.Close, "Close joystick") { session.showJoystick(false) }
                 }
-                val cruise = state.joystick.cruise
-                Box(
-                    Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (cruise) Accent else Color(0xFF222631))
-                        .clickable(role = Role.Switch) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            session.setCruise(!cruise)
-                        }
-                        .semantics { contentDescription = if (cruise) "Cruise lock, on" else "Cruise lock, off" },
-                    contentAlignment = Alignment.Center,
+                Stick(state, Modifier.padding(vertical = 6.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (cruise) Icons.Rounded.Lock else Icons.Rounded.LockOpen, null, Modifier.size(20.dp), tint = Color.White)
+                    val pace = Pace.nearest(kmh)
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(colors.surfaceContainerHigh)
+                            .border(1.dp, colors.outlineVariant, MaterialTheme.shapes.small)
+                            .clickable(onClickLabel = "Cycle speed preset") {
+                                setSpeed(Pace.entries[(pace.ordinal + 1) % Pace.entries.size].kmh)
+                            }
+                            .padding(start = 10.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                            Text(pace.label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                            Text(
+                                Format.speed(kmh, units),
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelLarge.tabular,
+                            )
+                        }
+                        Icon(Icons.Rounded.UnfoldMore, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
+                    }
+                    val cruise = state.joystick.cruise
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(MaterialTheme.shapes.small)
+                            .background(if (cruise) extra.simulated else colors.surfaceContainerHigh)
+                            .border(1.dp, if (cruise) extra.simulated else colors.outlineVariant, MaterialTheme.shapes.small)
+                            .clickable(role = Role.Switch) {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                session.setCruise(!cruise)
+                            }
+                            .semantics { contentDescription = if (cruise) "Cruise lock, on" else "Cruise lock, off" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (cruise) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = if (cruise) Color.White else colors.onSurface,
+                        )
+                    }
                 }
+                ThinSlider(
+                    value = SpeedScale.toSlider(kmh),
+                    onChange = { setSpeed(SpeedScale.toKmh(it)) },
+                    label = "Speed",
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                    accentColor = extra.simulated,
+                )
             }
-            ThinSlider(SpeedScale.toSlider(kmh), { setSpeed(SpeedScale.toKmh(it)) }, "Speed", Modifier.padding(horizontal = 4.dp))
         }
     }
 
     @Composable
     private fun SmallButton(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
-        Modifier.size(36.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Icon(icon, label, Modifier.size(20.dp), tint = Muted) }
+    ) { Icon(icon, label, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
 
     @Composable
     private fun Stick(state: MockState, modifier: Modifier) {
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
+        val colors = MaterialTheme.colorScheme
+        val extra = MaterialTheme.extra
         val knob = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
         val moving = state.mode == MoveMode.JOYSTICK && state.speedMps > 0
+        val knobActive = moving || state.joystick.cruise
+        val wellColor = colors.surfaceContainerHigh
+        val wellBorder = colors.outlineVariant
+        val northColor = colors.onSurfaceVariant.copy(alpha = 0.65f)
+        val idleKnob = colors.surfaceContainerHighest
+        val idleRim = colors.outline.copy(alpha = 0.55f)
+        val activeColor = if (state.run == RunState.PAUSED) extra.paused else extra.simulated
         Box(
             modifier
                 .size(STICK_DP.dp)
@@ -359,10 +428,10 @@ class JoystickOverlay(
                 }
                 .drawBehind {
                     val r = size.minDimension / 2
-                    drawCircle(Color(0xFF1A1E28), r)
-                    drawCircle(Color(0xFF343A4A), r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+                    drawCircle(wellColor, r)
+                    drawCircle(wellBorder, r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
                     // North, so "up" has a meaning at a glance.
-                    drawCircle(Color(0xFF5A6377), 2.dp.toPx(), Offset(center.x, 9.dp.toPx()))
+                    drawCircle(northColor, 2.25.dp.toPx(), Offset(center.x, 9.dp.toPx()))
                     if (moving) rotate(state.bearing.toFloat()) {
                         val tip = Path().apply {
                             moveTo(center.x, 3.dp.toPx())
@@ -370,13 +439,18 @@ class JoystickOverlay(
                             lineTo(center.x + 7.dp.toPx(), 13.dp.toPx())
                             close()
                         }
-                        drawPath(tip, Color(0xFF7FAAFF))
+                        drawPath(tip, activeColor)
                     }
                     val k = KNOB_DP.dp.toPx() / 2
                     val at = center + knob.value
-                    drawCircle(Color.Black.copy(alpha = 0.35f), k + 1.dp.toPx(), at + Offset(0f, 2.dp.toPx()))
-                    drawCircle(if (moving) Accent else Color(0xFF3A4152), k, at)
-                    drawCircle(Color.White.copy(alpha = 0.18f), k - 0.75.dp.toPx(), at, style = Stroke(1.5.dp.toPx()))
+                    drawCircle(Color.Black.copy(alpha = if (extra.dark) 0.35f else 0.16f), k + 1.dp.toPx(), at + Offset(0f, 2.dp.toPx()))
+                    drawCircle(if (knobActive) activeColor else idleKnob, k, at)
+                    drawCircle(
+                        if (knobActive) Color.White.copy(alpha = 0.28f) else idleRim,
+                        k - 0.75.dp.toPx(),
+                        at,
+                        style = Stroke(1.5.dp.toPx()),
+                    )
                 },
         )
     }
@@ -398,10 +472,12 @@ class JoystickOverlay(
     }
 
     private companion object {
-        const val WIDTH_DP = 172
+        const val WIDTH_DP = 184
         const val STICK_DP = 132
         const val KNOB_DP = 54
         const val SLOP_DP = 6
-        val Muted = Color(0xFF98A1B3)
+
+        fun isNightMode(config: Configuration): Boolean =
+            (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     }
 }

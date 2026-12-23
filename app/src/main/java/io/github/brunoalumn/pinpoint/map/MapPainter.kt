@@ -28,18 +28,18 @@ enum class Palette(
     val halo: Int,
 ) {
     LIGHT(
-        ground = 0xFFF6F5F2.toInt(), water = 0xFFB9DDF0.toInt(), green = 0xFFDCEDD0.toInt(), wood = 0xFFD2E6C6.toInt(),
-        sand = 0xFFF5EED6.toInt(), built = 0xFFF1EFEB.toInt(), building = 0xFFEAE7E1.toInt(),
-        road = 0xFFFFFFFF.toInt(), casing = 0xFFE4E1DA.toInt(), major = 0xFFFFE9B3.toInt(), majorCasing = 0xFFF0D08A.toInt(),
+        ground = 0xFFF4F3EF.toInt(), water = 0xFFB9DDF0.toInt(), green = 0xFFDCEDD0.toInt(), wood = 0xFFD2E6C6.toInt(),
+        sand = 0xFFF5EED6.toInt(), built = 0xFFEEECE7.toInt(), building = 0xFFE6E3DC.toInt(),
+        road = 0xFFFFFFFF.toInt(), casing = 0xFFE2DFD8.toInt(), major = 0xFFFFE9B3.toInt(), majorCasing = 0xFFF0D08A.toInt(),
         path = 0xFFD9D4CA.toInt(), rail = 0xFFD3D0CA.toInt(), border = 0xFFB9B4C4.toInt(),
         ink = 0xFF3A3F4A.toInt(), softInk = 0xFF7C828E.toInt(), waterInk = 0xFF5B93B5.toInt(), halo = 0xE6FFFFFF.toInt(),
     ),
     DARK(
-        ground = 0xFF17191E.toInt(), water = 0xFF11344D.toInt(), green = 0xFF1B2C22.toInt(), wood = 0xFF1A2E22.toInt(),
-        sand = 0xFF24231E.toInt(), built = 0xFF1A1C21.toInt(), building = 0xFF20232A.toInt(),
-        road = 0xFF31353E.toInt(), casing = 0xFF14161A.toInt(), major = 0xFF4A4B4E.toInt(), majorCasing = 0xFF14161A.toInt(),
+        ground = 0xFF15181D.toInt(), water = 0xFF11344D.toInt(), green = 0xFF1B2C22.toInt(), wood = 0xFF1A2E22.toInt(),
+        sand = 0xFF24231E.toInt(), built = 0xFF181B21.toInt(), building = 0xFF1F232B.toInt(),
+        road = 0xFF31353E.toInt(), casing = 0xFF121417.toInt(), major = 0xFF4A4B4E.toInt(), majorCasing = 0xFF121417.toInt(),
         path = 0xFF2F333B.toInt(), rail = 0xFF2C3038.toInt(), border = 0xFF50566A.toInt(),
-        ink = 0xFFDDE1E9.toInt(), softInk = 0xFF8D95A5.toInt(), waterInk = 0xFF5F93B4.toInt(), halo = 0xD917191E.toInt(),
+        ink = 0xFFDDE1E9.toInt(), softInk = 0xFF8D95A5.toInt(), waterInk = 0xFF5F93B4.toInt(), halo = 0xD915181D.toInt(),
     ),
 }
 
