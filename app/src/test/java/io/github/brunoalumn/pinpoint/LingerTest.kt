@@ -15,6 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -161,7 +162,33 @@ class LingerTest {
         assertFalse("the closest one, from the street", found.at(at(50.0, 0.0))!!.lively)
         assertNull(found.at(at(200.0, 0.0)))
         assertNull(Buildings { """{"elements":[]}""" }.at(o))
-        assertNull(Buildings { throw IOException() }.at(o))
-        assertNull(Buildings { "<html>" }.at(o))
+        assertEquals("a busy server is not the end", "Deli", Buildings { if ("overpass-api.de" in it) throw IOException() else body }.at(o)!!.name)
+        assertThrows(IOException::class.java) { runBlocking { Buildings { throw IOException() }.at(o) } }
+        assertThrows(IOException::class.java) { runBlocking { Buildings { "<html>" }.at(o) } }
+        Unit
+    }
+
+    @Test fun `goes inside when the building turns up late`() {
+        val s = MockSession()
+        s.teleport("Office", o, linger = true)
+        s.linger(o, null)
+        assertEquals("Lingering nearby", s.state.value.modeLabel)
+        repeat(100) { assertFalse(s.tick(1.0)!!.indoors) }
+        s.linger(at(500.0, 0.0), hall)
+        assertNull(s.state.value.building)
+        s.linger(o, hall)
+        assertEquals("Lingering inside", s.state.value.modeLabel)
+        assertTrue(s.tick(1.0)!!.indoors)
+    }
+
+    @Test fun `reads a real answer from Overpass`() = runBlocking {
+        val body = javaClass.getResource("/building.json")!!.readText()
+        val hall = Buildings { body }.at(LatLng(43.32165, -1.9856))!!
+        assertEquals("Donostiako Udaletxea", hall.name)
+        val l = Linger(hall, LatLng(43.32165, -1.9856), Random(1))
+        repeat(7200) {
+            l.step(1.0)
+            assertTrue(outside(hall, l.position) < 0.05)
+        }
     }
 }

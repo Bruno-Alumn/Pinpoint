@@ -39,6 +39,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
+import java.io.IOException
 
 /** Runs the clock: asks the session where to be, and tells Android. */
 class MockLocationService : Service() {
@@ -65,7 +66,11 @@ class MockLocationService : Service() {
         // After a restart by the system the session is gone; bring back the last place.
         if (intent == null && !session.state.value.active) {
             val prefs = app.store.prefs.value
-            prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger) }
+            if (prefs.run != null) {
+                app.automation.resume(prefs.run)
+            } else {
+                prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger) }
+            }
         }
         when (intent?.action) {
             ACTION_PAUSE -> session.pause()
@@ -105,16 +110,28 @@ class MockLocationService : Service() {
             }
         }
         scope.launch {
-            session.state.map { it.lingerAt }.distinctUntilChanged().collectLatest { at ->
+            // The spot being lingered at stays the same once lingering has begun.
+            session.state.map { s -> s.lingerAt ?: s.origin.takeIf { s.mode == MoveMode.LINGER } }.distinctUntilChanged().collectLatest { at ->
                 if (at == null) return@collectLatest
-                session.linger(at, app.buildings.at(at))
-                val name = session.state.value.name
-                app.store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = true) }
+                for (wait in listOf(0L, 15_000L, 60_000L, 300_000L)) {
+                    delay(wait)
+                    val (answered, building) = try {
+                        true to app.buildings.at(at)
+                    } catch (_: IOException) {
+                        false to null
+                    }
+                    session.linger(at, building)
+                    if (wait == 0L) {
+                        val name = session.state.value.name
+                        app.store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = true) }
+                    }
+                    if (answered) break
+                }
             }
         }
         scope.launch {
             val manager = getSystemService(NotificationManager::class.java)
-            combine(session.state, app.store.prefs) { s, p -> NotificationText.of(s, p.settings.units) to s }
+            combine(session.state, app.store.prefs, app.runner.status) { s, p, r -> NotificationText.of(s, p.settings.units, r?.text) to s }
                 .distinctUntilChanged { a, b -> a.first == b.first }
                 .conflate()
                 .collect { (_, s) ->
@@ -228,7 +245,7 @@ class MockLocationService : Service() {
     }
 
     private fun notification(state: MockState): Notification {
-        val text = NotificationText.of(state, app.store.prefs.value.settings.units)
+        val text = NotificationText.of(state, app.store.prefs.value.settings.units, app.runner.status.value?.text)
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -259,8 +276,9 @@ class MockLocationService : Service() {
 
     private data class NotificationText(val title: String, val body: String, val mode: String, val run: RunState) {
         companion object {
-            fun of(s: MockState, units: Units): NotificationText {
+            fun of(s: MockState, units: Units, routine: String?): NotificationText {
                 val body = buildList {
+                    routine?.let(::add)
                     s.position?.let { add(Format.coordinates(it, 5)) }
                     val route = s.route
                     when {

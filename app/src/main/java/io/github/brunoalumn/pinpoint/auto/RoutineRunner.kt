@@ -1,0 +1,231 @@
+package io.github.brunoalumn.pinpoint.auto
+
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.toRoutePoint
+import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.SavedRoute
+import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.mock.MoveMode
+import io.github.brunoalumn.pinpoint.mock.RunState
+import io.github.brunoalumn.pinpoint.net.DirectionsMode
+import io.github.brunoalumn.pinpoint.net.RoutePlanner
+import io.github.brunoalumn.pinpoint.net.Suggestion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+data class RoutineStatus(val routine: Routine, val step: Int, val text: String, val staying: Boolean)
+
+/** What a routine needs from the rest of the app. */
+interface Stage {
+    val state: StateFlow<MockState>
+    val zone: ZoneId
+    fun now(): Long
+    fun teleport(place: Place, linger: Boolean): Boolean
+    fun play(route: SavedRoute): Boolean
+    fun stop()
+    suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion>
+
+    /** Asks for [RoutineRunner.wake] at that time, even if the phone sleeps. Null withdraws it. */
+    fun wakeAt(time: Long?)
+    fun remember(run: RoutineRun?)
+    fun failed(routine: Routine)
+}
+
+/** Carries out one routine at a time. Anything the user does by hand ends it. */
+class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope) {
+    private val _status = MutableStateFlow<RoutineStatus?>(null)
+    val status: StateFlow<RoutineStatus?> = _status.asStateFlow()
+
+    private val nudge = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var skipped = false
+    private var job: Job? = null
+
+    /** Runs up to the first wait before returning, so that Android sees the service start in time. */
+    @Synchronized
+    fun start(routine: Routine, from: Int = 0, until: Long? = null) {
+        cancel()
+        if (from !in routine.steps.indices) return
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            run(routine, from, until)
+            clear()
+        }
+    }
+
+    /** Leaves for the next step now. */
+    fun skip() {
+        skipped = true
+        wake()
+    }
+
+    fun wake() {
+        nudge.trySend(Unit)
+    }
+
+    @Synchronized
+    fun cancel() {
+        job?.cancel()
+        job = null
+        clear()
+    }
+
+    private fun clear() {
+        _status.value = null
+        stage.wakeAt(null)
+        stage.remember(null)
+    }
+
+    private suspend fun run(routine: Routine, from: Int, until: Long?) = coroutineScope {
+        var index = from
+        var deadline = until
+        var plan: Plan? = null
+        var before = stage.state.value.name
+        var lap = 0
+        // Once mocking is on, stopping it or steering by hand means the user has taken over.
+        var watch: Job? = null
+        fun watch() {
+            if (watch == null) watch = launch {
+                stage.state.first { !it.active || it.mode == MoveMode.JOYSTICK }
+                this@RoutineRunner.cancel()
+            }
+        }
+        if (stage.state.value.active) watch()
+
+        while (true) {
+            var step = routine.steps[index]
+            // The way back to the start is travelled like the last stretch.
+            if (lap > 0 && index == 0) step = step.copy(by = routine.steps.last().by)
+            if (deadline == null) {
+                if (plan == null) plan = plan(step, before, stage.now())
+                // Buses do not leave early. Whoever is in a hurry can skip this wait too.
+                val departs = plan?.departs
+                if (departs != null && departs > stage.now()) {
+                    show(routine, index, "Leaving for ${step.name} at ${clock(departs)}", staying = true)
+                    waitUntil(departs)
+                }
+            }
+            show(routine, index, if (plan == null) "At ${step.name}" else "On the way to ${step.name}")
+            stage.remember(RoutineRun(routine, index, deadline))
+            if (!go(step, plan, resumed = deadline != null)) {
+                watch?.cancel()
+                stage.failed(routine)
+                return@coroutineScope
+            }
+            watch()
+            plan = null
+            before = step.name
+            stage.state.first { it.route == null || it.route.finished }
+
+            val next = routine.steps.getOrNull(index + 1) ?: routine.steps.first().takeIf { routine.atEnd == AtEnd.REPEAT }
+            if (next == null && routine.atEnd == AtEnd.STAY) break
+            val leave = deadline ?: step.leaveAt(stage.now(), stage.zone).coerceAtLeast(stage.now() + 1_000)
+            deadline = null
+            stage.remember(RoutineRun(routine, index, leave))
+            show(routine, index, "At ${step.name} until ${clock(leave)}", staying = true)
+            // Asking ahead means a sleeping phone, or a dead spot, does not hold up the departure.
+            val ahead = async { next?.let { plan(if (index == routine.steps.lastIndex) it.copy(by = step.by) else it, before, leave) } }
+            val hurried = waitUntil(leave)
+            if (!hurried && ahead.isCompleted) plan = ahead.await()
+            ahead.cancel()
+            if (next == null) {
+                watch?.cancel()
+                clear()
+                stage.stop()
+                return@coroutineScope
+            }
+            index++
+            if (index > routine.steps.lastIndex) {
+                index = 0
+                lap++
+            }
+        }
+        watch?.cancel()
+    }
+
+    private class Plan(val route: SavedRoute, val departs: Long?)
+
+    private fun go(step: Step, plan: Plan?, resumed: Boolean): Boolean {
+        val now = stage.state.value
+        return when {
+            step.route != null && !resumed -> stage.play(step.route.copy(loop = LoopMode.ONCE, linger = step.linger))
+            step.route != null -> stage.teleport(Place("", step.name, step.route.path.last().latLng), step.linger)
+            step.place == null -> false
+            plan != null && now.active -> stage.play(plan.route.copy(linger = step.linger))
+            else -> stage.teleport(step.place, step.linger)
+        }
+    }
+
+    /** The way to [step] from here, leaving at [departAt]. Null when it is a jump or already there. */
+    private suspend fun plan(step: Step, before: String, departAt: Long): Plan? {
+        val mode = step.by.mode ?: return null
+        val to = step.place ?: return null
+        val from = stage.state.value.position ?: return null
+        val far = Geo.distance(from, to.at)
+        if (far < 40) return null
+        val name = "${before.ifEmpty { "Here" }} to ${to.name}"
+        find(from, to.at, mode, departAt)?.let { s -> return Plan(s.toRoute(name, to.name), s.startsAt) }
+        if (mode == DirectionsMode.TRANSIT) {
+            val instead = if (far < 2_500) DirectionsMode.WALK else DirectionsMode.DRIVE
+            find(from, to.at, instead, departAt)?.let { return Plan(it.toRoute(name, to.name), null) }
+        }
+        // Better a straight line than no trip at all.
+        val line = RoutePlanner.straight(listOf(from.toRoutePoint(), to.at.toRoutePoint(to.name)))
+        return Plan(SavedRoute("", name, track = line, path = line, speedKmh = mode.kmh), null)
+    }
+
+    private suspend fun find(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): Suggestion? {
+        repeat(TRIES) { attempt ->
+            try {
+                return stage.directions(from, to, mode, departAt)
+                    .filter { s -> s.startsAt.let { it == null || it - departAt < LONGEST_WAIT_MS } }
+                    .minByOrNull { (it.startsAt ?: 0) + it.seconds * 1000 }
+            } catch (_: IOException) {
+                if (attempt < TRIES - 1) delay(8_000)
+            }
+        }
+        return null
+    }
+
+    /** True if the wait was cut short by [skip]. */
+    private suspend fun waitUntil(time: Long): Boolean {
+        skipped = false
+        stage.wakeAt(time)
+        while (!skipped) {
+            val left = time - stage.now()
+            if (left <= 0) break
+            withTimeoutOrNull(left) { nudge.receive() }
+        }
+        stage.wakeAt(null)
+        // A paused pin holds the routine too.
+        stage.state.first { it.run != RunState.PAUSED }
+        return skipped
+    }
+
+    private fun show(routine: Routine, step: Int, text: String, staying: Boolean = false) {
+        _status.value = RoutineStatus(routine, step, text, staying)
+    }
+
+    private fun clock(time: Long) = Instant.ofEpochMilli(time).atZone(stage.zone).format(CLOCK)
+
+    private companion object {
+        const val TRIES = 3
+        const val LONGEST_WAIT_MS = 2 * 3_600_000L
+        val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+    }
+}

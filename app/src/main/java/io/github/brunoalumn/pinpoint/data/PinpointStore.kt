@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.data
 
+import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,6 +87,23 @@ class PinpointStore(
 
     fun restoreRoute(route: SavedRoute, index: Int) = libraryFile.update { lib ->
         if (lib.routes.any { it.id == route.id }) lib else lib.copy(routes = lib.routes.insert(index, route))
+    }
+
+    // Routines
+
+    fun saveRoutine(routine: Routine): Routine {
+        val saved = routine.copy(id = routine.id.ifEmpty(newId), name = clean(routine.name))
+        libraryFile.update { lib ->
+            val known = lib.routines.any { it.id == saved.id }
+            lib.copy(routines = if (known) lib.routines.replace(saved) { it.id == saved.id } else lib.routines + saved)
+        }
+        return saved
+    }
+
+    fun removeRoutine(id: String) = libraryFile.update { lib -> lib.copy(routines = lib.routines.filterNot { it.id == id }) }
+
+    fun restoreRoutine(routine: Routine, index: Int) = libraryFile.update { lib ->
+        if (lib.routines.any { it.id == routine.id }) lib else lib.copy(routines = lib.routines.insert(index, routine))
     }
 
     // History

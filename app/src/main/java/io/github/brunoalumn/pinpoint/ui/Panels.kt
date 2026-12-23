@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
@@ -186,6 +187,7 @@ fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Mo
 @Composable
 private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
     val paused = mock.run == RunState.PAUSED
+    val routine by vm.runner.status.collectAsStateWithLifecycle()
     Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier.padding(start = 8.dp, end = 12.dp).size(9.dp).clip(CircleShape)
@@ -196,6 +198,7 @@ private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
             Text(
                 when {
                     paused && mock.mode != MoveMode.ROUTE -> "Paused, real location in use"
+                    routine != null -> routine?.text.orEmpty()
                     mock.lingerAt != null -> "Finding the building"
                     mock.mode == MoveMode.LINGER -> "${mock.modeLabel}, ${if (mock.speedMps > 0) "walking around" else "standing still"}"
                     mock.speedMps > 0 -> "${mock.modeLabel} at ${Format.speed(mock.speedMps * 3.6, units)}"
@@ -205,6 +208,9 @@ private fun ActiveStrip(vm: MainViewModel, mock: MockState, units: Units) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+        }
+        if (routine?.staying == true) {
+            PlainIconButton(Icons.Rounded.SkipNext, "Go to the next step", vm.runner::skip, tint = MaterialTheme.colorScheme.onSurface)
         }
         if (paused) {
             PlainIconButton(Icons.Rounded.PlayArrow, "Resume", vm.session::resume, tint = MaterialTheme.colorScheme.onSurface)

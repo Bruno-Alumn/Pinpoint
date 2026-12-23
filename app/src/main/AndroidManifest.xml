@@ -14,6 +14,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- Routines start on time, and are set again after a restart. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission
+        android:name="android.permission.SCHEDULE_EXACT_ALARM"
+        android:maxSdkVersion="32" />
+
     <!-- Asked for only when the joystick is switched on. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
@@ -99,6 +106,32 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
         </service>
+
+        <receiver
+            android:name=".auto.AlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Does nothing until "Commands from other apps" is turned on in Settings. -->
+        <receiver
+            android:name=".auto.CommandReceiver"
+            android:exported="true"
+            tools:ignore="ExportedReceiver">
+            <intent-filter>
+                <action android:name="io.github.brunoalumn.pinpoint.action.TELEPORT" />
+                <action android:name="io.github.brunoalumn.pinpoint.action.GO" />
+                <action android:name="io.github.brunoalumn.pinpoint.action.ROUTINE" />
+                <action android:name="io.github.brunoalumn.pinpoint.action.PAUSE" />
+                <action android:name="io.github.brunoalumn.pinpoint.action.RESUME" />
+                <action android:name="io.github.brunoalumn.pinpoint.action.STOP" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <queries>

@@ -86,11 +86,7 @@ fun SearchScreen(vm: MainViewModel) {
             PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", vm::closeScreen)
             Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
                 if (field.text.isEmpty()) Text(
-                    when (vm.pickingOrigin) {
-                        true -> "Choose where to start"
-                        false -> "Choose where to go"
-                        null -> "Place, coordinates or map link"
-                    },
+                    vm.picking?.hint ?: "Place, coordinates or map link",
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 BasicTextField(
@@ -131,7 +127,7 @@ fun SearchScreen(vm: MainViewModel) {
                     ListRow(Icons.Rounded.Link, "Open map link", link, { vm.openText(vm.query) })
                 }
                 vm.query.isBlank() -> {
-                    if (vm.pickingOrigin != null) item {
+                    if (vm.picking != null) item {
                         val center = vm.map.center
                         ListRow(Icons.Rounded.CenterFocusWeak, "Map center", Format.coordinates(center), { vm.show(null, center) })
                     }
@@ -141,8 +137,8 @@ fun SearchScreen(vm: MainViewModel) {
                             PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true)
                         }
                     }
-                    // Directions run between places, so past routes are no use there.
-                    val recent = library.history.filter { vm.pickingOrigin == null || it.route == null }.take(12)
+                    // Only places can be picked, so past routes are no use there.
+                    val recent = library.history.filter { vm.picking == null || it.route == null }.take(12)
                     if (recent.isNotEmpty()) {
                         item { SectionLabel("Recent") }
                         items(recent, key = { "h" + it.id }) { entry ->
@@ -153,7 +149,7 @@ fun SearchScreen(vm: MainViewModel) {
                                 if (route == null) Format.coordinates(entry.at) else "Route",
                                 { vm.openHistory(entry) },
                             ) {
-                                if (vm.pickingOrigin == null) PlainIconButton(
+                                if (vm.picking == null) PlainIconButton(
                                     if (route == null) Icons.Rounded.NearMe else Icons.Rounded.PlayArrow,
                                     if (route == null) "Teleport to ${entry.name}" else "Play ${entry.name}",
                                     { vm.replay(entry) }, tint = MaterialTheme.colorScheme.secondary,
@@ -195,5 +191,5 @@ private fun PlaceRow(name: String, detail: String, at: LatLng, vm: MainViewModel
     tint = if (star) MaterialTheme.extra.star else MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel = "Show on map",
 ) {
-    if (vm.pickingOrigin == null) PlainIconButton(Icons.Rounded.NearMe, "Teleport to $name", { vm.teleportTo(name, at) }, tint = MaterialTheme.colorScheme.secondary)
+    if (vm.picking == null) PlainIconButton(Icons.Rounded.NearMe, "Teleport to $name", { vm.teleportTo(name, at) }, tint = MaterialTheme.colorScheme.secondary)
 }

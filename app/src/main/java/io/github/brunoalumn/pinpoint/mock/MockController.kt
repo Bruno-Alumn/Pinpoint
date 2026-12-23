@@ -14,17 +14,21 @@ class MockController(
     private val session: MockSession,
     private val store: PinpointStore,
     private val access: MockAccess,
+    /** Called when the user takes over from a running routine. */
+    private val onManual: () -> Unit,
 ) {
-    fun teleport(name: String, at: LatLng, linger: Boolean = false): Boolean {
+    fun teleport(name: String, at: LatLng, linger: Boolean = false, byRoutine: Boolean = false): Boolean {
         if (!access.refresh()) return false
+        if (!byRoutine) onManual()
         session.teleport(name, at, linger)
         store.recordPlace(name, at)
         store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger) }
         return startService()
     }
 
-    fun playRoute(route: SavedRoute): Boolean {
+    fun playRoute(route: SavedRoute, byRoutine: Boolean = false): Boolean {
         if (!access.refresh() || route.path.size < 2) return false
+        if (!byRoutine) onManual()
         session.startRoute(route)
         store.recordRoute(route)
         store.updatePrefs { it.copy(lastPlace = Place("last", route.name, route.path.first().latLng), lastLinger = false) }

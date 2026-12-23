@@ -17,6 +17,9 @@ import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.brunoalumn.pinpoint.app
+import io.github.brunoalumn.pinpoint.auto.Routine
+import io.github.brunoalumn.pinpoint.auto.Step
+import io.github.brunoalumn.pinpoint.auto.Travel
 import io.github.brunoalumn.pinpoint.core.CoordinateParser
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.GpxCodec
@@ -31,6 +34,7 @@ import io.github.brunoalumn.pinpoint.core.toRoutePoint
 import io.github.brunoalumn.pinpoint.data.CameraPosition
 import io.github.brunoalumn.pinpoint.data.HistoryEntry
 import io.github.brunoalumn.pinpoint.data.Pace
+import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.TravelProfile
@@ -47,7 +51,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
-enum class Screen { MAP, SEARCH, LIBRARY, SETTINGS }
+enum class Screen { MAP, SEARCH, LIBRARY, ROUTINE, SETTINGS }
+
+enum class Shelf(val label: String) { FAVORITES("Favorites"), ROUTES("Routes"), ROUTINES("Routines"), RECENT("Recent") }
+
+/** The search screen is choosing a place for something, instead of showing it on the map. */
+class Picking(val hint: String, val back: Screen, val onPick: (Endpoint) -> Unit)
 
 enum class PanelTab { PIN, ROUTE }
 
@@ -116,7 +125,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val tiles = graph.tiles
     private val controller = graph.controller
 
-    val map = MapState(store.prefs.value.camera ?: CameraPosition(LatLng(40.4168, -3.7038), 6.0))
+    /** Set when mocking was already running, started by a routine or the tile, before this screen opened. */
+    private val underway = session.state.value.let { if (it.injecting) it.position else null }
+
+    val map = MapState(
+        store.prefs.value.camera.let { last ->
+            if (underway != null) CameraPosition(underway, (last?.zoom ?: 0.0).coerceAtLeast(15.0))
+            else last ?: CameraPosition(LatLng(40.4168, -3.7038), 6.0)
+        },
+    )
 
     var screen by mutableStateOf(Screen.MAP)
     var tab by mutableStateOf(PanelTab.PIN)
@@ -133,7 +150,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var routeOptionsOpen by mutableStateOf(false)
 
     /** The camera keeps the moving dot centered until the user pans away. */
-    var following by mutableStateOf(false)
+    var following by mutableStateOf(underway != null)
         private set
     var opening by mutableStateOf(false)
         private set
@@ -160,9 +177,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
     var chosen by mutableIntStateOf(0)
         private set
-    /** Set while the search screen is picking the origin (true) or the destination (false). */
-    var pickingOrigin by mutableStateOf<Boolean?>(null)
+    var picking by mutableStateOf<Picking?>(null)
         private set
+
+    var shelf by mutableStateOf(Shelf.FAVORITES)
+    val runner = graph.runner
+
+    /** The routine being put together. */
+    var routine by mutableStateOf<Routine?>(null)
 
     val notices = Channel<Notice>(Channel.BUFFERED)
 
@@ -239,9 +261,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun show(name: String?, at: LatLng) {
         screen = Screen.MAP
-        pickingOrigin?.let { origin ->
-            pickingOrigin = null
-            return setEnd(origin, Endpoint(name, at))
+        picking?.let {
+            picking = null
+            screen = it.back
+            return it.onPick(Endpoint(name, at))
         }
         directionsOpen = false
         choose(PanelTab.PIN)
@@ -585,14 +608,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun pickEnd(origin: Boolean) {
-        pickingOrigin = origin
+        pick(if (origin) "Choose where to start" else "Choose where to go") { setEnd(origin, it) }
+    }
+
+    private fun pick(hint: String, onPick: (Endpoint) -> Unit) {
+        picking = Picking(hint, screen, onPick)
         onQuery("")
         screen = Screen.SEARCH
     }
 
     fun closeScreen() {
-        pickingOrigin = null
-        screen = Screen.MAP
+        val back = picking?.back
+        picking = null
+        screen = back ?: if (screen == Screen.ROUTINE) Screen.LIBRARY else Screen.MAP
     }
 
     /** A tap on the map fills the first empty end, then moves the destination. */
@@ -661,23 +689,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         chosen = index
     }
 
-    private fun suggestedRoute(
-        s: Suggestion,
-        path: List<RoutePoint> = s.planned.path.let { it.dropLast(1) + it.last().copy(name = ends.second?.name) },
-    ) = SavedRoute(
-        id = "",
-        name = "${ends.first?.name ?: UNNAMED} to ${ends.second?.name ?: UNNAMED}",
-        track = path,
-        path = path,
-        speedKmh = s.mode.kmh,
-        trip = s.planned.trip,
-        linger = draft.linger,
-    )
-
     /** Loads the chosen suggestion as the current route, and sets off if [play]. */
     fun useSuggestion(play: Boolean) {
         val s = suggestion ?: return
-        openRoute(suggestedRoute(s), play)
+        val name = "${ends.first?.name ?: UNNAMED} to ${ends.second?.name ?: UNNAMED}"
+        openRoute(s.toRoute(name, ends.second?.name, draft.linger), play)
+    }
+
+    // Routines
+
+    fun editRoutine(existing: Routine?) {
+        routine = existing ?: Routine()
+        screen = Screen.ROUTINE
+    }
+
+    fun changeStep(index: Int, change: (Step) -> Step) {
+        routine = routine?.let { r -> r.copy(steps = r.steps.mapIndexed { i, s -> if (i == index) change(s) else s }) }
+    }
+
+    fun addStep(route: SavedRoute) {
+        routine = routine?.let { it.copy(steps = it.steps + Step(route = route)) }
+    }
+
+    /** Chooses the place of an existing step, or adds a new one. */
+    fun pickStep(index: Int?) = pick(if (routine?.steps.isNullOrEmpty()) "Choose where to start" else "Choose where to go") { end ->
+        val place = Place("", end.name ?: UNNAMED, end.at)
+        if (index != null) {
+            changeStep(index) { it.copy(place = place, route = null) }
+        } else {
+            routine = routine?.let { it.copy(steps = it.steps + Step(place, by = if (it.steps.isEmpty()) Travel.TELEPORT else Travel.WALK)) }
+        }
+        if (end.name == null) viewModelScope.launch {
+            val found = graph.geocoder.nameOf(end.at) ?: return@launch
+            routine = routine?.let { r -> r.copy(steps = r.steps.map { if (it.place == place) it.copy(place = place.copy(name = found)) else it }) }
+        }
+    }
+
+    fun saveRoutine() {
+        val r = routine ?: return
+        store.saveRoutine(r.copy(name = r.name.ifBlank { r.steps.joinToString(", ") { it.name } }))
+        shelf = Shelf.ROUTINES
+        screen = Screen.LIBRARY
+    }
+
+    fun removeRoutine(id: String) {
+        val index = store.library.value.routines.indexOfFirst { it.id == id }
+        val removed = store.library.value.routines.getOrNull(index) ?: return
+        if (runner.status.value?.routine?.id == id) runner.cancel()
+        store.removeRoutine(id)
+        say("Removed ${removed.name}", "Undo") { store.restoreRoutine(removed, index) }
+    }
+
+    fun startRoutine(r: Routine) {
+        if (!access.refresh()) return say("Choose Pinpoint as the mock location app first")
+        runner.start(r)
+        clearPin()
+        choose(PanelTab.PIN)
+        screen = Screen.MAP
+        centerOnMock()
     }
 
     // GPX

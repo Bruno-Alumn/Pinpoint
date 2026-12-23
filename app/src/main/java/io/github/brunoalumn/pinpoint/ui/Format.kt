@@ -45,6 +45,18 @@ object Format {
         }
     }
 
+    fun minuteOfDay(minute: Int): String = String.format(Locale.ROOT, "%02d:%02d", minute / 60 % 24, minute % 60)
+
+    /** Days of the week from 1 for Monday, such as "Weekdays" or "Mon, Wed". */
+    fun days(days: Set<Int>): String = when (days) {
+        (1..7).toSet() -> "Every day"
+        (1..5).toSet() -> "Weekdays"
+        setOf(6, 7) -> "Weekends"
+        else -> days.sorted().joinToString(", ") { DAYS[it - 1] }
+    }
+
+    val DAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+
     fun bytes(b: Long): String = String.format(Locale.getDefault(), "%.1f MB", b / 1024.0 / 1024.0)
 
     private fun scaled(v: Double) = when {

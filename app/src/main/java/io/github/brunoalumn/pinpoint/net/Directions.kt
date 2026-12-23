@@ -8,6 +8,7 @@ import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripBuilder
 import io.github.brunoalumn.pinpoint.core.TripLeg
+import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.TravelProfile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -34,7 +35,14 @@ class Suggestion(
     /** Local times at both ends, for journeys tied to a timetable. */
     val departs: String? = null,
     val arrives: String? = null,
+    /** When a timetabled journey sets off, in epoch milliseconds. */
+    val startsAt: Long? = null,
 ) {
+    fun toRoute(name: String, destination: String?, linger: Boolean = false): SavedRoute {
+        val path = planned.path.let { it.dropLast(1) + it.last().copy(name = destination) }
+        return SavedRoute("", name, track = path, path = path, speedKmh = mode.kmh, trip = planned.trip, linger = linger)
+    }
+
     val meters: Double get() = planned.timeline.meters
     val seconds: Double get() = planned.timeline.seconds
 }
@@ -46,9 +54,10 @@ class Suggestion(
 class Directions(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 20_000).decodeToString() }) {
 
     /** Best first, or empty when there is no way. Throws [IOException] when offline. */
-    suspend fun suggest(from: LatLng, to: LatLng, mode: DirectionsMode): List<Suggestion> {
+    suspend fun suggest(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long? = null): List<Suggestion> {
         val url = when (mode) {
-            DirectionsMode.TRANSIT -> "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}"
+            DirectionsMode.TRANSIT -> "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}" +
+                departAt?.let { "&time=${Instant.ofEpochSecond(it / 1000)}" }.orEmpty()
             else -> "${RoutePlanner.server(profile(mode))}/${from.lng},${from.lat};${to.lng},${to.lat}" +
                 "?overview=full&geometries=geojson&alternatives=2&annotations=speed&steps=true"
         }
@@ -129,6 +138,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         return Suggestion(
             DirectionsMode.TRANSIT, planned,
             departs = clock(i.startTime, i.legs.first().from.tz), arrives = clock(i.endTime, i.legs.last().to.tz),
+            startsAt = start.toEpochMilli(),
         )
     }
 
