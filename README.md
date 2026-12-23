@@ -95,6 +95,7 @@ Pinpoint runs on Android 8.0 or later and needs no root.
 | Turn on **Linger on arrival** in a route's options | Does the same where the route ends |
 | Open **Library › Routines › New** | Puts together a routine, step by step |
 | Tap the map in **Route** | Adds a stop. Tap a stop to select it, or drag it to move it |
+| Tap the crosshair in **Route** | Adds where you are now as a stop. **Directions** can start or end there too |
 | Tap the gamepad button | Shows or hides the floating joystick |
 | Tap the lock on the joystick | Keeps moving in the same direction |
 | Tap **Pause** on a pin | Gives apps your real location until you resume |
@@ -157,7 +158,7 @@ IP address and the area, search or route you asked for:
 | Service | Used for |
 |:--|:--|
 | OpenFreeMap, OpenTopoMap, Esri | Map tiles for the layer you are looking at |
-| Nominatim | Search, and the name of a place you tap |
+| Nominatim | Search, and the name of a place you tap or choose |
 | OSRM, FOSSGIS | Routes for driving, walking and cycling |
 | Transitous | Public transport journeys, only when you choose **Transit** or a routine uses it |
 | Overpass (overpass-api.de, private.coffee) | The outline of a building you linger in |
@@ -172,7 +173,7 @@ IP address and the area, search or route you asked for:
 | **Mock location** (`ACCESS_MOCK_LOCATION`) | Lets you choose Pinpoint in Developer options. Nothing is mocked until you do. |
 | **Notifications** (`POST_NOTIFICATIONS`) | Shows what is being mocked, with **Pause** and **Stop**. |
 | **Display over other apps** (`SYSTEM_ALERT_WINDOW`, optional) | Floats the joystick. Asked for when you first open it. |
-| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Shows your real location as a blue dot while Pinpoint is on screen. Asked for on the first start or when you tap **My location**. It is not stored or sent, but the map tiles for the area you look at are requested. |
+| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Shows your real location as a blue dot while Pinpoint is on screen. Asked for on the first start or when you tap **My location**. It is not stored or sent unless you choose it as part of a route or routine, but the map tiles for the area you look at are requested. |
 | **Foreground service, stay awake** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `WAKE_LOCK`) | Keeps the location in place, and moving, with the screen off. |
 | **Alarms, run at startup** (`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`) | Starts scheduled routines on time, and sets them again after a restart. |
 | **Internet** (`INTERNET`) | Maps, search, routes and update checks from the services above. |

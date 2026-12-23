@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -67,6 +68,11 @@ fun SearchScreen(vm: MainViewModel) {
     var field by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(0, vm.query.length))) }
     val origin = remember { vm.map.center }
     LaunchedEffect(Unit) { focus.requestFocus() }
+
+    val mock by vm.session.state.collectAsStateWithLifecycle()
+    val picking = vm.picking
+    // The screen may be closed, or choosing something else, by the time there is a fix.
+    val pickReal = rememberWithReal(vm) { if (picking != null && vm.picking === picking) vm.show(null, it) }
 
     val typed = vm.typedLocation
     val link = CoordinateParser.firstUrl(vm.query)
@@ -128,6 +134,13 @@ fun SearchScreen(vm: MainViewModel) {
                 }
                 vm.query.isBlank() -> {
                     if (vm.picking != null) item {
+                        ListRow(
+                            Icons.Rounded.MyLocation, if (mock.injecting) "Real location" else "Current location",
+                            if (vm.locating) "Finding you" else if (mock.injecting) "Where this phone last was" else "Where this phone is now", pickReal,
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                        val at = mock.position
+                        if (mock.injecting && at != null) ListRow(Icons.Rounded.NearMe, "Mock location", mock.name, { vm.show(null, at) })
                         val center = vm.map.center
                         ListRow(Icons.Rounded.CenterFocusWeak, "Map center", Format.coordinates(center), { vm.show(null, center) })
                     }

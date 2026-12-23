@@ -111,6 +111,17 @@ import kotlinx.coroutines.flow.first
 
 private val LocationPermissions = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
 
+/** An action on the real location, which asks for the permission first if it has to. */
+@Composable
+fun rememberWithReal(vm: MainViewModel, then: (LatLng) -> Unit): () -> Unit {
+    val latest by rememberUpdatedState(then)
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) vm.withReal { latest(it) }
+        else vm.notices.trySend(Notice("Pinpoint needs the location permission for this"))
+    }
+    return { if (vm.real.allowed) vm.withReal { latest(it) } else ask.launch(LocationPermissions) }
+}
+
 @Composable
 fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp? = null) {
     val context = LocalContext.current

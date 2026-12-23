@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsBoat
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SwapVert
@@ -116,10 +117,16 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
         ),
     )
     when (val state = vm.directions) {
-        DirectionsState.Idle -> Message(
-            if (vm.ends.first == null && vm.ends.second == null) "Choose two places" else if (vm.ends.first == null) "Choose where to start" else "Choose where to go",
-            "Tap the map, or tap a line above to search",
-        )
+        DirectionsState.Idle -> {
+            Message(
+                if (vm.ends.first == null && vm.ends.second == null) "Choose two places" else if (vm.ends.first == null) "Choose where to start" else "Choose where to go",
+                "Tap the map, or tap a line above to search",
+            )
+            val startHere = rememberWithReal(vm, vm::startFrom)
+            if (vm.ends.first == null) QuietButton(
+                if (vm.locating) "Finding you" else "Start from current location", startHere, Modifier.fillMaxWidth(), Icons.Rounded.MyLocation,
+            )
+        }
         DirectionsState.Loading -> Box(Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp)
         }

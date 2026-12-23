@@ -2,6 +2,12 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.2.1
+
+- Use your current location in a route: as a stop, or as either end of directions.
+- The back gesture goes one step back on the map, out of directions, a selected stop, the Route tab or a pin, before it leaves the app.
+- Fixed the back gesture also counting as a tap on the map, which dropped pins and stops at the edge of the screen.
+
 ## 1.2.0
 
 A calmer look, and your real location on the map.
