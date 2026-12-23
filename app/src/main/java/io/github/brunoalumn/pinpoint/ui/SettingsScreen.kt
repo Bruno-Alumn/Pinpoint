@@ -151,6 +151,12 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
             Group("About") {
                 TextRow("Pinpoint ${BuildConfig.VERSION_NAME}", "No ads, no accounts, no analytics")
                 Line()
+                SwitchRow("Check for updates", "Checks GitHub Releases quietly once a day", settings.autoCheckUpdates) { v ->
+                    set { it.copy(autoCheckUpdates = v) }
+                }
+                Line()
+                UpdateRow(vm)
+                Line()
                 TextRow("Source code", "GPL-3.0, on GitHub", onClick = { uri.openUri(SOURCE_URL) })
                 Line()
                 TextRow(
@@ -158,6 +164,40 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     onClick = { uri.openUri("https://www.openstreetmap.org/copyright") },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateRow(vm: MainViewModel) {
+    when (val state = vm.updateState) {
+        UpdateState.Idle -> TextRow("App updates", "Signed releases from GitHub") {
+            AccentTextButton("Check", { vm.checkForUpdates(manual = true) })
+        }
+        UpdateState.Checking -> TextRow("App updates", "Checking GitHub Releases…") {
+            AccentTextButton("Checking", {}, enabled = false)
+        }
+        UpdateState.UpToDate -> TextRow("App updates", "You are on the latest version") {
+            AccentTextButton("Check", { vm.checkForUpdates(manual = true) })
+        }
+        is UpdateState.Available -> TextRow(
+            "Pinpoint ${state.update.version} available",
+            if (state.update.apkSize > 0) "Signed APK (${Format.bytes(state.update.apkSize)})" else "Signed APK from GitHub",
+        ) {
+            AccentTextButton("Update", { vm.downloadAndInstallUpdate(state.update) })
+        }
+        is UpdateState.Downloading -> {
+            val pct = if (state.total > 0) ((state.downloaded * 100) / state.total).coerceIn(0, 100) else -1
+            val detail = if (pct >= 0) "Downloading… $pct%" else "Downloading ${Format.bytes(state.downloaded)}…"
+            TextRow("Pinpoint ${state.update.version}", detail) {
+                AccentTextButton("Wait", {}, enabled = false)
+            }
+        }
+        is UpdateState.ReadyToInstall -> TextRow("Pinpoint ${state.update.version} ready", "Tap Install to update in place") {
+            AccentTextButton("Install", { vm.installDownloadedApk(state.apk) })
+        }
+        is UpdateState.Error -> TextRow("App updates", state.message) {
+            AccentTextButton("Retry", { vm.checkForUpdates(manual = true) })
         }
     }
 }

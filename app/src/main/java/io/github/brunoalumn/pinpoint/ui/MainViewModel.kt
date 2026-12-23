@@ -39,10 +39,13 @@ import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.TravelProfile
 import io.github.brunoalumn.pinpoint.map.MapState
+import io.github.brunoalumn.pinpoint.net.AppUpdater
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
+import io.github.brunoalumn.pinpoint.net.ReleaseUpdate
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SearchResult
 import io.github.brunoalumn.pinpoint.net.Suggestion
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -113,6 +116,16 @@ sealed interface DirectionsState {
     data object Loading : DirectionsState
     data object Offline : DirectionsState
     data class Found(val options: List<Suggestion>) : DirectionsState
+}
+
+sealed interface UpdateState {
+    data object Idle : UpdateState
+    data object Checking : UpdateState
+    data object UpToDate : UpdateState
+    data class Available(val update: ReleaseUpdate) : UpdateState
+    data class Downloading(val update: ReleaseUpdate, val downloaded: Long, val total: Long) : UpdateState
+    data class ReadyToInstall(val update: ReleaseUpdate, val apk: File) : UpdateState
+    data class Error(val message: String) : UpdateState
 }
 
 class Notice(val text: String, val action: String? = null, val onAction: () -> Unit = {})
@@ -186,6 +199,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** The routine being put together. */
     var routine by mutableStateOf<Routine?>(null)
 
+    var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
+        private set
+
     val notices = Channel<Notice>(Channel.BUFFERED)
 
     private var planJob: Job? = null
@@ -193,6 +209,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var nameJob: Job? = null
     private var openJob: Job? = null
     private var directionsJob: Job? = null
+    private var updateJob: Job? = null
+    private var pendingInstallApk: File? = null
+    private val updatePrefs by lazy { graph.getSharedPreferences("pinpoint_updates", android.content.Context.MODE_PRIVATE) }
     private val answered = HashMap<DirectionsMode, List<Suggestion>>()
 
     val settings: Settings get() = store.prefs.value.settings
@@ -210,6 +229,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             joystickWaiting = false
             if (access.canDrawOverlays()) toggleJoystick()
         }
+        val waitingApk = pendingInstallApk
+        if (waitingApk != null && waitingApk.exists() && graph.packageManager.canRequestPackageInstalls()) {
+            pendingInstallApk = null
+            runCatching { AppUpdater.installApk(graph, waitingApk) }
+        }
+        maybeAutoCheckUpdates()
     }
 
     fun saveCamera() {
@@ -825,7 +850,77 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         say("Map cache cleared")
     }
 
+    // Updates
+
+    private fun maybeAutoCheckUpdates() {
+        if (!settings.autoCheckUpdates) return
+        if (updateJob?.isActive == true) return
+        if (updateState !is UpdateState.Idle) return
+        val last = updatePrefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+        if (System.currentTimeMillis() - last < AppUpdater.AUTO_CHECK_INTERVAL_MS) return
+        checkForUpdates(manual = false)
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (updateJob?.isActive == true) return
+        updateState = UpdateState.Checking
+        updateJob = viewModelScope.launch {
+            try {
+                val found = AppUpdater.fetchLatest()
+                updatePrefs.edit().putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply()
+                if (found != null) {
+                    updateState = UpdateState.Available(found)
+                    if (!manual) {
+                        say("Pinpoint ${found.version} is available", "Update") {
+                            screen = Screen.SETTINGS
+                        }
+                    }
+                } else {
+                    updateState = UpdateState.UpToDate
+                    if (manual) say("Pinpoint is up to date")
+                }
+            } catch (_: Throwable) {
+                updateState = if (manual) UpdateState.Error("Could not reach GitHub") else UpdateState.Idle
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(update: ReleaseUpdate) {
+        if (updateJob?.isActive == true) return
+        updateState = UpdateState.Downloading(update, 0L, update.apkSize)
+        updateJob = viewModelScope.launch {
+            try {
+                val apk = AppUpdater.downloadApk(graph, update) { done, total ->
+                    updateState = UpdateState.Downloading(update, done, total)
+                }
+                updateState = UpdateState.ReadyToInstall(update, apk)
+                installDownloadedApk(apk)
+            } catch (_: Throwable) {
+                updateState = UpdateState.Error("Download failed")
+                say("Could not download the update")
+            }
+        }
+    }
+
+    fun installDownloadedApk(apk: File) {
+        if (!apk.exists()) {
+            updateState = UpdateState.Idle
+            checkForUpdates(manual = true)
+            return
+        }
+        try {
+            val started = AppUpdater.installApk(graph, apk)
+            if (!started) {
+                pendingInstallApk = apk
+                say("Allow Pinpoint to install updates, then return")
+            }
+        } catch (_: Throwable) {
+            say("Could not open Android's installer")
+        }
+    }
+
     private companion object {
         const val UNNAMED = "Dropped pin"
+        const val KEY_LAST_UPDATE_CHECK = "last_check_ms"
     }
 }
