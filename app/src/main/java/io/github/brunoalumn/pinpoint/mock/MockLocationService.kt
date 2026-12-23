@@ -21,6 +21,7 @@ import io.github.brunoalumn.pinpoint.app
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
+import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.Format
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -62,7 +64,8 @@ class MockLocationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // After a restart by the system the session is gone; bring back the last place.
         if (intent == null && !session.state.value.active) {
-            app.store.prefs.value.lastPlace?.let { session.teleport(it.name, it.at) }
+            val prefs = app.store.prefs.value
+            prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger) }
         }
         when (intent?.action) {
             ACTION_PAUSE -> session.pause()
@@ -102,6 +105,14 @@ class MockLocationService : Service() {
             }
         }
         scope.launch {
+            session.state.map { it.lingerAt }.distinctUntilChanged().collectLatest { at ->
+                if (at == null) return@collectLatest
+                session.linger(at, app.buildings.at(at))
+                val name = session.state.value.name
+                app.store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = true) }
+            }
+        }
+        scope.launch {
             val manager = getSystemService(NotificationManager::class.java)
             combine(session.state, app.store.prefs) { s, p -> NotificationText.of(s, p.settings.units) to s }
                 .distinctUntilChanged { a, b -> a.first == b.first }
@@ -125,7 +136,7 @@ class MockLocationService : Service() {
             if (fix == null) {
                 providers.remove()
             } else {
-                fuzz.advance(dt)
+                fuzz.advance(dt, fix.indoors)
                 val alt = altitude(fix, settings.autoAltitude, settings.altitudeM, dt)
                 val out = OutgoingFix(
                     position = if (settings.jitter) fuzz.position(fix.position) else fix.position,

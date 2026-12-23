@@ -76,6 +76,8 @@ data class MapMarkers(
     val alternatives: List<List<RoutePoint>> = emptyList(),
     /** Both ends of a suggested route. */
     val ends: List<LatLng> = emptyList(),
+    /** The outline of a building to highlight. */
+    val building: List<LatLng> = emptyList(),
 )
 
 @Composable
@@ -123,6 +125,7 @@ fun MapView(
             for (source in layer.sources) drawTiles(state, source, loader, paint, layer == MapLayer.DARK)
         }
         Canvas(Modifier.fillMaxSize()) {
+            drawBuilding(state, markers.building, layer.isDark)
             for (line in lines) drawLine(state, line, layer.isDark)
             for (at in markers.ends) drawEnd(state.toScreen(at))
             drawStops(state, markers, text)
@@ -299,6 +302,17 @@ private fun DrawScope.drawLine(state: MapState, line: WorldLine, onDark: Boolean
     val dots = if (line.dotted) PathEffect.dashPathEffect(floatArrayOf(0.1f, 9.dp.toPx())) else null
     drawPath(path, casing, style = Stroke(8.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
     drawPath(path, line.color, style = Stroke((if (line.dotted) 6 else 5).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
+}
+
+private fun DrawScope.drawBuilding(state: MapState, outline: List<LatLng>, onDark: Boolean) {
+    if (outline.size < 3) return
+    val path = Path().apply {
+        outline.forEachIndexed { i, p -> state.toScreen(p).let { if (i == 0) moveTo(it.x, it.y) else lineTo(it.x, it.y) } }
+        close()
+    }
+    val color = if (onDark) Color(0xFF7FAAFF) else Accent
+    drawPath(path, color.copy(alpha = 0.18f))
+    drawPath(path, color, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
 }
 
 private fun DrawScope.drawEnd(o: Offset) {

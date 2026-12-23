@@ -16,10 +16,15 @@ class LocationFuzz(private val random: Random = Random()) {
     private var accuracyWave = 0.0
     private var altitudeWave = 0.0
 
-    /** Current distance from the true position, in metres. */
-    val offsetMeters: Double get() = hypot(east, north)
+    // Indoors the signal bounces: the error grows, and changes slowly.
+    private var driftEast = 0.0
+    private var driftNorth = 0.0
+    private var roof = 0.0
 
-    fun advance(dtSeconds: Double) {
+    /** Current distance from the true position, in metres. */
+    val offsetMeters: Double get() = hypot(east + roof * driftEast, north + roof * driftNorth)
+
+    fun advance(dtSeconds: Double, indoors: Boolean = false) {
         val keep = exp(-dtSeconds.coerceAtLeast(0.0) / CORRELATION_S)
         val kick = sqrt(1 - keep * keep)
         east = east * keep + SIGMA_M * kick * random.nextGaussian()
@@ -29,15 +34,21 @@ class LocationFuzz(private val random: Random = Random()) {
             east *= MAX_OFFSET_M / r
             north *= MAX_OFFSET_M / r
         }
+        val dt = dtSeconds.coerceAtLeast(0.0)
+        val hold = exp(-dt / DRIFT_CORRELATION_S)
+        val push = DRIFT_SIGMA_M * sqrt(1 - hold * hold)
+        driftEast = (driftEast * hold + push * random.nextGaussian()).coerceIn(-DRIFT_MAX_M, DRIFT_MAX_M)
+        driftNorth = (driftNorth * hold + push * random.nextGaussian()).coerceIn(-DRIFT_MAX_M, DRIFT_MAX_M)
+        roof += ((if (indoors) 1.0 else 0.0) - roof) * (1 - exp(-dt / 6))
         accuracyWave = (accuracyWave * keep + kick * random.nextGaussian()).coerceIn(-2.0, 2.0)
         altitudeWave = (altitudeWave * keep + kick * random.nextGaussian()).coerceIn(-2.0, 2.0)
     }
 
     fun position(from: LatLng): LatLng =
-        JoystickPhysics.offset(from, Math.toDegrees(atan2(east, north)), offsetMeters)
+        JoystickPhysics.offset(from, Math.toDegrees(atan2(east + roof * driftEast, north + roof * driftNorth)), offsetMeters)
 
-    /** Within 12 percent of [base], and always inside the range Pinpoint lets you set. */
-    fun accuracy(base: Double): Double = clampAccuracy(base * (1 + 0.06 * accuracyWave))
+    /** Within 12 percent of [base] outdoors, about three times that indoors, and always inside the range Pinpoint lets you set. */
+    fun accuracy(base: Double): Double = clampAccuracy(base * (1 + roof * (1.8 + 0.4 * accuracyWave)) * (1 + 0.06 * accuracyWave))
 
     fun altitude(base: Double): Double = clampAltitude(base + 0.4 * altitudeWave)
 
@@ -48,6 +59,9 @@ class LocationFuzz(private val random: Random = Random()) {
         const val MAX_OFFSET_M = 1.5
         private const val SIGMA_M = 0.6
         private const val CORRELATION_S = 8.0
+        private const val DRIFT_SIGMA_M = 2.6
+        private const val DRIFT_MAX_M = 6.0
+        private const val DRIFT_CORRELATION_S = 50.0
 
         const val MIN_ACCURACY_M = 1.0
         const val MAX_ACCURACY_M = 100.0

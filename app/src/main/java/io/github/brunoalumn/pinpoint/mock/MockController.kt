@@ -15,11 +15,11 @@ class MockController(
     private val store: PinpointStore,
     private val access: MockAccess,
 ) {
-    fun teleport(name: String, at: LatLng): Boolean {
+    fun teleport(name: String, at: LatLng, linger: Boolean = false): Boolean {
         if (!access.refresh()) return false
-        session.teleport(name, at)
+        session.teleport(name, at, linger)
         store.recordPlace(name, at)
-        store.updatePrefs { it.copy(lastPlace = Place("last", name, at)) }
+        store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger) }
         return startService()
     }
 
@@ -27,14 +27,14 @@ class MockController(
         if (!access.refresh() || route.path.size < 2) return false
         session.startRoute(route)
         store.recordRoute(route)
-        store.updatePrefs { it.copy(lastPlace = Place("last", route.name, route.path.first().latLng)) }
+        store.updatePrefs { it.copy(lastPlace = Place("last", route.name, route.path.first().latLng), lastLinger = false) }
         return startService()
     }
 
     /** Used by the Quick Settings tile. */
     fun startLast(): Boolean {
         val last = store.prefs.value.lastPlace ?: return false
-        return teleport(last.name, last.at)
+        return teleport(last.name, last.at, store.prefs.value.lastLinger)
     }
 
     fun showJoystick(name: String, at: LatLng): Boolean {

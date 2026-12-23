@@ -1,7 +1,9 @@
 package io.github.brunoalumn.pinpoint.mock
 
+import io.github.brunoalumn.pinpoint.core.Building
 import io.github.brunoalumn.pinpoint.core.JoystickPhysics
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.Linger
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RouteSimulator
 import io.github.brunoalumn.pinpoint.core.Timeline
@@ -14,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class RunState { IDLE, RUNNING, PAUSED }
 
-enum class MoveMode { PINNED, ROUTE, JOYSTICK }
+enum class MoveMode { PINNED, ROUTE, JOYSTICK, LINGER }
 
 data class RouteStatus(
     val route: SavedRoute,
@@ -42,6 +44,12 @@ data class MockState(
     val speedMps: Double = 0.0,
     val route: RouteStatus? = null,
     val joystick: JoystickState = JoystickState(),
+    /** The spot a pin was set at. */
+    val origin: LatLng? = null,
+    /** Where to linger once the service has looked up the building there. */
+    val lingerAt: LatLng? = null,
+    /** The building being lingered in, if there is one. */
+    val building: Building? = null,
 ) {
     val active: Boolean get() = run != RunState.IDLE
 
@@ -55,6 +63,7 @@ data class MockState(
         get() = when {
             run == RunState.PAUSED -> "Paused"
             mode == MoveMode.JOYSTICK -> "Joystick"
+            mode == MoveMode.LINGER -> if (building == null) "Lingering nearby" else "Lingering inside"
             mode == MoveMode.ROUTE && route?.finished == true -> "Arrived"
             mode == MoveMode.ROUTE && route?.activity != null -> route.activity
             mode == MoveMode.ROUTE -> when (Pace.nearest(route?.route?.speedKmh ?: 0.0)) {
@@ -68,7 +77,7 @@ data class MockState(
 }
 
 /** One simulated instant, before jitter. */
-data class MockFix(val position: LatLng, val bearing: Double, val speedMps: Double, val elevation: Double?)
+data class MockFix(val position: LatLng, val bearing: Double, val speedMps: Double, val elevation: Double?, val indoors: Boolean = false)
 
 /**
  * What is being mocked right now. The screen, notification, tile and joystick all act on this
@@ -84,10 +93,13 @@ class MockSession {
     private val physics = JoystickPhysics()
     private var simulator: RouteSimulator? = null
     private var stickHeld = false
+    private var lingering: Linger? = null
 
+    /** With [linger], the service follows up with [linger] once it knows the building. */
     @Synchronized
-    fun teleport(name: String, at: LatLng) {
+    fun teleport(name: String, at: LatLng, linger: Boolean = false) {
         simulator = null
+        lingering = null
         physics.halt()
         publish {
             it.copy(
@@ -98,6 +110,30 @@ class MockSession {
                 speedMps = 0.0,
                 route = null,
                 joystick = it.joystick.copy(cruise = false),
+                origin = at,
+                lingerAt = at.takeIf { linger },
+                building = null,
+            )
+        }
+    }
+
+    /** Starts wandering around [building], or around the spot itself if there is none. */
+    @Synchronized
+    fun linger(at: LatLng, building: Building?) {
+        val now = _state.value
+        val from = now.position
+        if (!now.active || now.lingerAt != at || from == null) return
+        simulator = null
+        physics.halt()
+        lingering = Linger(building, from)
+        publish {
+            it.copy(
+                mode = MoveMode.LINGER,
+                name = it.route?.let { r -> r.route.path.last().name ?: building?.name ?: r.route.name } ?: it.name,
+                route = null,
+                origin = at,
+                lingerAt = null,
+                building = building,
             )
         }
     }
@@ -105,7 +141,9 @@ class MockSession {
     /** Names a pin after the fact, once the lookup for that spot has come back. */
     @Synchronized
     fun rename(at: LatLng, name: String) {
-        if (_state.value.position == at) _state.value = _state.value.copy(name = name)
+        val now = _state.value
+        val here = now.position == at || (now.origin == at && now.mode == MoveMode.LINGER)
+        if (here) _state.value = _state.value.copy(name = name)
     }
 
     @Synchronized
@@ -114,6 +152,7 @@ class MockSession {
         val sim = RouteSimulator(route.path, route.loop, timeline)
         val first = sim.step(0.0, pace(route))
         simulator = sim
+        lingering = null
         physics.halt()
         publish {
             it.copy(
@@ -123,6 +162,9 @@ class MockSession {
                 position = route.path.first().latLng,
                 route = RouteStatus(route, 0.0, sim.lapMeters, 1, playing = true, finished = false, first.remainingSeconds, first.activity),
                 joystick = it.joystick.copy(cruise = false),
+                origin = null,
+                lingerAt = null,
+                building = null,
             )
         }
     }
@@ -174,6 +216,7 @@ class MockSession {
     @Synchronized
     fun stop() {
         simulator = null
+        lingering = null
         stickHeld = false
         physics.halt()
         publish { MockState(joystick = JoystickState(speedKmh = it.joystick.speedKmh)) }
@@ -181,6 +224,9 @@ class MockSession {
 
     /** Null follows the trip's own timeline. */
     private fun pace(route: SavedRoute): Double? = if (route.realisticTrip != null) null else route.speedKmh / 3.6
+
+    @Synchronized
+    fun setLingerOnArrival(on: Boolean) = updateRoute { it.copy(linger = on) }
 
     @Synchronized
     fun setRealistic(on: Boolean) = updateRoute { it.copy(realistic = on) }
@@ -207,7 +253,7 @@ class MockSession {
         }
         publish {
             val mode = when {
-                it.mode == MoveMode.ROUTE -> MoveMode.ROUTE
+                it.mode == MoveMode.ROUTE || it.mode == MoveMode.LINGER -> it.mode
                 visible -> MoveMode.JOYSTICK
                 else -> MoveMode.PINNED
             }
@@ -239,8 +285,9 @@ class MockSession {
 
     private fun takeOver() {
         simulator?.pause()
+        lingering = null
         publish {
-            it.copy(run = RunState.RUNNING, mode = MoveMode.JOYSTICK, route = it.route?.copy(playing = false))
+            it.copy(run = RunState.RUNNING, mode = MoveMode.JOYSTICK, route = it.route?.copy(playing = false), lingerAt = null, building = null)
         }
     }
 
@@ -258,6 +305,7 @@ class MockSession {
                     position = r.position,
                     bearing = r.bearing,
                     speedMps = r.speedMps,
+                    lingerAt = r.position.takeIf { r.finished && now.route?.route?.linger == true },
                     route = now.route?.copy(
                         travelled = r.travelled,
                         remaining = r.remaining,
@@ -269,6 +317,10 @@ class MockSession {
                     ),
                 )
                 return MockFix(r.position, r.bearing, r.speedMps, r.elevation)
+            }
+            now.mode == MoveMode.LINGER && lingering != null -> lingering!!.run {
+                step(dtSeconds)
+                MockFix(this.position, bearing, speedMps, null, indoors)
             }
             physics.moving -> {
                 val max = now.joystick.speedKmh / 3.6

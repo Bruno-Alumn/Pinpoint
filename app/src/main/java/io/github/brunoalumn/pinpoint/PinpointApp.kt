@@ -9,6 +9,7 @@ import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockController
 import io.github.brunoalumn.pinpoint.mock.MockProviders
 import io.github.brunoalumn.pinpoint.mock.MockSession
+import io.github.brunoalumn.pinpoint.net.Buildings
 import io.github.brunoalumn.pinpoint.net.Directions
 import io.github.brunoalumn.pinpoint.net.Elevation
 import io.github.brunoalumn.pinpoint.net.Geocoder
@@ -34,6 +35,7 @@ class PinpointApp : Application() {
     val geocoder by lazy { Geocoder() }
     val planner by lazy { RoutePlanner() }
     val directions by lazy { Directions() }
+    val buildings by lazy { Buildings() }
     val shares by lazy { SharedLocationResolver(geocoder) }
 
     override fun onCreate() {
