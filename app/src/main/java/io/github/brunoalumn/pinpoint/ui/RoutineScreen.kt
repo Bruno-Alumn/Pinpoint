@@ -1,47 +1,65 @@
 package io.github.brunoalumn.pinpoint.ui
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
+import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DirectionsBus
+import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.NearMe
+import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -58,11 +76,41 @@ import kotlin.math.roundToInt
 
 private val STAYS = listOf(0, 1, 2, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 360, 420, 480, 600, 720)
 
+private val Travel.icon: ImageVector
+    get() = when (this) {
+        Travel.TELEPORT -> Icons.Rounded.NearMe
+        Travel.DRIVE -> Icons.Rounded.DirectionsCar
+        Travel.TRANSIT -> Icons.Rounded.DirectionsBus
+        Travel.WALK -> Icons.AutoMirrored.Rounded.DirectionsWalk
+        Travel.CYCLE -> Icons.AutoMirrored.Rounded.DirectionsBike
+    }
+
 @Composable
 fun RoutineScreen(vm: MainViewModel) {
     val routine = vm.routine ?: return
     val library by vm.store.library.collectAsStateWithLifecycle()
     var routesOpen by remember { mutableStateOf(false) }
+    var expandedIndex by remember(routine.id) {
+        mutableStateOf(
+            when {
+                routine.steps.isEmpty() -> null
+                routine.id.isEmpty() -> routine.steps.lastIndex
+                else -> 0
+            },
+        )
+    }
+    var previousStepCount by remember(routine.id) { mutableIntStateOf(routine.steps.size) }
+    LaunchedEffect(routine.steps.size) {
+        if (routine.steps.size > previousStepCount) {
+            expandedIndex = routine.steps.lastIndex
+        } else {
+            val current = expandedIndex
+            if (current != null && current >= routine.steps.size) {
+                expandedIndex = routine.steps.lastIndex.takeIf { it >= 0 }
+            }
+        }
+        previousStepCount = routine.steps.size
+    }
 
     Column(Modifier.statusBarsPadding().imePadding()) {
         ScreenHeader(if (routine.id.isEmpty()) "New routine" else "Edit routine", vm::closeScreen) {
@@ -72,27 +120,67 @@ fun RoutineScreen(vm: MainViewModel) {
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OutlinedTextField(
-                routine.name, { vm.routine = routine.copy(name = it.take(80)) }, Modifier.fillMaxWidth(),
-                label = { Text("Name") }, singleLine = true, shape = MaterialTheme.shapes.medium,
+            PinpointTextField(
+                value = routine.name,
+                onValueChange = { vm.routine = routine.copy(name = it.take(80)) },
+                label = "Name",
+                modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
-            routine.steps.forEachIndexed { i, step ->
-                val last = i == routine.steps.lastIndex
-                StepCard(
-                    vm, i, step, showStay = !last || routine.atEnd != AtEnd.STAY,
-                    onUp = if (i == 0) null else ({ vm.routine = routine.copy(steps = routine.steps.toMutableList().apply { add(i - 1, removeAt(i)) }) }),
-                    onRemove = { vm.routine = routine.copy(steps = routine.steps.filterIndexed { k, _ -> k != i }) },
-                )
+            if (routine.steps.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth()) {
+                    routine.steps.forEachIndexed { i, step ->
+                        val last = i == routine.steps.lastIndex
+                        val expanded = expandedIndex == i
+                        TimelineStepRow(
+                            vm = vm,
+                            index = i,
+                            last = last,
+                            step = step,
+                            expanded = expanded,
+                            showStay = !last || routine.atEnd != AtEnd.STAY,
+                            onToggleExpand = { expandedIndex = if (expanded) null else i },
+                            onUp = if (i == 0) null else ({
+                                vm.routine = routine.copy(steps = routine.steps.toMutableList().apply { add(i - 1, removeAt(i)) })
+                                expandedIndex = when (expandedIndex) {
+                                    i -> i - 1
+                                    i - 1 -> i
+                                    else -> expandedIndex
+                                }
+                            }),
+                            onDown = if (last) null else ({
+                                vm.routine = routine.copy(steps = routine.steps.toMutableList().apply { add(i + 1, removeAt(i)) })
+                                expandedIndex = when (expandedIndex) {
+                                    i -> i + 1
+                                    i + 1 -> i
+                                    else -> expandedIndex
+                                }
+                            }),
+                            onRemove = {
+                                val current = expandedIndex
+                                val nextSize = routine.steps.size - 1
+                                vm.routine = routine.copy(steps = routine.steps.filterIndexed { k, _ -> k != i })
+                                expandedIndex = when {
+                                    nextSize <= 0 -> null
+                                    current == i -> i.coerceAtMost(nextSize - 1)
+                                    current != null && current > i -> current - 1
+                                    else -> current
+                                }
+                            },
+                        )
+                    }
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuietButton(
+                SecondaryButton(
                     if (routine.steps.isEmpty()) "Choose where to start" else "Add a place",
-                    { vm.pickStep(null) }, Modifier.weight(1f).height(50.dp), Icons.Rounded.Add,
+                    { vm.pickStep(null) },
+                    Modifier.weight(1f),
+                    Icons.Rounded.Add,
                 )
                 if (library.routes.isNotEmpty()) Box {
-                    QuietButton("Route", { routesOpen = true }, Modifier.height(50.dp), Icons.Rounded.Route)
-                    DropdownMenu(routesOpen, { routesOpen = false }, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    SecondaryButton("Route", { routesOpen = true }, icon = Icons.Rounded.Route)
+                    PinpointMenu(routesOpen, { routesOpen = false }) {
                         for (route in library.routes) MenuItem(route.name, Icons.Rounded.Route) {
                             routesOpen = false
                             vm.addStep(route)
@@ -101,9 +189,14 @@ fun RoutineScreen(vm: MainViewModel) {
                 }
             }
             if (routine.steps.isNotEmpty()) {
-                Card {
+                SectionCard(contentPadding = PaddingValues(14.dp)) {
                     Text("At the end", style = MaterialTheme.typography.titleSmall)
-                    Segmented(AtEnd.entries.map { it to it.label }, routine.atEnd, { vm.routine = routine.copy(atEnd = it) }, Modifier.fillMaxWidth().padding(top = 10.dp))
+                    Segmented(
+                        AtEnd.entries.map { it to it.label },
+                        routine.atEnd,
+                        { vm.routine = routine.copy(atEnd = it) },
+                        Modifier.fillMaxWidth().padding(top = 10.dp),
+                    )
                 }
                 ScheduleCard(routine.schedule) { vm.routine = routine.copy(schedule = it) }
             }
@@ -112,52 +205,203 @@ fun RoutineScreen(vm: MainViewModel) {
 }
 
 @Composable
-private fun Card(content: @Composable () -> Unit) = Surface(
-    shape = MaterialTheme.shapes.large,
-    color = MaterialTheme.colorScheme.surfaceContainer,
-    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-) { Column(Modifier.fillMaxWidth().padding(14.dp)) { content() } }
+private fun TimelineStepRow(
+    vm: MainViewModel,
+    index: Int,
+    last: Boolean,
+    step: Step,
+    expanded: Boolean,
+    showStay: Boolean,
+    onToggleExpand: () -> Unit,
+    onUp: (() -> Unit)?,
+    onDown: (() -> Unit)?,
+    onRemove: () -> Unit,
+) {
+    val lineColor = MaterialTheme.colorScheme.outlineVariant
+    val activeLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    val chevronAngle by animateFloatAsState(if (expanded) 180f else 0f, label = "stepChevron")
 
-@Composable
-private fun StepCard(vm: MainViewModel, index: Int, step: Step, showStay: Boolean, onUp: (() -> Unit)?, onRemove: () -> Unit) = Card {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(26.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
-            Text("${index + 1}", style = MaterialTheme.typography.labelLarge.tabular, color = MaterialTheme.colorScheme.onPrimary)
-        }
-        Column(
-            Modifier.weight(1f).padding(start = 8.dp).clip(MaterialTheme.shapes.extraSmall)
-                .then(if (step.route == null) Modifier.clickable(onClickLabel = "Change place") { vm.pickStep(index) } else Modifier)
-                .padding(4.dp),
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .drawBehind {
+                val cx = 13.dp.toPx()
+                val nodeCenterY = 27.dp.toPx()
+                val nodeRadius = 13.dp.toPx()
+                val stroke = 2.dp.toPx()
+                if (index > 0) {
+                    drawLine(
+                        color = lineColor,
+                        start = Offset(cx, 0f),
+                        end = Offset(cx, (nodeCenterY - nodeRadius).coerceAtLeast(0f)),
+                        strokeWidth = stroke,
+                    )
+                }
+                if (!last) {
+                    drawLine(
+                        color = if (expanded) activeLineColor else lineColor,
+                        start = Offset(cx, nodeCenterY + nodeRadius),
+                        end = Offset(cx, size.height),
+                        strokeWidth = stroke,
+                    )
+                }
+            }
+            .padding(bottom = if (last) 0.dp else 10.dp),
+    ) {
+        Box(
+            Modifier
+                .padding(top = 14.dp, end = 10.dp)
+                .size(26.dp)
+                .clip(CircleShape)
+                .background(if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer)
+                .border(
+                    1.dp,
+                    if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
             Text(
-                if (step.route != null) "Follow route" else if (index == 0) "Start at" else "Go to",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                "${index + 1}",
+                style = MaterialTheme.typography.labelMedium.tabular,
+                color = if (expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
             )
-            Text(step.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (onUp != null) PlainIconButton(Icons.Rounded.ArrowUpward, "Move ${step.name} up", onUp)
-        PlainIconButton(Icons.Rounded.Close, "Remove ${step.name}", onRemove)
+        SectionCard(Modifier.weight(1f)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse step" else "Expand step", onClick = onToggleExpand)
+                    .heightIn(min = 54.dp)
+                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        step.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        stepSummary(index, step, showStay),
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp).rotate(chevronAngle),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AnimatedVisibility(expanded) {
+                Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (step.route == null) {
+                            PinpointChip(
+                                label = "Change place",
+                                selected = false,
+                                onClick = { vm.pickStep(index) },
+                                icon = Icons.Rounded.Place,
+                            )
+                        } else {
+                            Text(
+                                "Follow route",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        PlainIconButton(
+                            Icons.Rounded.ArrowUpward,
+                            "Move ${step.name} up",
+                            { onUp?.invoke() },
+                            enabled = onUp != null,
+                        )
+                        PlainIconButton(
+                            Icons.Rounded.ArrowDownward,
+                            "Move ${step.name} down",
+                            { onDown?.invoke() },
+                            enabled = onDown != null,
+                        )
+                        PlainIconButton(
+                            Icons.Rounded.DeleteOutline,
+                            "Remove ${step.name}",
+                            onRemove,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (index > 0 && step.route == null) {
+                        Text(
+                            "Travel",
+                            Modifier.padding(top = 8.dp, bottom = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Travel.entries.forEach { travel ->
+                                PinpointChip(
+                                    label = travel.label,
+                                    selected = step.by == travel,
+                                    onClick = { vm.changeStep(index) { it.copy(by = travel) } },
+                                    icon = travel.icon,
+                                    role = Role.RadioButton,
+                                )
+                            }
+                        }
+                    }
+                    if (showStay) Stay(step) { change -> vm.changeStep(index, change) }
+                    PinpointSwitchRow(
+                        title = "Linger",
+                        checked = step.linger,
+                        onCheckedChange = { on -> vm.changeStep(index) { it.copy(linger = on) } },
+                        modifier = Modifier.padding(top = 4.dp),
+                        detail = "Wander around the building there",
+                        horizontalPadding = 0.dp,
+                    )
+                }
+            }
+        }
     }
-    if (index > 0 && step.route == null) Segmented(
-        Travel.entries.map { it to it.label }, step.by, { by -> vm.changeStep(index) { it.copy(by = by) } },
-        Modifier.fillMaxWidth().padding(top = 10.dp),
-    )
-    if (showStay) Stay(step) { change -> vm.changeStep(index, change) }
-    SwitchLine("Linger", "Wander around the building there", step.linger) { on -> vm.changeStep(index) { it.copy(linger = on) } }
 }
+
+private fun stepSummary(index: Int, step: Step, showStay: Boolean): String = listOfNotNull(
+    when {
+        step.route != null -> "Follow route"
+        index == 0 -> "Start"
+        else -> step.by.label
+    },
+    if (showStay) {
+        step.until?.let { "Until ${Format.minuteOfDay(it)}" }
+            ?: if (step.minutes > 0) "Stay ${Format.duration(step.minutes * 60.0)}" else "No stay"
+    } else null,
+    if (step.linger) "Linger" else null,
+).joinToString("  ·  ")
 
 /** For how long, or until when. */
 @Composable
 private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
     val until = step.until
     var picking by remember { mutableStateOf(false) }
-    Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Segmented(
             listOf(false to "Stay for", true to "Stay until"), until != null,
             { fixed -> onChange { it.copy(until = if (fixed) it.until ?: (17 * 60) else null) } }, Modifier.weight(1f),
         )
         if (until != null) {
-            QuietButton(Format.minuteOfDay(until), { picking = true }, Modifier.padding(start = 8.dp))
+            SecondaryButton(Format.minuteOfDay(until), { picking = true }, Modifier.padding(start = 8.dp))
         } else {
             Text(
                 Format.duration(step.minutes * 60.0), Modifier.padding(start = 12.dp, end = 4.dp),
@@ -169,58 +413,67 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
         val at = STAYS.indices.minBy { abs(STAYS[it] - step.minutes) }
         ThinSlider(at.toFloat(), { v -> onChange { it.copy(minutes = STAYS[v.roundToInt()]) } }, "Length of stay", range = 0f..STAYS.lastIndex.toFloat())
     }
-    if (picking) TimeDialog(until ?: 0, { picking = false }) { minute -> onChange { it.copy(until = minute) } }
+    if (picking) TimeDialog("Stay until", until ?: (17 * 60), { picking = false }) { minute -> onChange { it.copy(until = minute) } }
 }
 
 @Composable
-private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = Card {
+private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = SectionCard(contentPadding = PaddingValues(14.dp)) {
     var picking by remember { mutableStateOf(false) }
     val on = schedule?.on == true
-    SwitchLine(
-        "Run on a schedule",
-        if (schedule != null && on) "${if (schedule.days.isEmpty()) "Choose a day" else Format.days(schedule.days)} at ${Format.minuteOfDay(schedule.minute)}" else "Starts by itself at a set time",
-        on,
-    ) { onChange((schedule ?: Schedule()).copy(on = it)) }
+    PinpointSwitchRow(
+        title = "Run on a schedule",
+        checked = on,
+        onCheckedChange = { onChange((schedule ?: Schedule()).copy(on = it)) },
+        detail = if (schedule != null && on) {
+            "${if (schedule.days.isEmpty()) "Choose a day" else Format.days(schedule.days)} at ${Format.minuteOfDay(schedule.minute)}"
+        } else {
+            "Starts by itself at a set time"
+        },
+        horizontalPadding = 0.dp,
+    )
     if (schedule != null && on) {
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Format.DAYS.forEachIndexed { i, day ->
                 val picked = i + 1 in schedule.days
                 Box(
-                    Modifier.weight(1f).height(38.dp).clip(MaterialTheme.shapes.small)
+                    Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(MaterialTheme.shapes.small)
                         .background(if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .toggleable(picked, role = Role.Checkbox) { onChange(schedule.copy(days = if (it) schedule.days + (i + 1) else schedule.days - (i + 1))) },
+                        .border(
+                            1.dp,
+                            if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            MaterialTheme.shapes.small,
+                        )
+                        .toggleable(picked, role = Role.Checkbox) {
+                            onChange(schedule.copy(days = if (it) schedule.days + (i + 1) else schedule.days - (i + 1)))
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        day, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                        day,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
                         color = if (picked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
         }
-        QuietButton("Start at ${Format.minuteOfDay(schedule.minute)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp))
-        if (picking) TimeDialog(schedule.minute, { picking = false }) { onChange(schedule.copy(minute = it)) }
+        SecondaryButton("Start at ${Format.minuteOfDay(schedule.minute)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp))
+        if (picking) TimeDialog("Start time", schedule.minute, { picking = false }) { onChange(schedule.copy(minute = it)) }
     }
-}
-
-@Composable
-private fun SwitchLine(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) = Row(
-    Modifier.fillMaxWidth().padding(top = 6.dp).clip(MaterialTheme.shapes.small).toggleable(on, role = Role.Switch, onValueChange = onChange),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    Switch(on, null, Modifier.padding(vertical = 4.dp))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TimeDialog(minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
+private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val state = rememberTimePickerState(minute / 60 % 24, minute % 60, is24Hour = true)
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = { TimePicker(state) },
         confirmButton = {
             AccentTextButton("Set", {
@@ -229,6 +482,5 @@ private fun TimeDialog(minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit
             })
         },
         dismissButton = { AccentTextButton("Cancel", onDismiss) },
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
 }

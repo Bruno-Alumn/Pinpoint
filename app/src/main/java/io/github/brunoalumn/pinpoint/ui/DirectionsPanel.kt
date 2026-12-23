@@ -13,13 +13,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DirectionsBoat
 import androidx.compose.material.icons.rounded.DirectionsBus
@@ -48,7 +51,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripLeg
@@ -56,6 +58,8 @@ import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.Suggestion
+import io.github.brunoalumn.pinpoint.ui.theme.extra
+import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
 
 private val TravelMode.icon: ImageVector
@@ -69,16 +73,29 @@ private val TravelMode.icon: ImageVector
         TravelMode.FERRY -> Icons.Rounded.DirectionsBoat
     }
 
-/** Takes the search bar's place: where from, and where to. */
+/** Compact origin-to-destination bar that takes the top bar's place during Directions. */
 @Composable
-fun DirectionsBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(108.dp), RoundedCornerShape(26.dp)) {
+fun DirectionsBar(vm: MainViewModel, modifier: Modifier) = Panel(
+    modifier.height(DirectionsBarHeight),
+    MaterialTheme.shapes.extraLarge,
+) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            EndRow("From", vm.ends.first, "Choose where to start", Modifier.weight(1f)) { vm.pickEnd(origin = true) }
-            Box(Modifier.padding(start = 48.dp).fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
-            EndRow("To", vm.ends.second, "Choose where to go", Modifier.weight(1f)) { vm.pickEnd(origin = false) }
+        // Connected origin ring → subtle vertical line → destination pin.
+        Column(
+            Modifier.padding(start = 16.dp, end = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Box(Modifier.size(11.dp).border(2.5.dp, MaterialTheme.colorScheme.primary, CircleShape))
+            Box(Modifier.width(1.5.dp).height(16.dp).background(MaterialTheme.colorScheme.outlineVariant, CircleShape))
+            Icon(Icons.Rounded.Place, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
         }
-        Column(Modifier.padding(end = 6.dp)) {
+        Column(Modifier.weight(1f)) {
+            EndRow(vm.ends.first, "Choose where to start", Modifier.weight(1f)) { vm.pickEnd(origin = true) }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+            EndRow(vm.ends.second, "Choose where to go", Modifier.weight(1f)) { vm.pickEnd(origin = false) }
+        }
+        Column(Modifier.padding(end = 4.dp)) {
             PlainIconButton(Icons.Rounded.Close, "Close directions", vm::closeDirections)
             PlainIconButton(Icons.Rounded.SwapVert, "Swap start and destination", vm::swapEnds)
         }
@@ -86,23 +103,16 @@ fun DirectionsBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height
 }
 
 @Composable
-private fun EndRow(label: String, end: Endpoint?, hint: String, modifier: Modifier, onClick: () -> Unit) = Row(
-    modifier.fillMaxWidth().clickable(onClickLabel = hint, role = Role.Button, onClick = onClick).padding(start = 16.dp),
+private fun EndRow(end: Endpoint?, hint: String, modifier: Modifier, onClick: () -> Unit) = Row(
+    modifier.fillMaxWidth().clickable(onClickLabel = hint, role = Role.Button, onClick = onClick).padding(end = 4.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-        if (label == "From") {
-            Box(Modifier.size(12.dp).border(3.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape))
-        } else {
-            Icon(Icons.Rounded.Place, null, tint = MaterialTheme.colorScheme.secondary)
-        }
-    }
     Text(
         if (end == null) hint else end.name ?: Format.coordinates(end.at, 5),
-        Modifier.padding(start = 12.dp),
         style = MaterialTheme.typography.bodyLarge.tabular,
         color = if (end == null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-        maxLines = 1, overflow = TextOverflow.Ellipsis,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -110,10 +120,15 @@ private fun EndRow(label: String, end: Endpoint?, hint: String, modifier: Modifi
 fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
     val allowed by vm.access.allowed.collectAsStateWithLifecycle()
     Segmented(
-        DirectionsMode.entries.map { it to it.label }, vm.directionsMode, vm::travelBy, Modifier.fillMaxWidth(),
+        DirectionsMode.entries.map { it to it.label },
+        vm.directionsMode,
+        vm::travelBy,
+        Modifier.fillMaxWidth(),
         mapOf(
-            DirectionsMode.DRIVE to Icons.Rounded.DirectionsCar, DirectionsMode.TRANSIT to Icons.Rounded.DirectionsBus,
-            DirectionsMode.WALK to TravelMode.WALK.icon, DirectionsMode.CYCLE to TravelMode.CYCLE.icon,
+            DirectionsMode.DRIVE to Icons.Rounded.DirectionsCar,
+            DirectionsMode.TRANSIT to Icons.Rounded.DirectionsBus,
+            DirectionsMode.WALK to TravelMode.WALK.icon,
+            DirectionsMode.CYCLE to TravelMode.CYCLE.icon,
         ),
     )
     when (val state = vm.directions) {
@@ -123,16 +138,19 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 "Tap the map, or tap a line above to search",
             )
             val startHere = rememberWithReal(vm, vm::startFrom)
-            if (vm.ends.first == null) QuietButton(
-                if (vm.locating) "Finding you" else "Start from current location", startHere, Modifier.fillMaxWidth(), Icons.Rounded.MyLocation,
+            if (vm.ends.first == null) SecondaryButton(
+                if (vm.locating) "Finding you…" else "Start from current location",
+                startHere,
+                Modifier.fillMaxWidth(),
+                Icons.Rounded.MyLocation,
             )
         }
-        DirectionsState.Loading -> Box(Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
+        DirectionsState.Loading -> Box(Modifier.fillMaxWidth().height(72.dp), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp)
         }
         DirectionsState.Offline -> {
             Message("Directions are out of reach", "Check your connection, then try again")
-            QuietButton("Try again", vm::findDirections, Modifier.fillMaxWidth())
+            SecondaryButton("Try again", vm::findDirections, Modifier.fillMaxWidth())
         }
         is DirectionsState.Found -> {
             if (state.options.isEmpty()) {
@@ -143,14 +161,37 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 }
                 return
             }
-            Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                state.options.forEachIndexed { i, s -> Option(s, i == vm.chosen, i == 0 && state.options.size > 1, settings.units) { vm.chooseSuggestion(i) } }
+            // Cap suggestion list height so the live map retains comfortable breathing room on phones.
+            Column(
+                Modifier
+                    .padding(top = 8.dp, bottom = 6.dp)
+                    .heightIn(max = 176.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                state.options.forEachIndexed { i, s ->
+                    Option(s, i == vm.chosen, i == 0 && state.options.size > 1, settings.units) { vm.chooseSuggestion(i) }
+                }
             }
-            Credit(vm.directionsMode)
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PinpointChip(
+                    label = "Linger on arrival",
+                    selected = vm.draft.linger,
+                    onClick = { vm.setLingerOnArrival(!vm.draft.linger) },
+                    icon = Icons.Rounded.Apartment,
+                    accent = MaterialTheme.extra.simulated,
+                    role = Role.Switch,
+                )
+                Credit(vm.directionsMode, Modifier.weight(1f, fill = false).padding(start = 8.dp))
+            }
             if (allowed) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     PrimaryButton("Start", Icons.Rounded.PlayArrow, { vm.useSuggestion(play = true) }, Modifier.weight(1f))
-                    QuietButton("Options", { vm.useSuggestion(play = false) }, Modifier.height(50.dp), Icons.Rounded.Tune)
+                    SecondaryButton("Customize", { vm.useSuggestion(play = false) }, icon = Icons.Rounded.Tune)
                 }
             } else {
                 SetupCard(vm.access, LocalContext.current)
@@ -160,87 +201,125 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
 }
 
 @Composable
-private fun Message(title: String, detail: String) = Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 14.dp, bottom = 12.dp)) {
+private fun Message(title: String, detail: String) = Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
     Text(title, style = MaterialTheme.typography.titleMedium)
     Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
-private fun Option(s: Suggestion, on: Boolean, best: Boolean, units: Units, onClick: () -> Unit) = Row(
-    Modifier
-        .fillMaxWidth()
-        .clip(MaterialTheme.shapes.medium)
-        .background(if (on) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
-        .selectable(on, role = Role.RadioButton, onClick = onClick)
-        .heightIn(min = 60.dp)
-        .padding(horizontal = 12.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f)) {
-        if (s.mode == DirectionsMode.TRANSIT) {
-            Legs(s.planned.trip.legs)
-            val first = s.planned.trip.legs.first { it.mode.isRide }
-            Detail("${s.departs} to ${s.arrives}  ·  ${first.departs} from ${first.board}")
-        } else {
-            Text(
-                if (s.via.isBlank()) s.mode.label else "Via ${s.via}",
-                style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+private fun Option(s: Suggestion, on: Boolean, best: Boolean, units: Units, onClick: () -> Unit) {
+    val shape = MaterialTheme.shapes.medium
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (on) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
+            .then(
+                if (on) Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), shape)
+                else Modifier,
             )
-            Detail(listOfNotNull(Format.distance(s.meters, units), if (best) "Fastest" else null).joinToString("  ·  "))
+            .selectable(on, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 54.dp)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (s.mode == DirectionsMode.TRANSIT) {
+                Legs(s.planned.trip.legs)
+                val first = s.planned.trip.legs.first { it.mode.isRide }
+                Detail("${s.departs} to ${s.arrives}  ·  ${first.departs} from ${first.board}")
+            } else {
+                Text(
+                    if (s.via.isBlank()) s.mode.label else "Via ${s.via}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Detail(listOfNotNull(Format.distance(s.meters, units), if (best) "Fastest" else null).joinToString("  ·  "))
+            }
         }
+        Text(
+            Format.duration(s.seconds),
+            Modifier.padding(start = 12.dp),
+            style = MaterialTheme.typography.titleMedium.tabular,
+            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
     }
-    Text(Format.duration(s.seconds), Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleMedium.tabular)
 }
 
 @Composable
 private fun Detail(text: String) = Text(
-    text, Modifier.padding(top = 2.dp),
-    style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant,
-    maxLines = 1, overflow = TextOverflow.Ellipsis,
+    text,
+    Modifier.padding(top = 2.dp),
+    style = MaterialTheme.typography.bodySmall.tabular,
+    color = MaterialTheme.colorScheme.onSurfaceVariant,
+    maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
 )
 
 /** Walk, bus 25, walk: the shape of a journey at a glance. */
 @Composable
-private fun Legs(legs: List<TripLeg>) = Row(
-    Modifier.horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    for (leg in legs) {
-        // A few steps across a platform are not worth a mention.
-        if (!leg.mode.isRide && leg.seconds < 60) continue
-        if (leg.mode.isRide) {
-            val fill = leg.color?.let { Color(0xFF000000 or it.toLong()) } ?: MaterialTheme.colorScheme.primary
-            val ink = if (fill.luminance() > 0.4f) Color(0xFF12151D) else Color.White
-            Row(
-                Modifier.clip(RoundedCornerShape(7.dp)).background(fill)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(7.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(leg.mode.icon, leg.mode.label, Modifier.size(15.dp), tint = ink)
-                if (!leg.line.isNullOrBlank()) Text(leg.line, Modifier.padding(start = 4.dp), color = ink, style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp), maxLines = 1)
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(leg.mode.icon, leg.mode.label, Modifier.size(17.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("${(leg.seconds / 60).toInt().coerceAtLeast(1)}", style = MaterialTheme.typography.labelMedium.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Legs(legs: List<TripLeg>) {
+    val darkInk = pinpointColorScheme(dark = false).onSurface
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (leg in legs) {
+            // A few steps across a platform are not worth a mention.
+            if (!leg.mode.isRide && leg.seconds < 60) continue
+            if (leg.mode.isRide) {
+                val fill = leg.color?.let { Color(0xFF000000 or it.toLong()) } ?: MaterialTheme.colorScheme.primary
+                val ink = if (fill.luminance() > 0.4f) darkInk else Color.White
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(fill)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(leg.mode.icon, leg.mode.label, Modifier.size(14.dp), tint = ink)
+                    if (!leg.line.isNullOrBlank()) Text(
+                        leg.line,
+                        Modifier.padding(start = 4.dp),
+                        color = ink,
+                        style = MaterialTheme.typography.labelMedium.tabular,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(leg.mode.icon, leg.mode.label, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "${(leg.seconds / 60).toInt().coerceAtLeast(1)}",
+                        style = MaterialTheme.typography.labelMedium.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun Credit(mode: DirectionsMode) {
+private fun Credit(mode: DirectionsMode, modifier: Modifier = Modifier) {
     val uri = LocalUriHandler.current
     val (text, url) = when (mode) {
-        DirectionsMode.TRANSIT -> "Sets off right away. Timetables: Transitous" to "https://transitous.org/sources/"
-        DirectionsMode.DRIVE -> "Without live traffic. Routes: OSRM, OpenStreetMap" to "https://project-osrm.org/"
-        else -> "Routes: FOSSGIS, OpenStreetMap" to "https://routing.openstreetmap.de/about.html"
+        DirectionsMode.TRANSIT -> "Timetables: Transitous" to "https://transitous.org/sources/"
+        DirectionsMode.DRIVE -> "No live traffic · OSRM" to "https://project-osrm.org/"
+        else -> "Routes: FOSSGIS · OSM" to "https://routing.openstreetmap.de/about.html"
     }
     Text(
         text,
-        Modifier.padding(start = 6.dp, bottom = 10.dp).clip(MaterialTheme.shapes.extraSmall).clickable(onClickLabel = "Open source") { uri.openUri(url) }.padding(6.dp),
-        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier
+            .clip(MaterialTheme.shapes.extraSmall)
+            .clickable(onClickLabel = "Open routing source") { uri.openUri(url) }
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }

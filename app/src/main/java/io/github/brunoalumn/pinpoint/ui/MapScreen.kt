@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -64,9 +66,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -79,9 +82,9 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -89,11 +92,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import io.github.brunoalumn.pinpoint.auto.RoutineStatus
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.data.Settings
+import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.map.LiveMarker
 import io.github.brunoalumn.pinpoint.map.MapGestureListener
 import io.github.brunoalumn.pinpoint.map.MapMarkers
@@ -128,6 +133,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val mock by vm.session.state.collectAsStateWithLifecycle()
+    val routine by vm.runner.status.collectAsStateWithLifecycle()
     var layersOpen by remember { mutableStateOf(false) }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -136,12 +142,10 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
+    // Real-location permission is deferred until the user explicitly requests Locate or Current location.
     val location = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted.values.any { it }) vm.findMe()
     }
-    // The blue dot is worth asking for once. After that, only the button asks.
-    val firstAsk = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { vm.real.start() }
-    LaunchedEffect(Unit) { if (vm.shouldAskLocation()) firstAsk.launch(LocationPermissions) }
     val real by vm.real.fix.collectAsStateWithLifecycle()
     val locate = {
         // A second tap goes from the mock position to the real one.
@@ -204,7 +208,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
         val covered by animateFloatAsState(coverage, tween(220), label = "covered")
         val settled by rememberUpdatedState(panel > 0.dp && covered == coverage)
         val left = with(density) { (if (wide) panelWidth + start + 24.dp else 0.dp).toPx() }
-        val header = if (vm.directionsOpen) 118.dp else 64.dp
+        val header = (if (vm.directionsOpen) DirectionsBarHeight else TopBarHeight) + 12.dp
         val topPx = with(density) { (if (wide) top else top + header).toPx() }
         SideEffect { vm.map.insets(topPx, covered, left) }
         LaunchedEffect(vm.suggestion, vm.directionsOpen) {
@@ -249,48 +253,72 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             modifier = Modifier.fillMaxSize().layerBackdrop(glass).graphicsLayer(),
         )
 
-        val scrim = if (layer.isDark) Color(0xFF111316) else Color(0xFFF6F5F2)
+        val scrim = if (layer.isDark) Color(0xFF121417) else Color(0xFFF4F3EF)
         Box(
-            Modifier.fillMaxWidth().height(top + 20.dp)
-                .background(Brush.verticalGradient(listOf(scrim.copy(alpha = 0.7f), scrim.copy(alpha = 0f)))),
+            Modifier.fillMaxWidth().height(top + if (layer == MapLayer.SATELLITE) 28.dp else 20.dp)
+                .background(Brush.verticalGradient(listOf(scrim.copy(alpha = if (layer == MapLayer.SATELLITE) 0.78f else 0.72f), scrim.copy(alpha = 0f)))),
         )
 
         val bar = Modifier.padding(start = start + 12.dp, end = end + 12.dp, top = top + 8.dp)
             .then(if (wide) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
-        if (vm.directionsOpen) DirectionsBar(vm, bar) else SearchBar(vm, bar)
+        if (vm.directionsOpen) DirectionsBar(vm, bar) else TopMapBar(vm, bar)
 
-        AnimatedVisibility(
-            vm.tiles.offline,
+        val showLivePill = mock.active && vm.directionsOpen
+        Column(
             Modifier.align(Alignment.TopCenter).padding(
-                start = if (wide) panelWidth + start + 24.dp else 0.dp,
-                top = top + if (wide) 12.dp else header + 12.dp,
+                start = if (wide) panelWidth + start + 24.dp else 16.dp,
+                end = 16.dp,
+                top = top + if (wide) 12.dp else header + 8.dp,
             ),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Panel(shape = RoundedCornerShape(50)) {
-                Text(
-                    "Offline. Showing saved map tiles.",
-                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                    style = MaterialTheme.typography.labelMedium,
+            AnimatedVisibility(showLivePill) {
+                LiveSessionPill(
+                    label = livePillLabel(mock, routine, settings.units),
+                    paused = mock.run == RunState.PAUSED,
+                    onClick = vm::focusMock,
+                    onStop = vm.session::stop,
                 )
+            }
+            AnimatedVisibility(vm.tiles.offline) {
+                Panel(shape = CircleShape) {
+                    Text(
+                        "Offline · Showing saved tiles",
+                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
             }
         }
 
         // BottomEnd on wide/square foldables keeps Layers/Joystick/Locate within easy right-thumb reach.
+        val simulatedAccent = MaterialTheme.extra.simulated
         Panel(
             Modifier.align(Alignment.BottomEnd)
-                .padding(end = end + 12.dp, bottom = if (wide) bottom + 16.dp else panel + bottom + 24.dp),
+                .padding(end = end + 12.dp, bottom = if (wide) bottom + 16.dp else panel + bottom + 20.dp),
             shape = RoundedCornerShape(24.dp),
         ) {
-            Column {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 MapButton(Icons.Rounded.Layers, "Map layers", { layersOpen = true })
-                MapButton(Icons.Rounded.SportsEsports, "Joystick", vm::toggleJoystick, on = mock.joystick.visible)
+                HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                MapButton(
+                    Icons.Rounded.SportsEsports,
+                    "Joystick",
+                    vm::toggleJoystick,
+                    on = mock.joystick.visible,
+                    activeTint = simulatedAccent,
+                )
+                HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Box(contentAlignment = Alignment.Center) {
                     MapButton(
                         Icons.Rounded.MyLocation,
                         if (!mock.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
-                        locate, on = vm.following && mock.injecting,
+                        locate,
+                        on = vm.following && mock.injecting,
+                        activeTint = simulatedAccent,
                     )
-                    if (vm.locating) CircularProgressIndicator(Modifier.size(36.dp), strokeWidth = 2.dp)
+                    if (vm.locating) CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
                 }
             }
         }
@@ -305,9 +333,14 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             },
             Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = if (wide) panelWidth + start + 24.dp else start + 20.dp, bottom = if (wide) bottom + 8.dp else panel + bottom + 18.dp, end = 68.dp),
+                .padding(
+                    start = if (wide) panelWidth + start + 24.dp else start + 20.dp,
+                    bottom = if (wide) bottom + 8.dp else panel + bottom + 16.dp,
+                    end = 68.dp,
+                ),
             style = TextStyle(
-                fontSize = 10.sp, lineHeight = 13.sp,
+                fontSize = 10.sp,
+                lineHeight = 13.sp,
                 color = if (layer.isDark) Color(0xFFA9B0BD) else Color(0xFF5C616B),
                 // Readable on any map without a box behind it.
                 shadow = Shadow(scrim, blurRadius = 6f),
@@ -319,12 +352,14 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                 .align(Alignment.BottomStart)
                 .padding(start = start + 12.dp, bottom = bottom + 12.dp)
                 .width(panelWidth)
-                .heightIn(max = maxHeight - top - bottom - if (wide) header + 24.dp else header + 136.dp)
+                .heightIn(max = maxHeight - top - bottom - if (wide) header + 24.dp else header + 116.dp)
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
-                if (vm.directionsOpen) DirectionsPanel(vm, settings) else if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings) else RoutePanel(vm, mock, settings)
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+                if (vm.directionsOpen) DirectionsPanel(vm, settings)
+                else if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings)
+                else RoutePanel(vm, mock, settings)
             }
         }
     } }
@@ -334,7 +369,8 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     }
     if (vm.askOverlay) AlertDialog(
         onDismissRequest = { vm.askOverlay = false },
-        icon = { Icon(Icons.Rounded.SportsEsports, null) },
+        shape = MaterialTheme.shapes.large,
+        icon = { Icon(Icons.Rounded.SportsEsports, null, tint = MaterialTheme.extra.simulated) },
         title = { Text("Let the joystick float") },
         text = { Text("To steer from inside other apps, Pinpoint needs Android's \"Display over other apps\" permission. Turn it on for Pinpoint, then come back.") },
         confirmButton = {
@@ -346,6 +382,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
         dismissButton = { AccentTextButton("Not now", { vm.askOverlay = false }) },
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
     )
+}
+
+private fun livePillLabel(mock: MockState, routine: RoutineStatus?, units: Units): String {
+    val status = when {
+        mock.run == RunState.PAUSED -> "Paused"
+        routine != null -> routine.text
+        mock.speedMps > 0 -> Format.speed(mock.speedMps * 3.6, units)
+        else -> mock.modeLabel
+    }
+    return if (mock.name.isBlank() || routine != null) status else "$status · ${mock.name}"
 }
 
 /** Fills in the frames between fixes, so the dot glides instead of hopping. */
@@ -376,42 +422,66 @@ private fun rememberLiveMarker(mock: MockState, intervalMs: Long): androidx.comp
     return shown
 }
 
+/** Top map chrome: standalone search pill beside distinct Library and Settings glass pills. */
 @Composable
-private fun SearchBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.height(54.dp), RoundedCornerShape(27.dp)) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun TopMapBar(vm: MainViewModel, modifier: Modifier) = Row(
+    modifier,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Panel(Modifier.weight(1f).height(TopBarHeight), CircleShape) {
         Row(
-            Modifier.weight(1f).height(54.dp).clickable(role = Role.Button) { vm.screen = Screen.SEARCH }.padding(start = 18.dp),
+            Modifier
+                .fillMaxSize()
+                .clickable(role = Role.Button, onClickLabel = "Search or paste a place") { vm.screen = Screen.SEARCH }
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(Icons.Rounded.Search, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Rounded.Search, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                "Search or paste a place",
-                Modifier.padding(start = 12.dp),
+                "Search or paste…",
+                Modifier.padding(start = 10.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        PlainIconButton(Icons.Rounded.BookmarkBorder, "Library", { vm.screen = Screen.LIBRARY })
-        PlainIconButton(Icons.Rounded.Settings, "Settings", { vm.screen = Screen.SETTINGS }, Modifier.padding(end = 6.dp))
+    }
+    TopIconPill(Icons.Rounded.BookmarkBorder, "Library") { vm.screen = Screen.LIBRARY }
+    TopIconPill(Icons.Rounded.Settings, "Settings") { vm.screen = Screen.SETTINGS }
+}
+
+@Composable
+private fun TopIconPill(icon: ImageVector, label: String, onClick: () -> Unit) = Panel(Modifier.size(TopBarHeight), CircleShape) {
+    Box(
+        Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LayerSheet(selected: MapLayer?, onDismiss: () -> Unit, onSelect: (MapLayer?) -> Unit) {
-    ModalBottomSheet(onDismiss, sheetMaxWidth = 520.dp, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetMaxWidth = 520.dp,
+        shape = MaterialTheme.shapes.extraLarge,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    ) {
         Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
             MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
         }
         Text(
-            "Auto follows the theme.",
+            "Auto follows your light or dark theme.",
             Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -421,12 +491,19 @@ private fun LayerSheet(selected: MapLayer?, onDismiss: () -> Unit, onSelect: (Ma
 
 @Composable
 private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Modifier, onClick: () -> Unit) = Column(
-    modifier.clip(MaterialTheme.shapes.medium).selectable(on, role = Role.RadioButton, onClick = onClick).padding(4.dp),
+    modifier.clip(MaterialTheme.shapes.medium).selectable(on, role = Role.RadioButton, onClick = onClick).padding(2.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
     Canvas(
-        Modifier.fillMaxWidth().height(60.dp).clip(MaterialTheme.shapes.small)
-            .border(if (on) 2.dp else 1.dp, if (on) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.small),
+        Modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .clip(MaterialTheme.shapes.small)
+            .border(
+                width = if (on) 2.dp else 1.dp,
+                color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = MaterialTheme.shapes.small,
+            ),
     ) {
         if (layer == null) {
             preview(MapLayer.DARK)
@@ -440,18 +517,20 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
         }
     }
     Text(
-        name, Modifier.padding(top = 6.dp),
-        style = MaterialTheme.typography.labelMedium,
-        color = if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center, maxLines = 1,
+        name,
+        Modifier.padding(top = 6.dp),
+        style = if (on) MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp) else MaterialTheme.typography.labelMedium,
+        color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        textAlign = TextAlign.Center,
+        maxLines = 1,
     )
 }
 
 /** A small abstract of each layer's look: ground, water, a park and two roads. */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.preview(layer: MapLayer) {
     val c = when (layer) {
-        MapLayer.STANDARD -> listOf(0xFFF6F5F2, 0xFFB9DDF0, 0xFFDCEDD0, 0xFFFFFFFF, 0xFFFFE0A0)
-        MapLayer.DARK -> listOf(0xFF17191E, 0xFF0F2A3D, 0xFF1A261F, 0xFF31353E, 0xFF4A4B4E)
+        MapLayer.STANDARD -> listOf(0xFFF4F3EF, 0xFFB9DDF0, 0xFFDCEDD0, 0xFFFFFFFF, 0xFFFFE0A0)
+        MapLayer.DARK -> listOf(0xFF121417, 0xFF0F2A3D, 0xFF1A261F, 0xFF31353E, 0xFF4A4B4E)
         MapLayer.SATELLITE -> listOf(0xFF4C5A3C, 0xFF1B3346, 0xFF2F4527, 0xFF9A927E, 0xFFB9B09A)
         MapLayer.TERRAIN -> listOf(0xFFE3E8CF, 0xFF9CC7E0, 0xFFB5D29A, 0xFFB98A5A, 0xFFE07A3C)
     }.map { Color(it) }

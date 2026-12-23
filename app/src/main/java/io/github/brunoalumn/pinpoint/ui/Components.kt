@@ -6,11 +6,14 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,19 +26,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,8 +69,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -73,18 +91,25 @@ import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/** The map behind the floating controls, for them to refract. Null where a panel should be solid. */
+/** The map behind the floating controls, for them to refract. Null where a panel should stay matte-ceramic. */
 val LocalGlass = compositionLocalOf<Glass?> { null }
 
 /** The map as seen through glass. A [busy] one, such as imagery or a dark map in the light theme, needs denser glass to read on. */
 data class Glass(val map: LayerBackdrop, val busy: Boolean)
 
-/** Liquid glass over the map: blurred enough to read on, bent at the rim so it feels like a thing. */
+/** Refined liquid glass over the map: deeper blur and calmer rim refraction so labels and controls stay crisp. */
 @Composable
 private fun GlassPanel(glass: Glass, modifier: Modifier, shape: Shape, content: @Composable () -> Unit) {
     val dark = MaterialTheme.extra.dark
     val colors = MaterialTheme.colorScheme
-    val tint = colors.surfaceContainer.copy(alpha = if (glass.busy) 0.8f else if (dark) 0.46f else 0.52f)
+    val tint = colors.surfaceContainer.copy(
+        alpha = if (glass.busy) {
+            if (dark) 0.88f else 0.91f
+        } else {
+            if (dark) 0.72f else 0.78f
+        },
+    )
+    val rim = colors.outlineVariant.copy(alpha = if (glass.busy) 0.92f else if (dark) 0.85f else 0.72f)
     Box(
         modifier
             .drawBackdrop(
@@ -92,66 +117,392 @@ private fun GlassPanel(glass: Glass, modifier: Modifier, shape: Shape, content: 
                 shape = { shape },
                 effects = {
                     vibrancy()
-                    blur(6.dp.toPx())
-                    lens(20.dp.toPx(), 44.dp.toPx())
+                    blur((if (glass.busy) 16.dp else 14.dp).toPx())
+                    if (glass.busy) lens(8.dp.toPx(), 14.dp.toPx()) else lens(10.dp.toPx(), 18.dp.toPx())
                 },
-                highlight = { if (dark) Highlight.Default.copy(alpha = 0.8f) else Highlight.Default },
-                shadow = { Shadow(radius = 20.dp, color = Color.Black.copy(alpha = if (dark) 0.35f else 0.16f)) },
+                highlight = { Highlight.Default.copy(alpha = if (dark) 0.32f else 0.52f) },
+                shadow = { Shadow(radius = 14.dp, color = Color.Black.copy(alpha = if (dark) 0.38f else 0.14f)) },
                 onDrawSurface = { drawRect(tint) },
             )
+            .border(1.dp, rim, shape)
             // The map underneath must not feel touches that land on the glass.
             .pointerInput(Unit) {},
         propagateMinConstraints = true,
     ) {
-        // Fills inside the glass let it through instead of sitting on it as grey boxes.
-        MaterialTheme(colors.copy(surfaceContainerHigh = colors.onSurface.copy(alpha = if (dark) 0.1f else 0.07f))) {
+        // Soften nested track fills so they breathe with the glass while keeping thumbs/labels high-contrast.
+        MaterialTheme(
+            colors.copy(
+                surfaceContainer = colors.surfaceContainer.copy(alpha = if (dark) 0.92f else 0.95f),
+                surfaceContainerHigh = colors.onSurface.copy(
+                    alpha = if (glass.busy) {
+                        if (dark) 0.13f else 0.09f
+                    } else {
+                        if (dark) 0.11f else 0.07f
+                    },
+                ),
+                surfaceContainerHighest = colors.onSurface.copy(alpha = if (dark) 0.18f else 0.12f),
+            ),
+        ) {
             CompositionLocalProvider(LocalContentColor provides colors.onSurface, content = content)
         }
     }
 }
 
-/** The surface every floating element shares: liquid glass over the map, and otherwise a soft shadow by day, a hairline edge at night. */
+/**
+ * Floating chrome surface: refined liquid glass over the map on Android 12+ when [useGlass] is true,
+ * and unified matte-ceramic elevated surface everywhere else (wide-screen left rail, sheets, API < 31).
+ */
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
+    useGlass: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    // Blurring needs Android 12. Before that, panels stay solid.
     val glass = LocalGlass.current
-    if (glass != null && Build.VERSION.SDK_INT >= 31) return GlassPanel(glass, modifier, shape, content)
+    if (useGlass && glass != null && Build.VERSION.SDK_INT >= 31) return GlassPanel(glass, modifier, shape, content)
     val dark = MaterialTheme.extra.dark
-    val shade = Color.Black.copy(alpha = if (dark) 0.6f else 0.28f)
+    val shade = Color.Black.copy(alpha = if (dark) 0.45f else 0.14f)
     Surface(
-        modifier = modifier.shadow(if (dark) 8.dp else 14.dp, shape, clip = false, ambientColor = shade, spotColor = shade),
+        modifier = modifier.shadow(if (dark) 8.dp else 10.dp, shape, clip = false, ambientColor = shade, spotColor = shade),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = if (dark) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         content = content,
     )
 }
 
+/** Unified matte-ceramic card for grouped content in Settings, Routine timeline steps, and setup callouts. */
+@Composable
+fun SectionCard(
+    modifier: Modifier = Modifier,
+    shape: Shape = MaterialTheme.shapes.large,
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val dark = MaterialTheme.extra.dark
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = if (dark) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(contentPadding), content = content)
+    }
+}
+
+/**
+ * First-class active mock session bar: Signal Orange while broadcasting, Amber while paused.
+ * Tap the status area to recenter on the mock position.
+ */
+@Composable
+fun LiveSessionBar(
+    title: String,
+    detail: String,
+    paused: Boolean,
+    onRecenter: () -> Unit,
+    onTogglePause: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSkip: (() -> Unit)? = null,
+) {
+    val extra = MaterialTheme.extra
+    val accent by animateColorAsState(if (paused) extra.paused else extra.simulated, label = "liveAccent")
+    val container by animateColorAsState(if (paused) extra.pausedContainer else extra.simulatedContainer, label = "liveContainer")
+    val ink by animateColorAsState(if (paused) extra.onPausedContainer else extra.onSimulatedContainer, label = "liveInk")
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = container,
+        contentColor = ink,
+        border = BorderStroke(1.dp, accent.copy(alpha = if (extra.dark) 0.35f else 0.24f)),
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                if (!paused) {
+                    Box(Modifier.size(16.dp).clip(CircleShape).background(accent.copy(alpha = 0.22f)))
+                }
+                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(start = 10.dp, end = 4.dp)
+                    .clip(MaterialTheme.shapes.extraSmall)
+                    .clickable(onClickLabel = "Show mock position on map", onClick = onRecenter)
+                    .padding(vertical = 4.dp),
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = ink.copy(alpha = 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (onSkip != null) {
+                PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", onSkip, tint = ink)
+            }
+            PlainIconButton(
+                if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                if (paused) "Resume" else "Pause",
+                onTogglePause,
+                tint = ink,
+            )
+            PlainIconButton(Icons.Rounded.Stop, "Stop", onStop, tint = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+/** Compact active-mock pill for browsing or Directions while a session is running. */
+@Composable
+fun LiveSessionPill(
+    label: String,
+    paused: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onStop: (() -> Unit)? = null,
+) {
+    val extra = MaterialTheme.extra
+    val accent by animateColorAsState(if (paused) extra.paused else extra.simulated, label = "pillAccent")
+    val container by animateColorAsState(if (paused) extra.pausedContainer else extra.simulatedContainer, label = "pillContainer")
+    val ink by animateColorAsState(if (paused) extra.onPausedContainer else extra.onSimulatedContainer, label = "pillInk")
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = container,
+        contentColor = ink,
+        border = BorderStroke(1.dp, accent.copy(alpha = if (extra.dark) 0.4f else 0.28f)),
+    ) {
+        Row(
+            Modifier.heightIn(min = 36.dp).clickable(role = Role.Button, onClick = onClick)
+                .padding(start = 12.dp, end = if (onStop != null) 4.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+            Text(
+                label,
+                Modifier.padding(start = 8.dp, end = if (onStop != null) 2.dp else 0.dp),
+                style = MaterialTheme.typography.labelMedium.tabular,
+                color = ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onStop != null) {
+                Box(
+                    Modifier.size(32.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Stop mocking", onClick = onStop),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Stop, "Stop", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+/** Pill toggle, filter, quick-pick, or tab chip shared across Library, Routine, Directions and Search. */
+@Composable
+fun PinpointChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    accent: Color? = null,
+    role: Role = Role.Button,
+) {
+    val colors = MaterialTheme.colorScheme
+    val fill by animateColorAsState(
+        when {
+            selected && accent != null -> accent.copy(alpha = if (MaterialTheme.extra.dark) 0.24f else 0.14f)
+            selected -> colors.primaryContainer
+            else -> colors.surfaceContainerHigh
+        },
+        label = "chipFill",
+    )
+    val ink by animateColorAsState(
+        when {
+            selected && accent != null -> accent
+            selected -> colors.onPrimaryContainer
+            else -> colors.onSurfaceVariant
+        },
+        label = "chipInk",
+    )
+    val stroke by animateColorAsState(
+        when {
+            selected && accent != null -> accent.copy(alpha = 0.45f)
+            selected -> colors.primary.copy(alpha = 0.35f)
+            else -> colors.outlineVariant
+        },
+        label = "chipBorder",
+    )
+    Row(
+        modifier
+            .heightIn(min = 38.dp)
+            .clip(CircleShape)
+            .background(fill)
+            .border(1.dp, stroke, CircleShape)
+            .clickable(role = role, onClick = onClick)
+            .semantics { if (selected && role != Role.Button) stateDescription = "Selected" }
+            .padding(horizontal = if (icon != null) 12.dp else 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) {
+            Icon(icon, null, Modifier.padding(end = 6.dp).size(17.dp), tint = ink)
+        }
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+            color = ink,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Unified switch row replacing per-screen switch duplicates across Panels, Routine and Settings. */
+@Composable
+fun PinpointSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    detail: String? = null,
+    horizontalPadding: Dp = 16.dp,
+) = Row(
+    modifier
+        .fillMaxWidth()
+        .clip(MaterialTheme.shapes.small)
+        .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
+        .heightIn(min = 56.dp)
+        .padding(horizontal = horizontalPadding, vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        if (!detail.isNullOrEmpty()) {
+            Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Switch(checked, null)
+}
+
+/** Consistent surfaceContainer dropdown menu across map panels, Library and Routine screens. */
+@Composable
+fun PinpointMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) = DropdownMenu(
+    expanded = expanded,
+    onDismissRequest = onDismissRequest,
+    modifier = modifier,
+    shape = MaterialTheme.shapes.large,
+    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    content = content,
+)
+
+/** Unified rounded text field (14dp corners) for dialogs, Routine and Settings. */
+@Composable
+fun PinpointTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    isError: Boolean = false,
+    supportingText: String? = null,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) = OutlinedTextField(
+    value = value,
+    onValueChange = onValueChange,
+    modifier = modifier,
+    label = { Text(label) },
+    singleLine = singleLine,
+    isError = isError,
+    supportingText = supportingText?.let { msg -> { Text(msg) } },
+    textStyle = textStyle,
+    shape = MaterialTheme.shapes.medium,
+    colors = OutlinedTextFieldDefaults.colors(
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+    ),
+    keyboardOptions = keyboardOptions,
+    keyboardActions = keyboardActions,
+)
+
+/** TextFieldValue overload for selection-aware dialogs such as [NameDialog]. */
+@Composable
+fun PinpointTextField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    singleLine: Boolean = true,
+    isError: Boolean = false,
+    supportingText: String? = null,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+) = OutlinedTextField(
+    value = value,
+    onValueChange = onValueChange,
+    modifier = modifier,
+    label = { Text(label) },
+    singleLine = singleLine,
+    isError = isError,
+    supportingText = supportingText?.let { msg -> { Text(msg) } },
+    textStyle = textStyle,
+    shape = MaterialTheme.shapes.medium,
+    colors = OutlinedTextFieldDefaults.colors(
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+    ),
+    keyboardOptions = keyboardOptions,
+    keyboardActions = keyboardActions,
+)
+
 /** One of the buttons in the capsule at the edge of the map. */
 @Composable
-fun MapButton(icon: ImageVector, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, on: Boolean = false) {
-    val ink by animateColorAsState(if (on) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface, label = "map button")
+fun MapButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    on: Boolean = false,
+    activeTint: Color = MaterialTheme.colorScheme.secondary,
+) {
+    val ink by animateColorAsState(if (on) activeTint else MaterialTheme.colorScheme.onSurface, label = "map button")
     Box(
         modifier.size(48.dp).clickable(role = Role.Button, onClick = onClick).semantics { if (on) stateDescription = "On" },
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, Modifier.size(22.dp), tint = ink) }
 }
 
-/** A square button for a second choice next to a [PrimaryButton]. */
+/** A square tonal button sized to sit seamlessly beside [PrimaryButton] and [SecondaryButton]. */
 @Composable
-fun TonalIconButton(icon: ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) = Surface(
+fun TonalIconButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+) = Surface(
     onClick = onClick,
-    modifier = Modifier.size(50.dp),
+    modifier = modifier.size(48.dp),
     enabled = enabled,
     shape = MaterialTheme.shapes.medium,
     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    contentColor = MaterialTheme.colorScheme.onSurface,
-) { Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(22.dp)) } }
+    contentColor = if (enabled) tint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+) { Box(contentAlignment = Alignment.Center) { Icon(icon, label, Modifier.size(21.dp)) } }
 
 @Composable
 fun PrimaryButton(
@@ -160,39 +511,56 @@ fun PrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    containerColor: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onPrimary,
 ) = Button(
     onClick = onClick,
-    modifier = modifier.heightIn(min = 50.dp),
+    modifier = modifier.heightIn(min = 48.dp),
     enabled = enabled,
     shape = MaterialTheme.shapes.medium,
+    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
     colors = ButtonDefaults.buttonColors(
+        containerColor = containerColor,
+        contentColor = contentColor,
         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
 ) {
-    if (icon != null) Icon(icon, null, Modifier.padding(end = 8.dp).size(20.dp))
-    Text(text, style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (icon != null) Icon(icon, null, Modifier.padding(end = 8.dp).size(19.dp))
+    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
+/** Standardized 48dp tonal secondary button. */
 @Composable
-fun QuietButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: ImageVector? = null) = Button(
+fun SecondaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+) = Button(
     onClick = onClick,
-    modifier = modifier.heightIn(min = 44.dp),
+    modifier = modifier.heightIn(min = 48.dp),
+    enabled = enabled,
     shape = MaterialTheme.shapes.medium,
+    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
     colors = ButtonDefaults.buttonColors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
+        disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f),
+        disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ),
 ) {
-    if (icon != null) Icon(icon, null, Modifier.padding(end = 8.dp).size(18.dp))
-    Text(text, maxLines = 1)
+    if (icon != null) Icon(icon, null, Modifier.padding(end = 7.dp).size(18.dp))
+    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** A text button in the accent shade that stays readable on dark surfaces. */
+/** A text button in the accent shade that stays readable on both light and dark surfaces. */
 @Composable
 fun AccentTextButton(text: String, onClick: () -> Unit, enabled: Boolean = true) = TextButton(
     onClick, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
-) { Text(text) }
+) { Text(text, style = MaterialTheme.typography.labelLarge) }
 
 @Composable
 fun PlainIconButton(
@@ -207,7 +575,7 @@ fun PlainIconButton(
     colors = IconButtonDefaults.iconButtonColors(contentColor = tint, disabledContentColor = tint.copy(alpha = 0.35f)),
 ) { Icon(icon, label, Modifier.size(22.dp)) }
 
-/** A compact single-choice row. A raised thumb slides to the choice, which leaves the accent to the main action. */
+/** A compact single-choice row. A concentric sliding thumb highlights the active option without shouting. */
 @Composable
 fun <T> Segmented(
     options: List<Pair<T, String>>,
@@ -216,8 +584,12 @@ fun <T> Segmented(
     modifier: Modifier = Modifier,
     icons: Map<T, ImageVector> = emptyMap(),
 ) {
+    val thumbShape = RoundedCornerShape(11.dp)
     BoxWithConstraints(
-        modifier.clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(3.dp),
+        modifier
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(3.dp),
     ) {
         val perItem = if (options.isNotEmpty()) maxWidth / options.size else maxWidth
         val compact = (icons.isNotEmpty() && perItem < 88.dp) || perItem < 78.dp
@@ -225,10 +597,15 @@ fun <T> Segmented(
         if (index >= 0) {
             val x by animateDpAsState(perItem * index, spring(dampingRatio = 0.85f, stiffness = 500f), label = "thumb")
             val dark = MaterialTheme.extra.dark
+            val thumbFill = if (dark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
             Box(
-                Modifier.offset { IntOffset(x.roundToPx(), 0) }.width(perItem).height(36.dp)
-                    .shadow(if (dark) 0.dp else 2.dp, RoundedCornerShape(13.dp))
-                    .background(if (dark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer, RoundedCornerShape(13.dp)),
+                Modifier
+                    .offset { IntOffset(x.roundToPx(), 0) }
+                    .width(perItem)
+                    .height(34.dp)
+                    .shadow(if (dark) 0.dp else 1.dp, thumbShape)
+                    .background(thumbFill, thumbShape)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.45f else 0.7f), thumbShape),
             )
         }
         Row(Modifier.fillMaxWidth().selectableGroup()) {
@@ -240,8 +617,8 @@ fun <T> Segmented(
                 Row(
                     Modifier
                         .weight(1f)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(13.dp))
+                        .height(34.dp)
+                        .clip(thumbShape)
                         .selectable(on, role = Role.RadioButton) { onSelect(value) }
                         .padding(horizontal = if (compact) 3.dp else 6.dp),
                     horizontalArrangement = Arrangement.Center,
@@ -251,7 +628,7 @@ fun <T> Segmented(
                     Text(
                         label,
                         color = ink,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = if (compact) 12.sp else 13.sp),
+                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
@@ -271,7 +648,13 @@ object SpeedScale {
 }
 
 @Composable
-fun PaceControl(kmh: Double, onChange: (Double) -> Unit, units: Units, modifier: Modifier = Modifier) {
+fun PaceControl(
+    kmh: Double,
+    onChange: (Double) -> Unit,
+    units: Units,
+    modifier: Modifier = Modifier,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+) {
     Column(modifier) {
         Segmented(
             Pace.entries.map { it to it.label },
@@ -279,8 +662,8 @@ fun PaceControl(kmh: Double, onChange: (Double) -> Unit, units: Units, modifier:
             { onChange(it.kmh) },
             Modifier.fillMaxWidth(),
         )
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-            ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", Modifier.weight(1f))
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", Modifier.weight(1f), accentColor = accentColor)
             Text(
                 Format.speed(kmh, units),
                 Modifier.padding(start = 12.dp).widthIn(min = 72.dp),
@@ -300,31 +683,43 @@ fun ThinSlider(
     modifier: Modifier = Modifier,
     range: ClosedFloatingPointRange<Float> = 0f..1f,
     onDone: (() -> Unit)? = null,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
 ) = Slider(
     value = value,
     onValueChange = onChange,
     modifier = modifier.height(40.dp).semantics { contentDescription = label },
     valueRange = range,
     onValueChangeFinished = onDone,
-    colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+    colors = SliderDefaults.colors(
+        activeTrackColor = accentColor,
+        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ),
     thumb = {
         Box(
-            Modifier.size(20.dp).background(Color.White, CircleShape).padding(3.dp)
-                .background(MaterialTheme.colorScheme.primary, CircleShape),
+            Modifier
+                .size(20.dp)
+                .shadow(2.dp, CircleShape)
+                .background(Color.White, CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                .padding(3.dp)
+                .background(accentColor, CircleShape),
         )
     },
     track = {
         SliderDefaults.Track(
             it,
             Modifier.height(5.dp),
-            colors = SliderDefaults.colors(inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+            colors = SliderDefaults.colors(
+                activeTrackColor = accentColor,
+                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            ),
             thumbTrackGapSize = 0.dp,
             drawStopIndicator = null,
         )
     },
 )
 
-/** A list row with a leading icon, two lines of text and optional trailing actions. */
+/** A list row with a leading icon well, two lines of text and optional trailing actions. */
 @Composable
 fun ListRow(
     icon: ImageVector,
@@ -341,7 +736,7 @@ fun ListRow(
             .fillMaxWidth()
             .clickable(onClickLabel = clickLabel, onClick = onClick)
             .padding(start = 16.dp, end = 8.dp)
-            .heightIn(min = 64.dp),
+            .heightIn(min = 62.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -374,7 +769,7 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) = Text(
 
 @Composable
 fun EmptyState(icon: ImageVector, title: String, detail: String, modifier: Modifier = Modifier) = Column(
-    modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 56.dp),
+    modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 52.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
     Icon(icon, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

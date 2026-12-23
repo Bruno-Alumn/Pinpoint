@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import io.github.brunoalumn.pinpoint.MainActivity
 import io.github.brunoalumn.pinpoint.PinpointApp
@@ -20,6 +21,7 @@ import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.Suggestion
+import io.github.brunoalumn.pinpoint.ui.theme.Accent
 import kotlinx.coroutines.flow.StateFlow
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -49,7 +51,7 @@ class Automation(private val app: PinpointApp) : Stage {
         val open = PendingIntent.getActivity(app, 2, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         manager.notify(
             NOTIFICATION_ID,
-            NotificationCompat.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_pin).setColor(0xFF155FE6.toInt())
+            NotificationCompat.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_pin).setColor(Accent.toArgb())
                 .setContentTitle("${routine.name} did not run").setContentText(text)
                 .setContentIntent(open).setAutoCancel(true).build(),
         )

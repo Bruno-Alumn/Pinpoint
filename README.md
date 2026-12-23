@@ -8,11 +8,11 @@
 
 Set your Android phone's location to any place, walk it around with a joystick, or send it along a real route by foot, bike, car or bus.
 
-<a href="https://github.com/Bruno-Alumn/Pinpoint/releases/latest"><img src="https://img.shields.io/badge/Download_for_Android-155FE6?style=for-the-badge&logo=android&logoColor=white" alt="Download Pinpoint for Android" height="36"></a>
+<a href="https://github.com/Bruno-Alumn/Pinpoint/releases/latest"><img src="https://img.shields.io/badge/Download_for_Android-0D6E6E?style=for-the-badge&logo=android&logoColor=white" alt="Download Pinpoint for Android" height="36"></a>
 
-<a href="https://github.com/Bruno-Alumn/Pinpoint/releases/latest"><img src="https://img.shields.io/github/v/release/Bruno-Alumn/Pinpoint?style=flat-square&color=155FE6&label=release" alt="Latest release"></a>
+<a href="https://github.com/Bruno-Alumn/Pinpoint/releases/latest"><img src="https://img.shields.io/github/v/release/Bruno-Alumn/Pinpoint?style=flat-square&color=0D6E6E&label=release" alt="Latest release"></a>
 <img src="https://img.shields.io/badge/Android-8.0%2B-1f2937?style=flat-square&logo=android&logoColor=white" alt="Android 8.0 or later">
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2774c8?style=flat-square" alt="GPL-3.0 license"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-0D6E6E?style=flat-square" alt="GPL-3.0 license"></a>
 
 [Features](#features) · [Install](#install) · [Using Pinpoint](#using-pinpoint) · [Troubleshooting](#troubleshooting) · [Privacy](#privacy) · [Contribute](#contribute)
 
@@ -36,9 +36,8 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 **Go to a place**
 
-- Search by name or address, or paste decimal coordinates, degrees and minutes, or a `geo:` or Google Maps link.
-- Share a place from Google Maps to Pinpoint and it opens on the map.
-- See your real location as a blue dot, next to the orange one other apps get.
+- Search by name or address, tap **Paste** for copied coordinates or links, or share a place from Google Maps directly to Pinpoint.
+- See your real location as a blue dot, unmistakably separated from the orange mock signal and teal planning routes.
 - Switch between a clean light or dark map, satellite and terrain. Tiles you have seen stay available offline.
 - Keep favorites and recent places, and toggle the last one from a Quick Settings tile.
 
@@ -64,7 +63,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 **Steer by hand**
 
-- A joystick floats over other apps, with speeds from walking to driving.
+- A themed joystick floats over other apps, with speeds from walking to driving.
 - Lock the direction to keep moving, or shrink the stick to a dot at the edge.
 - Adapts to unfolded foldables and tablets with floating controls beside the live map, and keeps them clear of a half-open hinge.
 - Built-in GitHub Releases updater checks once a day (optional) and downloads signed APKs directly for Android's installer.
@@ -88,14 +87,14 @@ Pinpoint runs on Android 8.0 or later and needs no root.
 
 | Action | What it does |
 |:--|:--|
-| Tap **Directions** on a pin, or in **Route** | Suggests ways to get there by car, public transport, foot or bike |
+| Tap **Directions** on a pin, from the map center, or in **Route** | Suggests ways to get there by car, public transport, foot or bike |
 | Tap **Start** on a suggestion | Sets off right away at a realistic pace |
-| Tap **Options** on a suggestion | Opens it as a route, to change its pace, save it or export it |
-| Tap **Linger** on a pin | Goes there and wanders around the building |
-| Turn on **Linger on arrival** in a route's options | Does the same where the route ends |
-| Open **Library › Routines › New** | Puts together a routine, step by step |
+| Toggle **Linger on arrival** in Directions or route options | Wanders around the building where the route ends |
+| Tap **Customize** on a suggestion | Opens it as a route, to change its pace, save it or export it |
+| Tap **Linger** on a pin or map center | Goes there and wanders around the building |
+| Open **Library › Routines › New** | Puts together a routine on a step-by-step timeline |
 | Tap the map in **Route** | Adds a stop. Tap a stop to select it, or drag it to move it |
-| Tap the crosshair in **Route** | Adds where you are now as a stop. **Directions** can start or end there too |
+| Tap **Add here** in **Route** | Adds where you are now as a stop. **Directions** can start or end there too |
 | Tap the gamepad button | Shows or hides the floating joystick |
 | Tap the lock on the joystick | Keeps moving in the same direction |
 | Tap **Pause** on a pin | Gives apps your real location until you resume |
@@ -173,7 +172,7 @@ IP address and the area, search or route you asked for:
 | **Mock location** (`ACCESS_MOCK_LOCATION`) | Lets you choose Pinpoint in Developer options. Nothing is mocked until you do. |
 | **Notifications** (`POST_NOTIFICATIONS`) | Shows what is being mocked, with **Pause** and **Stop**. |
 | **Display over other apps** (`SYSTEM_ALERT_WINDOW`, optional) | Floats the joystick. Asked for when you first open it. |
-| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Shows your real location as a blue dot while Pinpoint is on screen. Asked for on the first start or when you tap **My location**. It is not stored or sent unless you choose it as part of a route or routine, but the map tiles for the area you look at are requested. |
+| **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, optional) | Shows your real location as a blue dot while Pinpoint is on screen. Only asked when you tap **My location** or choose your current location in a route. It is not stored or sent unless you choose it as part of a route or routine, but the map tiles for the area you look at are requested. |
 | **Foreground service, stay awake** (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `WAKE_LOCK`) | Keeps the location in place, and moving, with the screen off. |
 | **Alarms, run at startup** (`USE_EXACT_ALARM`, `SCHEDULE_EXACT_ALARM`, `RECEIVE_BOOT_COMPLETED`) | Starts scheduled routines on time, and sets them again after a restart. |
 | **Internet** (`INTERNET`) | Maps, search, routes and update checks from the services above. |

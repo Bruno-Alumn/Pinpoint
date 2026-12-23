@@ -1,15 +1,16 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import android.os.PowerManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -21,9 +22,6 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,7 +37,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -53,13 +50,13 @@ import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
-import android.os.PowerManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private const val SOURCE_URL = "https://github.com/Bruno-Alumn/Pinpoint"
+private const val FEET_PER_M = 3.28084
 
 @Composable
 fun SettingsScreen(vm: MainViewModel, settings: Settings) {
@@ -79,13 +76,24 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     SetupCard(vm.access, context, Modifier.padding(10.dp))
                 }
                 Line()
+                val power = remember { context.getSystemService(PowerManager::class.java) }
                 var overlay by remember { mutableStateOf(vm.access.canDrawOverlays()) }
+                var batteryFree by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(context.packageName) == true) }
                 LifecycleResumeEffect(Unit) {
                     overlay = vm.access.canDrawOverlays()
+                    batteryFree = power?.isIgnoringBatteryOptimizations(context.packageName) == true
                     onPauseOrDispose { }
                 }
                 StatusRow("Floating joystick", if (overlay) "Allowed over other apps" else "Needs \"Display over other apps\"", overlay) {
                     MockAccess.openOverlaySettings(context)
+                }
+                Line()
+                StatusRow(
+                    "Battery unrestricted",
+                    if (batteryFree) "Allowed for screen-off routes and scheduled routines" else "Set battery use to unrestricted for reliable routes and routines",
+                    batteryFree,
+                ) {
+                    MockAccess.openAppSettings(context)
                 }
             }
 
@@ -96,47 +104,62 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     { Format.meters(it.roundToInt().toDouble(), settings.units) },
                 ) { v -> set { it.copy(accuracyM = v.roundToInt().toDouble()) } }
                 Line()
-                SwitchRow("Natural jitter", "Drifts up to 1.5 m like a real receiver", settings.jitter) { v -> set { it.copy(jitter = v) } }
+                PinpointSwitchRow(
+                    title = "Natural jitter",
+                    checked = settings.jitter,
+                    onCheckedChange = { v -> set { it.copy(jitter = v) } },
+                    detail = if (settings.units == Units.METRIC) "Drifts up to 1.5 m like a real receiver" else "Drifts up to 5 ft like a real receiver",
+                )
                 Line()
-                SwitchRow("Automatic altitude", "Matches the ground height at each spot", settings.autoAltitude) { v -> set { it.copy(autoAltitude = v) } }
+                PinpointSwitchRow(
+                    title = "Automatic altitude",
+                    checked = settings.autoAltitude,
+                    onCheckedChange = { v -> set { it.copy(autoAltitude = v) } },
+                    detail = "Matches the ground height at each spot",
+                )
                 if (!settings.autoAltitude) {
-                    AltitudeField(settings.altitudeM) { v -> set { it.copy(altitudeM = v) } }
+                    AltitudeField(settings.altitudeM, settings.units) { v -> set { it.copy(altitudeM = v) } }
                 }
                 Line()
                 ChoiceRow(
-                    "Updates while moving", listOf(1000L to "1 Hz", 500L to "2 Hz", 200L to "5 Hz"), settings.movingIntervalMs,
+                    title = "Updates while moving",
+                    options = listOf(1000L to "1 Hz", 500L to "2 Hz", 200L to "5 Hz"),
+                    selected = settings.movingIntervalMs,
+                    detail = "Higher rates look smoother in other apps but use more battery",
                 ) { v -> set { it.copy(movingIntervalMs = v) } }
                 Line()
                 ChoiceRow(
-                    "Updates while still", listOf(5000L to "5 s", 2000L to "2 s", 1000L to "1 s"), settings.stillIntervalMs,
+                    title = "Updates while still",
+                    options = listOf(5000L to "5 s", 2000L to "2 s", 1000L to "1 s"),
+                    selected = settings.stillIntervalMs,
+                    detail = "How often a pinned location is refreshed while stationary",
                 ) { v -> set { it.copy(stillIntervalMs = v) } }
             }
 
             Group("Display") {
                 ChoiceRow(
-                    "Theme", listOf(ThemeMode.SYSTEM to "System", ThemeMode.DARK to "Dark", ThemeMode.LIGHT to "Light"), settings.theme,
+                    title = "Theme",
+                    options = listOf(ThemeMode.SYSTEM to "System", ThemeMode.DARK to "Dark", ThemeMode.LIGHT to "Light"),
+                    selected = settings.theme,
                 ) { v -> set { it.copy(theme = v) } }
                 Line()
-                ChoiceRow("Units", listOf(Units.METRIC to "Metric", Units.IMPERIAL to "Imperial"), settings.units) { v -> set { it.copy(units = v) } }
+                ChoiceRow(
+                    title = "Units",
+                    options = listOf(Units.METRIC to "Metric", Units.IMPERIAL to "Imperial"),
+                    selected = settings.units,
+                ) { v -> set { it.copy(units = v) } }
             }
 
             Group("Automation") {
-                SwitchRow("Commands from other apps", "Lets apps like Tasker, or a computer over adb, move your location and run routines", settings.commands) { v ->
-                    set { it.copy(commands = v) }
-                }
+                PinpointSwitchRow(
+                    title = "Commands from other apps",
+                    checked = settings.commands,
+                    onCheckedChange = { v -> set { it.copy(commands = v) } },
+                    detail = "Lets apps like Tasker, or a computer over adb, move your location and run routines",
+                )
                 if (settings.commands) {
                     Line()
                     TextRow("How to send commands", "Every action and an example of each", onClick = { uri.openUri("$SOURCE_URL#automation") })
-                    Line()
-                    val power = remember { context.getSystemService(PowerManager::class.java) }
-                    var free by remember { mutableStateOf(power.isIgnoringBatteryOptimizations(context.packageName)) }
-                    LifecycleResumeEffect(Unit) {
-                        free = power.isIgnoringBatteryOptimizations(context.packageName)
-                        onPauseOrDispose { }
-                    }
-                    StatusRow("Start from the background", if (free) "Allowed" else "Set battery use to unrestricted for Pinpoint", free) {
-                        MockAccess.openAppSettings(context)
-                    }
                 }
             }
 
@@ -151,9 +174,12 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
             Group("About") {
                 TextRow("Pinpoint ${BuildConfig.VERSION_NAME}", "No ads, no accounts, no analytics")
                 Line()
-                SwitchRow("Check for updates", "Checks GitHub Releases quietly once a day", settings.autoCheckUpdates) { v ->
-                    set { it.copy(autoCheckUpdates = v) }
-                }
+                PinpointSwitchRow(
+                    title = "Check for updates",
+                    checked = settings.autoCheckUpdates,
+                    onCheckedChange = { v -> set { it.copy(autoCheckUpdates = v) } },
+                    detail = "Checks GitHub Releases quietly once a day",
+                )
                 Line()
                 UpdateRow(vm)
                 Line()
@@ -208,10 +234,7 @@ private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
         title, Modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp),
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) { Column(content = content) }
+    SectionCard(content = content)
 }
 
 @Composable
@@ -223,7 +246,7 @@ private fun TextRow(title: String, detail: String, onClick: (() -> Unit)? = null
         .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Column(Modifier.weight(1f)) {
+    Column(Modifier.weight(1f).padding(end = 8.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
         Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -240,18 +263,6 @@ private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () ->
 }
 
 @Composable
-private fun SwitchRow(title: String, detail: String, on: Boolean, onChange: (Boolean) -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(role = Role.Switch) { onChange(!on) }.heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-) {
-    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    Switch(on, null)
-}
-
-@Composable
 private fun SliderRow(title: String, value: Float, range: ClosedFloatingPointRange<Float>, show: (Float) -> String, onChange: (Float) -> Unit) {
     var live by remember(value) { mutableFloatStateOf(value) }
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)) {
@@ -264,32 +275,54 @@ private fun SliderRow(title: String, value: Float, range: ClosedFloatingPointRan
 }
 
 @Composable
-private fun <T> ChoiceRow(title: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) =
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Spacer(Modifier.height(10.dp))
-        Segmented(options, selected, onSelect, Modifier.fillMaxWidth())
+private fun <T> ChoiceRow(
+    title: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    detail: String? = null,
+    onSelect: (T) -> Unit,
+) = Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
+    Text(title, style = MaterialTheme.typography.bodyLarge)
+    if (!detail.isNullOrEmpty()) {
+        Text(
+            detail,
+            Modifier.padding(top = 2.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
+    Spacer(Modifier.height(10.dp))
+    Segmented(options, selected, onSelect, Modifier.fillMaxWidth())
+}
 
 @Composable
-private fun AltitudeField(meters: Double, onChange: (Double) -> Unit) {
+private fun AltitudeField(meters: Double, units: Units, onChange: (Double) -> Unit) {
     val focus = LocalFocusManager.current
-    var text by remember { mutableStateOf(meters.roundToInt().toString()) }
-    val value = text.trim().replace(',', '.').toDoubleOrNull()
+    val imperial = units == Units.IMPERIAL
+    var text by remember(units) {
+        mutableStateOf((if (imperial) meters * FEET_PER_M else meters).roundToInt().toString())
+    }
+    val parsedMeters = text.trim().replace(',', '.').toDoubleOrNull()
+        ?.let { if (imperial) it / FEET_PER_M else it }
         ?.takeIf { it in LocationFuzz.MIN_ALTITUDE_M..LocationFuzz.MAX_ALTITUDE_M }
-    OutlinedTextField(
-        text,
-        {
-            text = it
-            it.trim().replace(',', '.').toDoubleOrNull()?.takeIf { v -> v in LocationFuzz.MIN_ALTITUDE_M..LocationFuzz.MAX_ALTITUDE_M }?.let(onChange)
+    val minDisplay = (if (imperial) LocationFuzz.MIN_ALTITUDE_M * FEET_PER_M else LocationFuzz.MIN_ALTITUDE_M).roundToInt()
+    val maxDisplay = (if (imperial) LocationFuzz.MAX_ALTITUDE_M * FEET_PER_M else LocationFuzz.MAX_ALTITUDE_M).roundToInt()
+    val unitSuffix = if (imperial) "ft" else "m"
+
+    PinpointTextField(
+        value = text,
+        onValueChange = { next ->
+            text = next
+            next.trim().replace(',', '.').toDoubleOrNull()
+                ?.let { if (imperial) it / FEET_PER_M else it }
+                ?.takeIf { it in LocationFuzz.MIN_ALTITUDE_M..LocationFuzz.MAX_ALTITUDE_M }
+                ?.let(onChange)
         },
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
-        label = { Text("Altitude in meters") },
-        singleLine = true,
-        isError = value == null,
-        supportingText = if (value == null) ({ Text("From -500 to 20000") }) else null,
+        label = "Altitude ($unitSuffix)",
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
+        isError = parsedMeters == null,
+        supportingText = if (parsedMeters == null) "From $minDisplay to $maxDisplay $unitSuffix" else null,
         textStyle = MaterialTheme.typography.bodyLarge.tabular,
-        shape = MaterialTheme.shapes.medium,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions { focus.clearFocus() },
     )

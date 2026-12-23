@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -16,106 +17,156 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-val Accent = Color(0xFF155FE6)
+/** Primary Precision Teal brand accent for planning, routes, pins and controls. */
+val Accent = Color(0xFF0D6E6E)
 
-/** The blue dot: where the phone really is. */
+/** The blue dot: exclusively where the phone physically is. */
 val You = Color(0xFF1A7BFF)
 
-/** Everything about the mock position, so it is never mistaken for the real one. */
-val Simulated = Color(0xFFF2700C)
+/** Everything about the active mock position, so it is never mistaken for the real one. */
+val Simulated = Color(0xFFE85D04)
 
 private val Dark = darkColorScheme(
-    primary = Color(0xFF2F6FED),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF1B2B4D),
-    onPrimaryContainer = Color(0xFFC3D6FF),
-    secondary = Color(0xFF8AB1FF),
-    onSecondary = Color(0xFF0E1013),
-    background = Color(0xFF111316),
-    onBackground = Color(0xFFECEDF0),
-    surface = Color(0xFF111316),
-    onSurface = Color(0xFFECEDF0),
-    onSurfaceVariant = Color(0xFF9DA2AD),
-    surfaceContainerLowest = Color(0xFF111316),
-    surfaceContainerLow = Color(0xFF17191D),
-    surfaceContainer = Color(0xFF1C1E23),
-    surfaceContainerHigh = Color(0xFF272A30),
-    surfaceContainerHighest = Color(0xFF3A3E46),
-    outline = Color(0xFF4A4F59),
-    outlineVariant = Color(0xFF2C2F36),
-    error = Color(0xFFFF7A70),
-    onError = Color(0xFF2A0705),
-    inverseSurface = Color(0xFF30343B),
-    inverseOnSurface = Color(0xFFECEDF0),
-    inversePrimary = Color(0xFF8AB1FF),
+    primary = Color(0xFF34C6BC),
+    onPrimary = Color(0xFF07201E),
+    primaryContainer = Color(0xFF123635),
+    onPrimaryContainer = Color(0xFFB4EFEA),
+    secondary = Color(0xFF6AD8D0),
+    onSecondary = Color(0xFF07201E),
+    secondaryContainer = Color(0xFF1A3333),
+    onSecondaryContainer = Color(0xFFB4EFEA),
+    background = Color(0xFF121417),
+    onBackground = Color(0xFFF0F1F4),
+    surface = Color(0xFF121417),
+    onSurface = Color(0xFFF0F1F4),
+    surfaceVariant = Color(0xFF242830),
+    onSurfaceVariant = Color(0xFF9A9FA9),
+    surfaceContainerLowest = Color(0xFF0E1013),
+    surfaceContainerLow = Color(0xFF181A1F),
+    surfaceContainer = Color(0xFF1E2127),
+    surfaceContainerHigh = Color(0xFF282C34),
+    surfaceContainerHighest = Color(0xFF363B45),
+    outline = Color(0xFF4C525E),
+    outlineVariant = Color(0xFF2D313A),
+    error = Color(0xFFFF6B63),
+    onError = Color(0xFF2B0806),
+    errorContainer = Color(0xFF3B1513),
+    onErrorContainer = Color(0xFFFFC5C1),
+    inverseSurface = Color(0xFF2C3038),
+    inverseOnSurface = Color(0xFFF0F1F4),
+    inversePrimary = Color(0xFF6AD8D0),
 )
 
 private val Light = lightColorScheme(
     primary = Accent,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE1EAFF),
-    onPrimaryContainer = Color(0xFF0B3A94),
-    secondary = Color(0xFF1452C4),
+    primaryContainer = Color(0xFFD7F0EE),
+    onPrimaryContainer = Color(0xFF084747),
+    secondary = Color(0xFF0B5C5C),
     onSecondary = Color.White,
-    background = Color(0xFFF5F5F7),
-    onBackground = Color(0xFF17181B),
-    surface = Color(0xFFF5F5F7),
-    onSurface = Color(0xFF17181B),
-    onSurfaceVariant = Color(0xFF63676F),
+    secondaryContainer = Color(0xFFE2EFEE),
+    onSecondaryContainer = Color(0xFF0A4747),
+    background = Color(0xFFF4F3EF),
+    onBackground = Color(0xFF16181C),
+    surface = Color(0xFFF4F3EF),
+    onSurface = Color(0xFF16181C),
+    surfaceVariant = Color(0xFFEAE8E1),
+    onSurfaceVariant = Color(0xFF5E626B),
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color.White,
+    surfaceContainerLow = Color(0xFFFAF9F6),
     surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFF0F0F3),
-    surfaceContainerHighest = Color(0xFFE2E3E7),
-    outline = Color(0xFFBDC0C7),
-    outlineVariant = Color(0xFFE8E9EC),
-    error = Color(0xFFC0342B),
+    surfaceContainerHigh = Color(0xFFECEAE4),
+    surfaceContainerHighest = Color(0xFFE0DDD5),
+    outline = Color(0xFFB6B9C0),
+    outlineVariant = Color(0xFFE4E2DC),
+    error = Color(0xFFC9372C),
     onError = Color.White,
-    inverseSurface = Color(0xFF23252A),
-    inverseOnSurface = Color(0xFFF3F4F6),
-    inversePrimary = Color(0xFF9DBEFF),
+    errorContainer = Color(0xFFFCE8E6),
+    onErrorContainer = Color(0xFF7A1912),
+    inverseSurface = Color(0xFF202328),
+    inverseOnSurface = Color(0xFFF4F3EF),
+    inversePrimary = Color(0xFF5CD6CC),
 )
 
 @Immutable
-data class ExtraColors(val dark: Boolean, val live: Color, val simulated: Color, val paused: Color, val star: Color)
+data class ExtraColors(
+    val dark: Boolean,
+    val live: Color,
+    val simulated: Color,
+    val simulatedContainer: Color,
+    val onSimulatedContainer: Color,
+    val real: Color,
+    val paused: Color,
+    val pausedContainer: Color,
+    val onPausedContainer: Color,
+    val star: Color,
+)
 
-private val LocalExtra = staticCompositionLocalOf { ExtraColors(true, Color.Green, Color.Red, Color.Yellow, Color.Yellow) }
+private val DarkExtra = ExtraColors(
+    dark = true,
+    live = Color(0xFF34D399),
+    simulated = Color(0xFFFF7E33),
+    simulatedContainer = Color(0xFF331D10),
+    onSimulatedContainer = Color(0xFFFFC29B),
+    real = Color(0xFF4D9BFF),
+    paused = Color(0xFFF2B84B),
+    pausedContainer = Color(0xFF302512),
+    onPausedContainer = Color(0xFFFAD893),
+    star = Color(0xFFF5B942),
+)
+
+private val LightExtra = ExtraColors(
+    dark = false,
+    live = Color(0xFF15803D),
+    simulated = Simulated,
+    simulatedContainer = Color(0xFFFDECE1),
+    onSimulatedContainer = Color(0xFF7A2D00),
+    real = You,
+    paused = Color(0xFFA86400),
+    pausedContainer = Color(0xFFFAF0DC),
+    onPausedContainer = Color(0xFF663B00),
+    star = Color(0xFFB87400),
+)
+
+private val LocalExtra = staticCompositionLocalOf { DarkExtra }
 
 val MaterialTheme.extra: ExtraColors
     @Composable get() = LocalExtra.current
 
-/** Digits that keep their width, for values that change in place. */
+/** Direct token lookup for canvas surfaces (e.g. MapView dark/satellite layers independent of UI theme). */
+fun pinpointColorScheme(dark: Boolean): ColorScheme = if (dark) Dark else Light
+
+/** Direct semantic color lookup for canvas/service surfaces. */
+fun pinpointExtraColors(dark: Boolean): ExtraColors = if (dark) DarkExtra else LightExtra
+
+/** Digits that keep their width, for coordinates, speeds, distances and times. */
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
 
 private val Type = Typography().run {
     copy(
-        titleLarge = titleLarge.copy(fontSize = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
-        titleMedium = titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        titleSmall = titleSmall.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        bodyLarge = bodyLarge.copy(fontSize = 15.sp, letterSpacing = 0.sp),
-        bodyMedium = bodyMedium.copy(letterSpacing = 0.sp),
-        bodySmall = bodySmall.copy(letterSpacing = 0.sp),
-        labelLarge = labelLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
-        labelMedium = labelMedium.copy(letterSpacing = 0.sp),
+        titleLarge = titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+        titleMedium = titleMedium.copy(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        titleSmall = titleSmall.copy(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        bodyLarge = bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp, letterSpacing = 0.sp),
+        bodyMedium = bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = 0.sp),
+        bodySmall = bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp, letterSpacing = 0.sp),
+        labelLarge = labelLarge.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp),
+        labelMedium = labelMedium.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.1.sp),
+        labelSmall = labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp),
     )
 }
 
 private val Corners = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(14.dp),
     large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(26.dp),
 )
 
 @Composable
 fun PinpointTheme(dark: Boolean, content: @Composable () -> Unit) {
-    val extra = if (dark) {
-        ExtraColors(true, Color(0xFF3DD68C), Color(0xFFFF8A3D), Color(0xFFF2B84B), Color(0xFFF2B84B))
-    } else {
-        ExtraColors(false, Color(0xFF16834C), Simulated, Color(0xFF9A6200), Color(0xFFB87400))
-    }
-    CompositionLocalProvider(LocalExtra provides extra) {
-        MaterialTheme(if (dark) Dark else Light, Corners, Type, content)
+    CompositionLocalProvider(LocalExtra provides pinpointExtraColors(dark)) {
+        MaterialTheme(pinpointColorScheme(dark), Corners, Type, content)
     }
 }

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.github.brunoalumn.pinpoint.MainActivity
@@ -24,6 +25,7 @@ import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.Format
+import io.github.brunoalumn.pinpoint.ui.theme.pinpointExtraColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -225,7 +227,7 @@ class MockLocationService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        overlay.keepOnScreen()
+        overlay.onConfigurationChanged(newConfig)
     }
 
     override fun onDestroy() {
@@ -249,9 +251,11 @@ class MockLocationService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val semantic = pinpointExtraColors(dark = false)
+        val accentColor = (if (state.run == RunState.PAUSED) semantic.paused else semantic.simulated).toArgb()
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_pin)
-            .setColor(0xFF155FE6.toInt())
+            .setColor(accentColor)
             .setContentTitle(text.title)
             .setContentText(text.body)
             .setSubText(text.mode)
