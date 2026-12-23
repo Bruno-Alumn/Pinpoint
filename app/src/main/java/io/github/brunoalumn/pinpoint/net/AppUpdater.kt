@@ -135,7 +135,7 @@ object AppUpdater {
         try {
             val code = conn.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
-                conn.errorStream?.use { it.readBytes() }
+                conn.errorStream?.use { it.readBytes() }.let { }
                 throw HttpStatusException(code)
             }
             val total = conn.contentLengthLong.takeIf { it > 0 } ?: update.apkSize

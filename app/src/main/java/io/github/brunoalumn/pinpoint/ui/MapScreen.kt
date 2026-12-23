@@ -159,7 +159,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val wide = maxWidth > 600.dp
+        val wide = isWideLayout(maxWidth)
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = LocalLayoutDirection.current
         val start = safe.calculateLeftPadding(direction)
@@ -168,13 +168,13 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
         // The map stays put when the keyboard of another screen opens on top of it.
         val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
         var panel by remember { mutableStateOf(0.dp) }
-        val panelWidth = if (wide) 400.dp else maxWidth - start - end - 24.dp
+        val panelWidth = if (wide) sidePaneWidth(maxWidth) else maxWidth - start - end - 24.dp
 
         // The crosshair glides with the panel instead of jumping when its height changes.
         val coverage = with(density) { (if (wide) bottom else panel + bottom + 12.dp).toPx() }
         val covered by animateFloatAsState(coverage, tween(220), label = "covered")
         val settled by rememberUpdatedState(panel > 0.dp && covered == coverage)
-        val left = with(density) { (if (wide) panelWidth + start + 12.dp else 0.dp).toPx() }
+        val left = with(density) { (if (wide) panelWidth + start + 24.dp else 0.dp).toPx() }
         val header = if (vm.directionsOpen) 118.dp else 64.dp
         val topPx = with(density) { (if (wide) top else top + header).toPx() }
         SideEffect { vm.map.insets(topPx, covered, left) }
@@ -230,7 +230,10 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
 
         AnimatedVisibility(
             vm.tiles.offline,
-            Modifier.align(Alignment.TopCenter).padding(top = top + if (wide) 12.dp else header + 12.dp),
+            Modifier.align(Alignment.TopCenter).padding(
+                start = if (wide) panelWidth + start + 24.dp else 0.dp,
+                top = top + if (wide) 12.dp else header + 12.dp,
+            ),
         ) {
             Panel(shape = RoundedCornerShape(50)) {
                 Text(
@@ -241,9 +244,10 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer) {
             }
         }
 
+        // BottomEnd on wide/square foldables keeps Layers/Joystick/Locate within easy right-thumb reach.
         Column(
-            Modifier.align(if (wide) Alignment.TopEnd else Alignment.BottomEnd)
-                .padding(end = end + 12.dp, top = if (wide) top + 12.dp else 0.dp, bottom = if (wide) 0.dp else panel + bottom + 24.dp),
+            Modifier.align(Alignment.BottomEnd)
+                .padding(end = end + 12.dp, bottom = if (wide) bottom + 16.dp else panel + bottom + 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             MapButton(Icons.Rounded.Layers, "Map layers", { layersOpen = true })
@@ -356,7 +360,7 @@ private fun SearchBar(vm: MainViewModel, modifier: Modifier) = Panel(modifier.he
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LayerSheet(selected: MapLayer?, onDismiss: () -> Unit, onSelect: (MapLayer?) -> Unit) {
-    ModalBottomSheet(onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    ModalBottomSheet(onDismiss, sheetMaxWidth = 520.dp, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 16.dp),

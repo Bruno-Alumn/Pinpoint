@@ -65,6 +65,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 - A joystick floats over other apps, with speeds from walking to driving.
 - Lock the direction to keep moving, or shrink the stick to a dot at the edge.
+- Adapts to unfolded foldables and tablets with a left control rail beside the live map.
 - Built-in GitHub Releases updater checks once a day (optional) and downloads signed APKs directly for Android's installer.
 
 ## Install
