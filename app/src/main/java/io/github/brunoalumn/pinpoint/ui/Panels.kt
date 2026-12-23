@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Place
@@ -240,6 +241,9 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     var naming by rememberSaveable { mutableStateOf(false) }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
     val export = rememberExporter(vm)
+    val addReal = rememberWithReal(vm, vm::addStopHere)
+    // While mocking, a route carries on from the mock position.
+    val addHere = { mock.position?.takeIf { mock.injecting }?.let(vm::addStopHere) ?: addReal() }
 
     TabRow(vm) {
         Box {
@@ -267,7 +271,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
                     selected != null -> "Stop ${selected + 1} of ${draft.stops.size}"
                     draft.playable -> "${Format.distance(draft.meters, settings.units)}  ·  ${Format.duration(draft.seconds)}"
                     draft.isEmpty -> "Tap the map to add stops"
-                    else -> "Tap again to add the next stop"
+                    else -> "Tap to add another stop"
                 },
                 style = MaterialTheme.typography.titleMedium.tabular,
                 maxLines = 1,
@@ -295,6 +299,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
             PlainIconButton(Icons.Rounded.DeleteOutline, "Remove stop", { vm.removeStop(selected) }, tint = MaterialTheme.colorScheme.error)
             PlainIconButton(Icons.Rounded.Close, "Done", { vm.selectStop(null) })
         } else if (!draft.isEmpty) {
+            PlainIconButton(Icons.Rounded.MyLocation, "Add current location as a stop", addHere)
             PlainIconButton(Icons.AutoMirrored.Rounded.Undo, "Undo last stop", vm::undoStop)
         }
     }
@@ -308,6 +313,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     if (draft.isEmpty) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("Directions", Icons.Rounded.Directions, vm::openDirections, Modifier.weight(1f))
+            TonalIconButton(Icons.Rounded.MyLocation, "Add current location as a stop", addHere)
             TonalIconButton(Icons.Rounded.FileOpen, "Import GPX", { open.launch(arrayOf("*/*")) })
         }
     } else if (allowed) {

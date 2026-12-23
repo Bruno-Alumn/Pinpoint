@@ -81,7 +81,7 @@ fun PinpointUi(vm: MainViewModel, settings: Settings, dark: Boolean) {
             if (result == SnackbarResult.ActionPerformed) notice.onAction()
         }
     }
-    BackHandler(vm.screen == Screen.MAP && vm.directionsOpen) { vm.closeDirections() }
+    BackHandler(vm.screen == Screen.MAP && vm.canStepBack) { vm.stepBack() }
     BackHandler(vm.screen != Screen.MAP) { vm.closeScreen() }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {

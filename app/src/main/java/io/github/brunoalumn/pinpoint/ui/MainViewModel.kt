@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 
 enum class Screen { MAP, SEARCH, LIBRARY, ROUTINE, SETTINGS }
@@ -458,6 +459,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Hands over the real location, at once or as soon as there is a fix. Needs the location
+     * permission, which the caller has just checked.
+     */
+    fun withReal(then: (LatLng) -> Unit) {
+        real.start()
+        real.fix.value?.let { return then(it.at) }
+        val manager = graph.getSystemService(LocationManager::class.java)
+        if (!LocationManagerCompat.isLocationEnabled(manager)) return say("Location is turned off on this phone")
+        if (locating) return
+        locating = true
+        viewModelScope.launch {
+            val fix = withTimeoutOrNull(12_000) { real.fix.filterNotNull().first() }
+            locating = false
+            if (fix != null) then(fix.at) else say("No location fix yet. Try again outdoors.")
+        }
+    }
+
     private fun showMe(l: Location) {
         real.take(l)
         map.flyTo(LatLng(l.latitude, l.longitude), map.zoom.coerceAtLeast(15.0))
@@ -496,6 +515,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (routeActive) return
         selectedStop = null
         editDraft { it.copy(stops = it.stops + at.toRoutePoint()) }
+    }
+
+    /** Adds where you are now as the next stop, and brings it into view. */
+    fun addStopHere(at: LatLng) {
+        // A fix can take a while, and the route may be gone by then.
+        if (routeActive || directionsOpen || tab != PanelTab.ROUTE) return
+        if (draft.stops.lastOrNull()?.let { Geo.distance(it.latLng, at) < 1 } == true) return say("You are already the last stop")
+        following = false
+        addStop(at)
+        if (draft.playable) map.fit(draft.path.map { it.latLng }) else map.flyTo(at, map.zoom.coerceAtLeast(15.0))
     }
 
     fun selectStop(index: Int?) {
@@ -686,6 +715,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val back = picking?.back
         picking = null
         screen = back ?: if (screen == Screen.ROUTINE) Screen.LIBRARY else Screen.MAP
+    }
+
+    fun startFrom(at: LatLng) {
+        if (directionsOpen) setEnd(origin = true, Endpoint(null, at))
+    }
+
+    /** Whether the map screen has something for the back gesture to undo before it leaves the app. */
+    val canStepBack: Boolean get() = directionsOpen || selectedStop != null || tab == PanelTab.ROUTE || pin != null
+
+    /** One step back on the map: out of directions, off a stop, back to Pin, then off the pin. */
+    fun stepBack() = when {
+        directionsOpen -> closeDirections()
+        selectedStop != null -> selectStop(null)
+        tab == PanelTab.ROUTE -> choose(PanelTab.PIN)
+        else -> clearPin()
     }
 
     /** A tap on the map fills the first empty end, then moves the destination. */

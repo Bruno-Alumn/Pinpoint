@@ -60,12 +60,17 @@ suspend fun PointerInputScope.mapGestures(state: MapState, listener: MapGestureL
         var pinched = false
         var upAt = down.uptimeMillis
         var centroid = down.position
+        var cancelled = false
 
         while (true) {
             val event = awaitPointerEvent()
             val pressed = event.changes.filter { it.pressed }
             upAt = event.changes.first().uptimeMillis
-            if (pressed.isEmpty()) break
+            if (pressed.isEmpty()) {
+                // Compose reports a cancelled touch, such as one that became the back gesture, as a lift that is already consumed.
+                cancelled = event.changes.all { it.isConsumed }
+                break
+            }
             fingers = maxOf(fingers, pressed.size)
 
             if (pressed.size > 1) {
@@ -108,6 +113,7 @@ suspend fun PointerInputScope.mapGestures(state: MapState, listener: MapGestureL
         val quick = upAt - down.uptimeMillis < 300
         when {
             handle != null && pastSlop && fingers == 1 -> listener.onDragEnd(handle)
+            cancelled -> Unit
             pastSlop -> if (!second || fingers > 1) {
                 val limit = viewConfiguration.maximumFlingVelocity
                 val v = tracker.calculateVelocity(Velocity(limit, limit))
