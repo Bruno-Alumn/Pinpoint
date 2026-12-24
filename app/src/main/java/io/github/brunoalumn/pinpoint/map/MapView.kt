@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -58,7 +59,8 @@ import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
 import io.github.brunoalumn.pinpoint.ui.theme.pinpointExtraColors
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -68,9 +70,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+@Immutable
 data class LiveMarker(val at: LatLng, val bearing: Double, val moving: Boolean, val paused: Boolean)
 
 /** What to draw on top of the tiles. */
+@Immutable
 data class MapMarkers(
     val path: List<RoutePoint> = emptyList(),
     val stops: List<RoutePoint> = emptyList(),
@@ -90,6 +94,7 @@ data class MapMarkers(
 )
 
 /** The real position. It is not [live] while a mock position hides it, and then shows the last one known. */
+@Immutable
 data class RealMarker(val at: LatLng, val accuracyM: Double, val live: Boolean)
 
 /** Map overlay colors derived strictly from Pinpoint's design tokens for the active map brightness. */
@@ -115,6 +120,22 @@ private class MapStyle(val onDark: Boolean) {
     val crosshairHalo: Color = if (onDark) scheme.surfaceContainerLowest.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.92f)
 }
 
+/** Pre-allocated drawing scratchpad so 60–120 Hz marker frames avoid per-frame Path/Stroke allocations. */
+private class MarkerScratch(density: Float) {
+    val linePath = Path()
+    val buildingPath = Path()
+    val conePath = Path()
+    val dotEffect = PathEffect.dashPathEffect(floatArrayOf(0.1f, 9f * density))
+    val solidCasing = Stroke(8.5f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val dottedCasing = Stroke(8.5f * density, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dotEffect)
+    val solidLine = Stroke(5f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    val dottedLine = Stroke(6f * density, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dotEffect)
+    val buildingStroke = Stroke(2f * density, join = StrokeJoin.Round)
+    val thinStroke = Stroke(1f * density)
+    val crosshairHaloRing = Stroke(3.2f * density)
+    val crosshairInkRing = Stroke(1.2f * density)
+}
+
 @Composable
 fun MapView(
     state: MapState,
@@ -135,19 +156,23 @@ fun MapView(
             .collect(loader::want)
     }
 
-    // Keeps frames coming while freshly arrived tiles fade in.
-    var frame by remember { mutableLongStateOf(0L) }
+    // Separate tile and label fade ticks so fading tiles never force 120 Hz label redraws and vice versa.
+    var tileFrame by remember { mutableLongStateOf(0L) }
+    var labelFrame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(loader) {
         snapshotFlow { loader.arrivals }.collect {
             val until = System.nanoTime() + FADE_NS + 32_000_000
-            while (System.nanoTime() < until) withFrameNanos { frame = it }
+            while (System.nanoTime() < until) withFrameNanos { tileFrame = it }
         }
     }
 
     val style = remember(layer.isDark) { MapStyle(layer.isDark) }
+    val scratch = remember(density) { MarkerScratch(density) }
     val lines = remember(markers.path, markers.trip, markers.alternatives, style) { strokes(markers, style) }
     val text = rememberTextMeasurer(cacheSize = 32)
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+    val srcRect = remember { Rect() }
+    val dstRect = remember { Rect() }
 
     val palette = layer.sources.first().palette
     val fontScale = LocalDensity.current.fontScale.coerceAtMost(1.4f)
@@ -165,14 +190,16 @@ fun MapView(
             val view = visibleTiles(state, layer.sources.first())
             val tiles = view.mapNotNull { loader.shapesNear(it) }.distinctBy { it.first.path }
             Triple(tiles, view, floor(state.zoom * 2) / 2)
-        }.distinctUntilChanged().conflate().collect { (tiles, view, zoom) ->
-            if (tiles.isEmpty()) return@collect
+        }.distinctUntilChanged().collectLatest { (tiles, view, zoom) ->
+            if (tiles.isEmpty()) return@collectLatest
+            // During fast flings/zoom animations, briefly wait so intermediate off-screen frames skip label layout.
+            if (state.animating) delay(50)
             val fresh = withContext(Dispatchers.Default) { layout.place(tiles, view, zoom) }
             val known = labels.associateBy { it.id }
             fresh.forEach { l -> known[l.id]?.let { l.shownAt = it.shownAt } }
             labels = fresh
             val until = System.nanoTime() + 260_000_000
-            while (System.nanoTime() < until) withFrameNanos { frame = it }
+            while (System.nanoTime() < until) withFrameNanos { labelFrame = it }
         }
     }
 
@@ -183,24 +210,24 @@ fun MapView(
             .pointerInput(state, listener) { mapGestures(state, listener) },
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            frame
+            tileFrame
             loader.arrivals
-            for (source in layer.sources) drawTiles(state, source, loader, paint)
+            for (source in layer.sources) drawTiles(state, source, loader, paint, srcRect, dstRect)
         }
         if (palette != null) Canvas(Modifier.fillMaxSize()) {
-            frame
+            labelFrame
             drawLabels(state, labels, pens, palette, System.nanoTime())
         }
         Canvas(Modifier.fillMaxSize()) {
             val currentLive = live()
-            drawBuilding(state, markers.building, style, paused = currentLive?.paused == true)
-            for (line in lines) drawLine(state, line, style)
-            markers.you?.let { drawYou(state, it, style, text) }
+            drawBuilding(state, markers.building, style, paused = currentLive?.paused == true, scratch = scratch)
+            for (line in lines) drawLine(state, line, style, scratch)
+            markers.you?.let { drawYou(state, it, style, text, scratch) }
             drawEnds(state, markers.ends, style)
             drawStops(state, markers, style, text)
-            currentLive?.let { drawLive(state, it, style) }
+            currentLive?.let { drawLive(state, it, style, scratch) }
             markers.pin?.let { drawPin(state.toScreen(it), style) }
-            if (markers.crosshair) drawCrosshair(state.anchor, style)
+            if (markers.crosshair) drawCrosshair(state.anchor, style, scratch)
         }
     }
 }
@@ -227,8 +254,9 @@ private class Grid(state: MapState, source: TileSource) {
 
 /** On-screen tiles, nearest the center first. */
 private fun visibleTiles(state: MapState, source: TileSource): List<TileKey> {
-    if (state.size.width == 0) return emptyList()
+    if (state.size.width <= 0 || state.size.height <= 0) return emptyList()
     val g = Grid(state, source)
+    if (!g.tilePx.isFinite() || g.tilePx <= 0.0) return emptyList()
     val mx = state.cx * g.n - 0.5
     val my = state.cy * g.n - 0.5
     return g.ys.flatMap { y -> g.xs.map { x -> x to y } }
@@ -244,12 +272,18 @@ private fun overview(tiles: List<TileKey>): List<TileKey> {
     return wide.toList() + tiles
 }
 
-private fun DrawScope.drawTiles(state: MapState, source: TileSource, loader: TileLoader, paint: Paint) {
-    if (state.size.width == 0) return
+private fun DrawScope.drawTiles(
+    state: MapState,
+    source: TileSource,
+    loader: TileLoader,
+    paint: Paint,
+    src: Rect,
+    dst: Rect,
+) {
+    if (state.size.width <= 0 || state.size.height <= 0) return
     val g = Grid(state, source)
+    if (!g.tilePx.isFinite() || g.tilePx <= 0.0) return
     val now = System.nanoTime()
-    val src = Rect()
-    val dst = Rect()
     drawIntoCanvas { canvas ->
         val c = canvas.nativeCanvas
         for (y in g.ys) for (x in g.xs) {
@@ -319,12 +353,13 @@ private fun strokes(m: MapMarkers, style: MapStyle): List<WorldLine> {
 fun TripLeg.lineColor(onDark: Boolean): Color? = color?.let { Color(0xFF000000 or it.toLong()) }
     ?.takeIf { if (onDark) it.luminance() > 0.12f else it.luminance() in 0.02f..0.55f }
 
-private fun DrawScope.drawLine(state: MapState, line: WorldLine, style: MapStyle) {
+private fun DrawScope.drawLine(state: MapState, line: WorldLine, style: MapStyle, scratch: MarkerScratch) {
     if (line.xs.size < 2) return
     val world = state.worldPx
     val anchor = state.anchor
     val margin = 24f
-    val path = Path()
+    val path = scratch.linePath
+    path.rewind()
     var last = 0
     var lastX = MapState.wrap(line.xs[0] - state.cx) * world + anchor.x
     var lastY = (line.ys[0] - state.cy) * world + anchor.y
@@ -345,22 +380,26 @@ private fun DrawScope.drawLine(state: MapState, line: WorldLine, style: MapStyle
         lastX = x
         lastY = y
     }
-    // Zero-length dashes with round caps make dots.
-    val dots = if (line.dotted) PathEffect.dashPathEffect(floatArrayOf(0.1f, 9.dp.toPx())) else null
-    drawPath(path, style.routeCasing, style = Stroke(8.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
-    drawPath(path, line.color, style = Stroke((if (line.dotted) 6 else 5).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dots))
+    drawPath(path, style.routeCasing, style = if (line.dotted) scratch.dottedCasing else scratch.solidCasing)
+    drawPath(path, line.color, style = if (line.dotted) scratch.dottedLine else scratch.solidLine)
 }
 
 /** Building footprint highlighted in Signal Orange while lingering (Amber while paused). */
-private fun DrawScope.drawBuilding(state: MapState, outline: List<LatLng>, style: MapStyle, paused: Boolean) {
+private fun DrawScope.drawBuilding(
+    state: MapState,
+    outline: List<LatLng>,
+    style: MapStyle,
+    paused: Boolean,
+    scratch: MarkerScratch,
+) {
     if (outline.size < 3) return
-    val path = Path().apply {
-        outline.forEachIndexed { i, p -> state.toScreen(p).let { if (i == 0) moveTo(it.x, it.y) else lineTo(it.x, it.y) } }
-        close()
-    }
+    val path = scratch.buildingPath
+    path.rewind()
+    outline.forEachIndexed { i, p -> state.toScreen(p).let { if (i == 0) path.moveTo(it.x, it.y) else path.lineTo(it.x, it.y) } }
+    path.close()
     val color = if (paused) style.paused else style.simulated
     drawPath(path, color.copy(alpha = if (style.onDark) 0.22f else 0.16f))
-    drawPath(path, color, style = Stroke(2.dp.toPx(), join = StrokeJoin.Round))
+    drawPath(path, color, style = scratch.buildingStroke)
 }
 
 /** Distinct origin (hollow Teal ring) vs destination (solid Teal badge) so route direction reads at a glance. */
@@ -414,14 +453,14 @@ private fun DrawScope.drawStops(state: MapState, markers: MapMarkers, style: Map
 }
 
 /** The familiar GPS blue dot. While mocking it turns hollow and carries a themed pill label. */
-private fun DrawScope.drawYou(state: MapState, you: RealMarker, style: MapStyle, text: TextMeasurer) {
+private fun DrawScope.drawYou(state: MapState, you: RealMarker, style: MapStyle, text: TextMeasurer, scratch: MarkerScratch) {
     val o = state.toScreen(you.at)
     if (you.live) {
         val halo = (you.accuracyM / Mercator.metersPerPixel(you.at.lat, state.worldPx)).toFloat()
         // Below the size of the dot it says nothing, and beyond the screen it is only a tint.
         if (halo > 14.dp.toPx() && halo < size.maxDimension) {
             drawCircle(style.real.copy(alpha = if (style.onDark) 0.18f else 0.12f), halo, o)
-            drawCircle(style.real.copy(alpha = 0.34f), halo, o, style = Stroke(1.dp.toPx()))
+            drawCircle(style.real.copy(alpha = 0.34f), halo, o, style = scratch.thinStroke)
         }
     }
     drawCircle(Color.Black.copy(alpha = 0.22f), 10.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
@@ -435,22 +474,22 @@ private fun DrawScope.drawYou(state: MapState, you: RealMarker, style: MapStyle,
         val box = Size(label.size.width + pad.x * 2, label.size.height + pad.y * 2)
         val radius = CornerRadius(box.height / 2)
         drawRoundRect(style.pillFill, corner, box, radius)
-        drawRoundRect(style.pillBorder, corner, box, radius, style = Stroke(1.dp.toPx()))
+        drawRoundRect(style.pillBorder, corner, box, radius, style = scratch.thinStroke)
         drawText(label, topLeft = corner + pad)
     }
 }
 
 /** Live mock position: Signal Orange while broadcasting, Amber while paused. */
-private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle) {
+private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle, scratch: MarkerScratch) {
     val o = state.toScreen(m.at)
     val color = if (m.paused) style.paused else style.simulated
     if (m.moving) {
         val reach = 50.dp.toPx()
-        val cone = Path().apply {
-            moveTo(o.x, o.y)
-            arcTo(ComposeRect(o, reach), -90f - 32f, 64f, false)
-            close()
-        }
+        val cone = scratch.conePath
+        cone.rewind()
+        cone.moveTo(o.x, o.y)
+        cone.arcTo(ComposeRect(o, reach), -90f - 32f, 64f, false)
+        cone.close()
         rotate(m.bearing.toFloat(), o) {
             drawPath(
                 cone,
@@ -460,7 +499,7 @@ private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle) 
     } else if (!m.paused) {
         val pulseR = 23.dp.toPx()
         drawCircle(color.copy(alpha = if (style.onDark) 0.22f else 0.16f), pulseR, o)
-        drawCircle(color.copy(alpha = 0.4f), pulseR, o, style = Stroke(1.dp.toPx()))
+        drawCircle(color.copy(alpha = 0.4f), pulseR, o, style = scratch.thinStroke)
     } else {
         drawCircle(color.copy(alpha = 0.16f), 17.dp.toPx(), o)
     }
@@ -495,12 +534,12 @@ private fun DrawScope.drawPin(tip: Offset, style: MapStyle) {
     }
 }
 
-private fun DrawScope.drawCrosshair(o: Offset, style: MapStyle) {
+private fun DrawScope.drawCrosshair(o: Offset, style: MapStyle, scratch: MarkerScratch) {
     val inner = 9.dp.toPx()
     val outer = 18.dp.toPx()
     val ring = 11.5.dp.toPx()
-    drawCircle(style.crosshairHalo, ring, o, style = Stroke(3.2.dp.toPx()))
-    drawCircle(style.crosshairInk.copy(alpha = 0.45f), ring, o, style = Stroke(1.2.dp.toPx()))
+    drawCircle(style.crosshairHalo, ring, o, style = scratch.crosshairHaloRing)
+    drawCircle(style.crosshairInk.copy(alpha = 0.45f), ring, o, style = scratch.crosshairInkRing)
     for ((width, color) in listOf(4.2.dp.toPx() to style.crosshairHalo, 1.9.dp.toPx() to style.crosshairInk)) {
         for (d in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))) {
             drawLine(color, o + d * inner, o + d * outer, width, StrokeCap.Round)

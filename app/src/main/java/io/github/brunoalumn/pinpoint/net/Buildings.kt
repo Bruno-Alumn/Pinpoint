@@ -1,12 +1,14 @@
 package io.github.brunoalumn.pinpoint.net
 
 import io.github.brunoalumn.pinpoint.core.Building
+import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Linger
-import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.IOException
+import java.net.UnknownHostException
 
 /** Building outlines from OpenStreetMap, by way of the public Overpass servers. */
 class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 8_000).decodeToString() }) {
@@ -32,8 +34,11 @@ class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, t
             try {
                 val answer = JSON.decodeFromString<Answer>(fetch("$server?$query"))
                 // Out of time or memory still counts as a success to the web server.
-                if ("error" !in answer.remark) return answer.elements
+                if (!answer.remark.contains("error", ignoreCase = true)) return answer.elements
                 problem = IOException(answer.remark)
+            } catch (e: UnknownHostException) {
+                // No DNS / offline: fail fast instead of stalling across every mirror.
+                throw e
             } catch (e: IOException) {
                 problem = e
             } catch (e: SerializationException) {
@@ -45,7 +50,10 @@ class Buildings(private val fetch: suspend (String) -> String = { Http.get(it, t
 
     private fun Element.outlines(): List<List<LatLng>> =
         (listOf(geometry) + members.filter { it.role == "outer" }.map { it.geometry })
-            .map { ring -> ring.map { LatLng(it.lat, it.lon) } }
+            .mapNotNull { ring ->
+                if (ring.any { !Geo.isValid(it.lat, it.lon) }) null
+                else ring.map { LatLng(it.lat, it.lon) }
+            }
             .filter { it.size >= 4 && it.first() == it.last() }
             .map { it.dropLast(1) }
 

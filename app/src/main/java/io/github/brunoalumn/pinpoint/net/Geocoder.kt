@@ -15,9 +15,15 @@ import java.util.Locale
 data class SearchResult(val name: String, val detail: String, val at: LatLng)
 
 /** Place search on OpenStreetMap's Nominatim, held to its limit of one request per second. */
-class Geocoder {
+class Geocoder(
+    private val fetch: suspend (String) -> String = {
+        Http.get(it, mapOf("Accept-Language" to Locale.getDefault().toLanguageTag())).decodeToString()
+    },
+    private val nanoClock: () -> Long = System::nanoTime,
+    private val minIntervalMs: Long = 1_000L,
+) {
     private val gate = Mutex()
-    private var lastRequestAt = 0L
+    private var nextAllowedNs = 0L
     private val cache = Collections.synchronizedMap(
         object : LinkedHashMap<String, List<SearchResult>>(32, 0.75f, true) {
             override fun removeEldestEntry(eldest: Map.Entry<String, List<SearchResult>>) = size > 40
@@ -26,11 +32,14 @@ class Geocoder {
 
     /** Throws [IOException] when offline or refused. */
     suspend fun search(query: String): List<SearchResult> {
-        val key = query.trim().lowercase()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val key = trimmed.lowercase(Locale.ROOT)
         cache[key]?.let { return it }
-        val url = "$BASE/search?format=jsonv2&limit=12&q=${Http.encode(query.trim())}"
+        val url = "$BASE/search?format=jsonv2&limit=12&q=${Http.encode(trimmed)}"
         val results = decode<List<Hit>>(request(url)).mapNotNull(::toResult).distinctBy { it.name to it.detail }
-        cache[key] = results
+        // Do not permanently cache empty answers from transient Nominatim hiccups.
+        if (results.isNotEmpty()) cache[key] = results
         return results
     }
 
@@ -42,11 +51,16 @@ class Geocoder {
         null
     }
 
-    private suspend fun request(url: String): String = gate.withLock {
-        val wait = lastRequestAt + 1_000 - System.currentTimeMillis()
-        if (wait in 1..1_000) delay(wait)
-        lastRequestAt = System.currentTimeMillis()
-        Http.get(url, mapOf("Accept-Language" to Locale.getDefault().toLanguageTag())).decodeToString()
+    /** Reserves a monotonic 1 req/s slot without holding the mutex across the network round-trip. */
+    private suspend fun request(url: String): String {
+        val waitMs = gate.withLock {
+            val now = nanoClock()
+            val slot = maxOf(now, nextAllowedNs)
+            nextAllowedNs = slot + minIntervalMs * 1_000_000L
+            ((slot - now) / 1_000_000L).coerceAtLeast(0L)
+        }
+        if (waitMs > 0L) delay(waitMs)
+        return fetch(url)
     }
 
     private inline fun <reified T> decode(body: String): T = try {

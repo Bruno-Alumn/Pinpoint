@@ -38,7 +38,7 @@ class MapState(initial: CameraPosition) {
         private set
     var cy by mutableDoubleStateOf(Mercator.y(initial.center.lat))
         private set
-    var zoom by mutableDoubleStateOf(initial.zoom)
+    var zoom by mutableDoubleStateOf(initial.zoom.takeIf { it.isFinite() }?.coerceIn(1.0, MAX_ZOOM) ?: 6.0)
         private set
 
     var size by mutableStateOf(IntSize.Zero)
@@ -57,12 +57,15 @@ class MapState(initial: CameraPosition) {
     val camera: CameraPosition get() = CameraPosition(center, zoom)
     val worldPx: Double get() = worldPx(zoom)
     val anchor: Offset
-        get() = Offset((insetLeft + size.width) / 2f, (insetTop + size.height - insetBottom) / 2f)
+        get() = Offset(
+            ((insetLeft + size.width) / 2f).coerceIn(0f, size.width.toFloat()),
+            ((insetTop + size.height - insetBottom) / 2f).coerceIn(0f, size.height.toFloat()),
+        )
 
     private fun worldPx(z: Double) = 256.0 * density * 2.0.pow(z)
 
     private val minZoom: Double
-        get() = if (size == IntSize.Zero) 1.0 else max(1.0, log2(max(size.width, size.height) / (256.0 * density)))
+        get() = if (size.width <= 0 || size.height <= 0) 1.0 else max(1.0, log2(max(size.width, size.height) / (256.0 * density)))
 
     fun attach(scope: CoroutineScope) {
         this.scope = scope
@@ -70,14 +73,14 @@ class MapState(initial: CameraPosition) {
 
     fun layout(size: IntSize, density: Float) {
         this.size = size
-        this.density = density
+        this.density = density.takeIf { it.isFinite() && it > 0f } ?: 1f
         settle()
     }
 
     fun insets(top: Float, bottom: Float, left: Float) {
-        insetTop = top
-        insetBottom = bottom
-        insetLeft = left
+        insetTop = top.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        insetBottom = bottom.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        insetLeft = left.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
     }
 
     fun toScreen(p: LatLng): Offset = toScreen(Mercator.x(p.lng), Mercator.y(p.lat))
@@ -88,14 +91,15 @@ class MapState(initial: CameraPosition) {
     }
 
     fun toLatLng(o: Offset): LatLng {
-        val w = worldPx
+        val w = worldPx.coerceAtLeast(1.0)
         return Mercator.toLatLng(cx + (o.x - anchor.x) / w, (cy + (o.y - anchor.y) / w).coerceIn(0.0, 1.0))
     }
 
     fun metersPerPixel(): Double = Mercator.metersPerPixel(center.lat, worldPx)
 
     fun panBy(delta: Offset) {
-        val w = worldPx
+        if (!delta.x.isFinite() || !delta.y.isFinite()) return
+        val w = worldPx.coerceAtLeast(1.0)
         cx -= delta.x / w
         cy -= delta.y / w
         settle()
@@ -103,6 +107,7 @@ class MapState(initial: CameraPosition) {
 
     /** Zooms while keeping whatever is under [focus] where it is. */
     fun zoomBy(levels: Double, focus: Offset = anchor) {
+        if (!levels.isFinite() || !focus.x.isFinite() || !focus.y.isFinite()) return
         val before = worldPx
         zoom = (zoom + levels).coerceIn(minZoom, MAX_ZOOM)
         val after = worldPx
@@ -112,6 +117,7 @@ class MapState(initial: CameraPosition) {
     }
 
     fun jumpTo(p: LatLng, zoom: Double = this.zoom) {
+        if (!p.lat.isFinite() || !p.lng.isFinite() || !zoom.isFinite()) return
         cx = Mercator.x(p.lng)
         cy = Mercator.y(p.lat)
         this.zoom = zoom
@@ -124,8 +130,9 @@ class MapState(initial: CameraPosition) {
     }
 
     fun flyTo(p: LatLng, targetZoom: Double = zoom) {
+        if (!p.lat.isFinite() || !p.lng.isFinite() || !targetZoom.isFinite()) return
         val scope = scope ?: return jumpTo(p, targetZoom)
-        if (size == IntSize.Zero) return jumpTo(p, targetZoom)
+        if (size.width <= 0 || size.height <= 0) return jumpTo(p, targetZoom)
         stopAnimation()
         val x0 = cx
         val y0 = cy
@@ -148,6 +155,7 @@ class MapState(initial: CameraPosition) {
     }
 
     fun animateZoom(levels: Double, focus: Offset) {
+        if (!levels.isFinite()) return
         val scope = scope ?: return zoomBy(levels, focus)
         stopAnimation()
         animation = scope.launch {
@@ -161,6 +169,7 @@ class MapState(initial: CameraPosition) {
     }
 
     fun fling(velocity: Offset) {
+        if (!velocity.x.isFinite() || !velocity.y.isFinite()) return
         val scope = scope ?: return
         if (velocity.getDistance() < 120f * density) return
         stopAnimation()
@@ -176,31 +185,37 @@ class MapState(initial: CameraPosition) {
 
     /** Frames every point, never closer than street level. */
     fun fit(points: List<LatLng>) {
-        if (points.isEmpty() || size == IntSize.Zero) return
-        val x0 = Mercator.x(points[0].lng)
+        if (points.isEmpty() || size.width <= 0 || size.height <= 0) return
+        val valid = points.filter { it.lat.isFinite() && it.lng.isFinite() }
+        if (valid.isEmpty()) return
+        val x0 = Mercator.x(valid[0].lng)
         var minX = 0.0; var maxX = 0.0
         var minY = 1.0; var maxY = 0.0
-        for (p in points) {
+        for (p in valid) {
             val x = wrap(Mercator.x(p.lng) - x0)
             val y = Mercator.y(p.lat)
             minX = min(minX, x); maxX = max(maxX, x)
             minY = min(minY, y); maxY = max(maxY, y)
         }
         val room = 0.78
-        val w = (size.width - insetLeft) * room
-        val h = (size.height - insetTop - insetBottom) * room
+        // Guard tight/landscape viewports where panel insets approach or exceed total size.
+        val w = max(size.width - insetLeft, size.width * 0.2f).coerceAtLeast(1f) * room
+        val h = max(size.height - insetTop - insetBottom, size.height * 0.2f).coerceAtLeast(1f) * room
         val z = min(
             log2(w / (256.0 * density * max(maxX - minX, 1e-9))),
             log2(h / (256.0 * density * max(maxY - minY, 1e-9))),
-        ).coerceAtMost(17.0)
+        ).coerceIn(minZoom, 17.0)
+        if (!z.isFinite()) return
         flyTo(Mercator.toLatLng(x0 + (minX + maxX) / 2, (minY + maxY) / 2), z)
     }
 
     /** Keeps the view inside the world vertically and wraps it horizontally. */
     private fun settle() {
+        if (!cx.isFinite()) cx = 0.5
+        if (!cy.isFinite()) cy = 0.5
         cx -= floor(cx)
-        if (size == IntSize.Zero) return
-        zoom = zoom.coerceIn(minZoom, MAX_ZOOM)
+        if (size.width <= 0 || size.height <= 0) return
+        zoom = if (zoom.isFinite()) zoom.coerceIn(minZoom, MAX_ZOOM) else minZoom
         val w = worldPx
         val top = anchor.y / w
         val bottom = (size.height - anchor.y) / w

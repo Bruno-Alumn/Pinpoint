@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.data
 
+import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.auto.RoutineRun
 import io.github.brunoalumn.pinpoint.core.LatLng
@@ -42,6 +43,7 @@ enum class Pace(val label: String, val kmh: Double) {
     }
 }
 
+@Immutable
 @Serializable
 data class Place(
     val id: String,
@@ -50,6 +52,7 @@ data class Place(
     val savedAt: Long = 0,
 )
 
+@Immutable
 @Serializable
 data class SavedRoute(
     val id: String,
@@ -76,6 +79,7 @@ data class SavedRoute(
 }
 
 /** One past session: a place, or a route when [route] is set. */
+@Immutable
 @Serializable
 data class HistoryEntry(
     val id: String,
@@ -85,6 +89,7 @@ data class HistoryEntry(
     val route: SavedRoute? = null,
 )
 
+@Immutable
 @Serializable
 data class Library(
     val favorites: List<Place> = emptyList(),
@@ -93,6 +98,7 @@ data class Library(
     val routines: List<Routine> = emptyList(),
 )
 
+@Immutable
 @Serializable
 data class Settings(
     val theme: ThemeMode = ThemeMode.SYSTEM,
@@ -111,9 +117,11 @@ data class Settings(
     val autoCheckUpdates: Boolean = true,
 )
 
+@Immutable
 @Serializable
 data class CameraPosition(val center: LatLng, val zoom: Double)
 
+@Immutable
 @Serializable
 data class JoystickPrefs(
     val x: Int? = null,
@@ -122,6 +130,7 @@ data class JoystickPrefs(
     val collapsed: Boolean = false,
 )
 
+@Immutable
 @Serializable
 data class Prefs(
     val settings: Settings = Settings(),

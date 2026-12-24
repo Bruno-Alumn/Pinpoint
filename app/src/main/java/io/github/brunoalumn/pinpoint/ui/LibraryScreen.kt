@@ -129,7 +129,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         EmptyState(Icons.Rounded.StarBorder, "No favorites yet", "Tap the star next to any place on the map to keep it here.")
                     }
                     items(library.favorites, key = { it.id }) { place ->
-                        val activeHere = mock.injecting && mock.position?.let { Geo.distance(it, place.at) <= 5.0 } == true
+                        val activeHere = mock.injecting && (
+                            mock.position?.let { Geo.distance(it, place.at) <= 5.0 } == true ||
+                                mock.origin?.let { Geo.distance(it, place.at) <= 5.0 } == true
+                            )
                         val detail = if (activeHere) {
                             "${if (paused) "Paused" else "Active"}  ·  ${Format.coordinates(place.at)}"
                         } else {

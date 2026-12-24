@@ -10,6 +10,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.pow
 import kotlin.math.sin
@@ -49,6 +50,42 @@ class LabelPens(private val density: Float, private val fontScale: Float) {
     operator fun get(style: LabelStyle): Paint = pens.getValue(style)
 }
 
+/** Uniform spatial grid for fast O(1) average label collision checks instead of O(N²) full scans. */
+private class SpatialGrid(private val cell: Float) {
+    private val buckets = HashMap<Long, ArrayList<RectF>>(128)
+
+    private fun key(gx: Int, gy: Int): Long = (gx.toLong() shl 32) or (gy.toLong() and 0xFFFFFFFFL)
+
+    fun collides(box: RectF): Boolean {
+        val x0 = floor(box.left / cell).toInt()
+        val x1 = floor(box.right / cell).toInt()
+        val y0 = floor(box.top / cell).toInt()
+        val y1 = floor(box.bottom / cell).toInt()
+        for (gy in y0..y1) {
+            for (gx in x0..x1) {
+                val list = buckets[key(gx, gy)] ?: continue
+                for (i in list.indices) {
+                    if (RectF.intersects(list[i], box)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    fun add(box: RectF) {
+        val x0 = floor(box.left / cell).toInt()
+        val x1 = floor(box.right / cell).toInt()
+        val y0 = floor(box.top / cell).toInt()
+        val y1 = floor(box.bottom / cell).toInt()
+        for (gy in y0..y1) {
+            for (gx in x0..x1) {
+                val k = key(gx, gy)
+                (buckets[k] ?: ArrayList<RectF>(4).also { buckets[k] = it }).add(box)
+            }
+        }
+    }
+}
+
 /** Decides which names fit at a zoom level. Keeps plenty of space between them. */
 class LabelLayout(private val density: Float, fontScale: Float, private val language: String) {
     private val pens = LabelPens(density, fontScale)
@@ -62,7 +99,7 @@ class LabelLayout(private val density: Float, fontScale: Float, private val lang
         for ((key, tile) in tiles) collect(key, tile, Area(key, view), zoom, world, found)
         found.sortWith(compareBy({ it.rank }, { it.text }, { it.x }))
 
-        val taken = ArrayList<RectF>()
+        val taken = SpatialGrid((96f * density).coerceAtLeast(32f))
         val streets = HashMap<String, MutableList<Candidate>>()
         val names = HashSet<String>()
         val placed = ArrayList<MapLabel>()
@@ -74,18 +111,18 @@ class LabelLayout(private val density: Float, fontScale: Float, private val lang
                 val same = streets.getOrPut(c.text) { mutableListOf() }
                 if (same.any { hypot(it.x - c.x, it.y - c.y) * world < 320 * density }) continue
                 val boxes = boxes(c, x0, y0, world)
-                if (boxes.any { b -> taken.any { RectF.intersects(it, b) } }) continue
-                taken += boxes
+                if (boxes.any { taken.collides(it) }) continue
+                for (b in boxes) taken.add(b)
                 same += c
             } else {
                 // Neighbouring tiles repeat the names near their shared edge.
                 if (c.style != LabelStyle.NUMBER && !names.add("${c.style} ${c.text}")) continue
                 val boxes = boxes(c, x0, y0, world)
-                if (boxes.any { b -> taken.any { RectF.intersects(it, b) } }) {
+                if (boxes.any { taken.collides(it) }) {
                     names -= "${c.style} ${c.text}"
                     continue
                 }
-                taken += boxes
+                for (b in boxes) taken.add(b)
             }
             placed += MapLabel(c.text, c.style, c.x, c.y, c.angle)
         }
@@ -120,7 +157,9 @@ class LabelLayout(private val density: Float, fontScale: Float, private val lang
 
         init {
             for (v in view) {
-                val n = 1 shl (v.z - tile.z)
+                val dz = v.z - tile.z
+                if (dz < 0 || dz >= 30) continue
+                val n = 1 shl dz
                 if (v.x / n != tile.x || v.y / n != tile.y) continue
                 val unit = VectorTile.EXTENT.toDouble() / n
                 val x = (v.x - tile.x * n) * unit
@@ -137,11 +176,11 @@ class LabelLayout(private val density: Float, fontScale: Float, private val lang
     }
 
     private fun collect(key: TileKey, tile: VectorTile, area: Area, zoom: Double, world: Double, out: MutableList<Candidate>) {
-        val n = (1 shl key.z).toDouble()
+        val n = (1 shl key.z.coerceIn(0, 29)).toDouble()
         fun wx(units: Double) = (key.x + units / VectorTile.EXTENT) / n
         fun wy(units: Double) = (key.y + units / VectorTile.EXTENT) / n
         fun point(f: Feature, text: String, style: LabelStyle, rank: Int) {
-            if (!area.has(f.points[0].toDouble(), f.points[1].toDouble())) return
+            if (f.points.size < 2 || !area.has(f.points[0].toDouble(), f.points[1].toDouble())) return
             val shown = if (style.spaced) text.uppercase() else text
             out += Candidate(shown, style, rank, wx(f.points[0].toDouble()), wy(f.points[1].toDouble()), 0f, pens[style].measureText(shown))
         }
@@ -182,8 +221,11 @@ class LabelLayout(private val density: Float, fontScale: Float, private val lang
 
     /** Puts a name on every stretch of the street that is long and straight enough to carry it, a good way apart. */
     private fun street(f: Feature, text: String, rank: Int, area: Area, px: Double, wx: (Double) -> Double, wy: (Double) -> Double, out: MutableList<Candidate>) {
+        if (px <= 0.0) return
         val width = pens[LabelStyle.STREET].measureText(text)
         val need = width / px
+        // Fast bounding-box reject skips short residential segments without allocating distance arrays.
+        if (hypot((f.maxX - f.minX).toDouble(), (f.maxY - f.minY).toDouble()) < need * 0.9) return
         for (part in f.parts.indices) {
             val from = f.parts[part]
             val count = f.end(part) - from

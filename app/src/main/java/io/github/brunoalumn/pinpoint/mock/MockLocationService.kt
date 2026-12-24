@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
@@ -40,8 +39,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.abs
 import java.io.IOException
+import kotlin.math.abs
 
 /** Runs the clock: asks the session where to be, and tells Android. */
 class MockLocationService : Service() {
@@ -50,17 +49,23 @@ class MockLocationService : Service() {
     private val fuzz = LocationFuzz()
     private val session get() = app.session
     private val overlay by lazy { JoystickOverlay(this, app.session, app.store) }
+    private val powerManager by lazy { getSystemService(PowerManager::class.java) }
     private val wakeLock by lazy {
-        getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pinpoint:movement")
+        powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pinpoint:movement")
             .apply { setReferenceCounted(false) }
     }
+    private val wakeLockLock = Any()
+    private var wakeLockAcquiredAt = 0L
+    private var destroyed = false
+    private var inForeground = false
+    @Volatile private var lastNotified: NotificationText? = null
     private var loop: Job? = null
 
     // Written by the lookup, read by the clock.
     @Volatile private var ground: Ground? = null
     @Volatile private var altitudeAt: LatLng? = null
     private var altitude: Double? = null
-    private var altitudeLookup: Job? = null
+    @Volatile private var altitudeLookup: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -77,9 +82,15 @@ class MockLocationService : Service() {
         when (intent?.action) {
             ACTION_PAUSE -> session.pause()
             ACTION_RESUME -> session.resume()
-            ACTION_STOP -> session.stop()
+            ACTION_STOP -> {
+                session.stop()
+                if (inForeground) {
+                    shutDown()
+                    return START_NOT_STICKY
+                }
+            }
         }
-        if (!enterForeground()) {
+        if (!inForeground && !enterForeground()) {
             session.stop()
             shutDown()
             return START_NOT_STICKY
@@ -94,10 +105,16 @@ class MockLocationService : Service() {
 
     private fun enterForeground(): Boolean = try {
         createChannel()
+        val state = session.state.value
+        val text = NotificationText.of(state, app.store.prefs.value.settings.units, app.runner.status.value?.text)
         val type = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(session.state.value), type)
+        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(state, text), type)
+        inForeground = true
+        lastNotified = text
         true
     } catch (_: IllegalStateException) {
+        false
+    } catch (_: SecurityException) {
         false
     }
 
@@ -133,48 +150,73 @@ class MockLocationService : Service() {
         }
         scope.launch {
             val manager = getSystemService(NotificationManager::class.java)
+            var lastPushAt = SystemClock.elapsedRealtime()
             combine(session.state, app.store.prefs, app.runner.status) { s, p, r -> NotificationText.of(s, p.settings.units, r?.text) to s }
                 .distinctUntilChanged { a, b -> a.first == b.first }
                 .conflate()
-                .collect { (_, s) ->
-                    if (s.active) manager.notify(NOTIFICATION_ID, notification(s))
-                    // Android drops updates that come faster than this.
-                    delay(1_000)
+                .collect { (text, s) ->
+                    if (!s.active) return@collect
+                    val previous = lastNotified
+                    if (text == previous) return@collect
+                    val structural = previous == null || text.structuralKey != previous.structuralKey
+                    val minGapMs = notificationMinGapMs(structural, powerManager.isInteractive)
+                    val elapsed = SystemClock.elapsedRealtime() - lastPushAt
+                    if (elapsed < minGapMs) delay(minGapMs - elapsed)
+                    val latest = session.state.value
+                    if (!latest.active) return@collect
+                    val latestText = NotificationText.of(latest, app.store.prefs.value.settings.units, app.runner.status.value?.text)
+                    if (latestText == lastNotified) return@collect
+                    manager.notify(NOTIFICATION_ID, notification(latest, latestText))
+                    lastNotified = latestText
+                    lastPushAt = SystemClock.elapsedRealtime()
                 }
         }
     }
 
     private suspend fun run() {
         var last = SystemClock.elapsedRealtimeNanos()
+        var providersRemoved = false
         while (scope.isActive) {
             val now = SystemClock.elapsedRealtimeNanos()
-            val dt = (now - last) / 1e9
+            val dt = clampTickDt((now - last) / 1e9, session.state.value.mode)
             last = now
             val settings = app.store.prefs.value.settings
             val fix = session.tick(dt)
             if (fix == null) {
-                providers.remove()
-            } else {
-                fuzz.advance(dt, fix.indoors)
-                val alt = altitude(fix, settings.autoAltitude, settings.altitudeM, dt)
-                val out = OutgoingFix(
-                    position = if (settings.jitter) fuzz.position(fix.position) else fix.position,
-                    accuracyM = if (settings.jitter) fuzz.accuracy(settings.accuracyM) else LocationFuzz.clampAccuracy(settings.accuracyM),
-                    altitudeM = alt?.let { if (settings.jitter) fuzz.altitude(it) else LocationFuzz.clampAltitude(it) },
-                    bearing = fix.bearing,
-                    speedMps = if (settings.jitter) fuzz.speed(fix.speedMps) else fix.speedMps,
-                )
-                try {
-                    providers.push(out)
-                } catch (_: SecurityException) {
-                    // Another app was picked as the mock location app. The setup card takes it from here.
-                    app.access.refresh()
-                    session.stop()
-                    return
+                if (!providersRemoved) {
+                    providers.remove()
+                    providersRemoved = true
                 }
+                holdCpu(false)
+                // Nothing is being injected (e.g. paused pin): park with zero timer wakeups until state changes.
+                session.wake.receive()
+                last = SystemClock.elapsedRealtimeNanos()
+                continue
+            }
+            providersRemoved = false
+            fuzz.advance(dt, fix.indoors)
+            val alt = altitude(fix, settings.autoAltitude, settings.altitudeM, dt)
+            val out = OutgoingFix(
+                position = if (settings.jitter) fuzz.position(fix.position) else fix.position,
+                accuracyM = if (settings.jitter) fuzz.accuracy(settings.accuracyM) else LocationFuzz.clampAccuracy(settings.accuracyM),
+                altitudeM = alt?.let { if (settings.jitter) fuzz.altitude(it) else LocationFuzz.clampAltitude(it) },
+                bearing = fix.bearing,
+                speedMps = if (settings.jitter) fuzz.speed(fix.speedMps) else fix.speedMps,
+            )
+            try {
+                providers.push(out)
+            } catch (_: SecurityException) {
+                // Another app was picked as the mock location app. The setup card takes it from here.
+                app.access.refresh()
+                session.stop()
+                return
+            } catch (_: RuntimeException) {
+                // No mockable location provider available on this build; stop cleanly rather than crashing.
+                session.stop()
+                return
             }
             // Waiting for a bus is part of the journey: the clock has to keep running.
-            val moving = fix != null && (fix.speedMps > 0 || session.state.value.route?.playing == true)
+            val moving = fix.speedMps > 0 || session.state.value.route?.playing == true
             holdCpu(moving)
             val interval = if (moving) settings.movingIntervalMs else settings.stillIntervalMs
             withTimeoutOrNull(interval) { session.wake.receive() }
@@ -195,14 +237,19 @@ class MockLocationService : Service() {
             altitude = null
         }
         if (altitudeLookup?.isActive != true && (looked == null || Geo.distance(looked, fix.position) > 25)) {
+            val needTerrain = fix.elevation == null
             altitudeLookup = scope.launch(Dispatchers.IO) {
                 val offset = if (jumped) app.elevation.geoidOffset(fix.position) else ground?.geoidOffset ?: 0.0
-                val found = if (fix.elevation == null) app.elevation.at(fix.position) else null
-                ground = Ground(found ?: ground?.height ?: 0.0, offset)
-                altitudeAt = fix.position
-                session.wake.trySend(Unit)
-                // Offline, the last known height stands in, and there is no rush to ask again.
-                if (found == null) delay(5_000)
+                val found = if (needTerrain) app.elevation.at(fix.position) else null
+                if (!needTerrain || found != null) {
+                    ground = Ground(found ?: ground?.height ?: 0.0, offset)
+                    altitudeAt = fix.position
+                    session.wake.trySend(Unit)
+                } else {
+                    // Offline: keep altitudeAt unset so coming back online fetches real ground height,
+                    // while backing off to avoid hammering S3 every tick.
+                    delay(OFFLINE_ALTITUDE_BACKOFF_MS)
+                }
             }
         }
         val here = ground ?: return null
@@ -217,10 +264,27 @@ class MockLocationService : Service() {
 
     /** Movement has to go on with the screen off. Standing still does not need the CPU awake. */
     private fun holdCpu(moving: Boolean) {
-        if (moving) wakeLock.acquire(60_000) else if (wakeLock.isHeld) wakeLock.release()
+        synchronized(wakeLockLock) {
+            if (destroyed) return
+            if (moving) {
+                val now = SystemClock.elapsedRealtime()
+                if (!wakeLock.isHeld || now - wakeLockAcquiredAt >= WAKELOCK_REFRESH_MS) {
+                    wakeLock.acquire(WAKELOCK_TIMEOUT_MS)
+                    wakeLockAcquiredAt = now
+                }
+            } else if (wakeLock.isHeld) {
+                try {
+                    wakeLock.release()
+                } catch (_: RuntimeException) {
+                    // Already timed out.
+                }
+                wakeLockAcquiredAt = 0L
+            }
+        }
     }
 
     private fun shutDown() {
+        inForeground = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -234,7 +298,17 @@ class MockLocationService : Service() {
         scope.cancel()
         overlay.hide()
         providers.close()
-        if (wakeLock.isHeld) wakeLock.release()
+        synchronized(wakeLockLock) {
+            destroyed = true
+            if (wakeLock.isHeld) {
+                try {
+                    wakeLock.release()
+                } catch (_: RuntimeException) {
+                    // Already timed out.
+                }
+            }
+            wakeLockAcquiredAt = 0L
+        }
         super.onDestroy()
     }
 
@@ -246,8 +320,7 @@ class MockLocationService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
     }
 
-    private fun notification(state: MockState): Notification {
-        val text = NotificationText.of(state, app.store.prefs.value.settings.units, app.runner.status.value?.text)
+    private fun notification(state: MockState, text: NotificationText): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -266,19 +339,27 @@ class MockLocationService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (state.run == RunState.PAUSED) {
-            builder.addAction(0, "Resume", command(ACTION_RESUME))
+            builder.addAction(0, "Resume", command(ACTION_RESUME, REQ_RESUME, foreground = true))
         } else {
-            builder.addAction(0, "Pause", command(ACTION_PAUSE))
+            builder.addAction(0, "Pause", command(ACTION_PAUSE, REQ_PAUSE, foreground = true))
         }
-        builder.addAction(0, "Stop", command(ACTION_STOP))
+        builder.addAction(0, "Stop", command(ACTION_STOP, REQ_STOP, foreground = false))
         return builder.build()
     }
 
-    private fun command(action: String) = PendingIntent.getService(
-        this, 0, Intent(this, MockLocationService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
-    )
+    private fun command(action: String, requestCode: Int, foreground: Boolean): PendingIntent {
+        val intent = Intent(this, MockLocationService::class.java).setAction(action)
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return if (foreground) {
+            PendingIntent.getForegroundService(this, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(this, requestCode, intent, flags)
+        }
+    }
 
-    private data class NotificationText(val title: String, val body: String, val mode: String, val run: RunState) {
+    internal data class NotificationText(val title: String, val body: String, val mode: String, val run: RunState, val routine: String?) {
+        val structuralKey: String get() = "$run|$mode|$title|${routine.orEmpty()}"
+
         companion object {
             fun of(s: MockState, units: Units, routine: String?): NotificationText {
                 val body = buildList {
@@ -292,16 +373,34 @@ class MockLocationService : Service() {
                         s.speedMps > 0 -> add(Format.speed(s.speedMps * 3.6, units))
                     }
                 }.joinToString("  ·  ")
-                return NotificationText(s.name.ifEmpty { "Mock location" }, body, s.modeLabel, s.run)
+                return NotificationText(s.name.ifEmpty { "Mock location" }, body, s.modeLabel, s.run, routine)
             }
         }
     }
 
-    private companion object {
+    internal companion object {
         const val CHANNEL_ID = "mock"
         const val NOTIFICATION_ID = 1
         const val ACTION_PAUSE = "io.github.brunoalumn.pinpoint.PAUSE"
         const val ACTION_RESUME = "io.github.brunoalumn.pinpoint.RESUME"
         const val ACTION_STOP = "io.github.brunoalumn.pinpoint.STOP"
+        private const val REQ_PAUSE = 1
+        private const val REQ_RESUME = 2
+        private const val REQ_STOP = 3
+        private const val WAKELOCK_TIMEOUT_MS = 60_000L
+        private const val WAKELOCK_REFRESH_MS = 30_000L
+        private const val OFFLINE_ALTITUDE_BACKOFF_MS = 30_000L
+        private const val MAX_LOCAL_STEP_SECONDS = 2.0
+
+        internal fun clampTickDt(dtSeconds: Double, mode: MoveMode): Double {
+            if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return 0.0
+            return if (mode == MoveMode.ROUTE) dtSeconds else dtSeconds.coerceAtMost(MAX_LOCAL_STEP_SECONDS)
+        }
+
+        internal fun notificationMinGapMs(structural: Boolean, screenOn: Boolean): Long = when {
+            structural -> 500L
+            screenOn -> 3_000L
+            else -> 15_000L
+        }
     }
 }

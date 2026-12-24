@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.Rect
 import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -41,6 +43,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,9 +89,33 @@ import io.github.brunoalumn.pinpoint.ui.ThinSlider
 import io.github.brunoalumn.pinpoint.ui.theme.PinpointTheme
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+/** Minimal slice of [MockState] needed by the joystick overlay so GPS ticks never recompose idle chrome. */
+@Immutable
+internal data class JoystickUiState(
+    val run: RunState,
+    val mode: MoveMode,
+    val bearingDeg: Int,
+    val moving: Boolean,
+    val speedKmh: Double,
+    val cruise: Boolean,
+) {
+    companion object {
+        fun from(s: MockState) = JoystickUiState(
+            run = s.run,
+            mode = s.mode,
+            bearingDeg = if (s.bearing.isFinite()) s.bearing.roundToInt().mod(360) else 0,
+            moving = s.speedMps > 0.0,
+            speedKmh = s.joystick.speedKmh,
+            cruise = s.joystick.cruise,
+        )
+    }
+}
 
 /** The thumbstick that floats above other apps. */
 class JoystickOverlay(
@@ -118,10 +145,10 @@ class JoystickOverlay(
         if (view != null) return
         systemDark = isNightMode(context.resources.configuration)
         val saved = store.prefs.value.joystick
-        val screen = screenSize()
+        val bounds = safeBounds()
         val density = context.resources.displayMetrics.density
-        params.x = saved.x ?: (16 * density).toInt()
-        params.y = saved.y ?: (screen.y * 0.34).toInt()
+        params.x = (saved.x ?: (bounds.left + (16 * density).toInt())).coerceIn(bounds.left, bounds.right)
+        params.y = (saved.y ?: (bounds.top + (bounds.height() * 0.34).toInt())).coerceIn(bounds.top, bounds.bottom)
 
         val owner = OverlayOwner().also { it.start() }
         val view = ComposeView(context).apply {
@@ -148,7 +175,11 @@ class JoystickOverlay(
     fun hide() {
         val view = view ?: return
         this.view = null
-        windows.removeView(view)
+        try {
+            windows.removeView(view)
+        } catch (_: RuntimeException) {
+            // Window was already detached (e.g. overlay permission revoked or display removed).
+        }
         owner?.stop()
         owner = null
     }
@@ -164,22 +195,36 @@ class JoystickOverlay(
 
     private fun moveTo(x: Int, y: Int) {
         val view = view ?: return
-        val screen = screenSize()
-        val nx = x.coerceIn(0, (screen.x - view.width).coerceAtLeast(0))
-        val ny = y.coerceIn(0, (screen.y - view.height).coerceAtLeast(0))
+        val bounds = safeBounds()
+        val maxX = (bounds.right - view.width).coerceAtLeast(bounds.left)
+        val maxY = (bounds.bottom - view.height).coerceAtLeast(bounds.top)
+        val nx = x.coerceIn(bounds.left, maxX)
+        val ny = y.coerceIn(bounds.top, maxY)
         if (nx == params.x && ny == params.y) return
         params.x = nx
         params.y = ny
-        windows.updateViewLayout(view, params)
+        try {
+            windows.updateViewLayout(view, params)
+        } catch (_: RuntimeException) {
+            // Overlay detached or permission revoked mid-drag.
+            hide()
+            session.showJoystick(false)
+        }
     }
 
     private fun savePosition() = store.updatePrefs { it.copy(joystick = it.joystick.copy(x = params.x, y = params.y)) }
 
-    private fun screenSize(): Point = if (Build.VERSION.SDK_INT >= 30) {
-        windows.maximumWindowMetrics.bounds.let { Point(it.width(), it.height()) }
+    private fun safeBounds(): Rect = if (Build.VERSION.SDK_INT >= 30) {
+        val metrics = windows.currentWindowMetrics
+        val b = metrics.bounds
+        val insets = metrics.windowInsets.getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+        )
+        Rect(b.left + insets.left, b.top + insets.top, (b.right - insets.right).coerceAtLeast(b.left + insets.left), (b.bottom - insets.bottom).coerceAtLeast(b.top + insets.top))
     } else {
         @Suppress("DEPRECATION")
-        Point().also { windows.defaultDisplay.getRealSize(it) }
+        val p = Point().also { windows.defaultDisplay.getRealSize(it) }
+        Rect(0, 0, p.x, p.y)
     }
 
     /** Raw screen coordinates, because local ones shift as the window moves under the finger. */
@@ -225,31 +270,46 @@ class JoystickOverlay(
         }
     }
 
+    private fun currentUiState(): JoystickUiState = JoystickUiState.from(session.state.value)
+
+    private fun currentPrefsUi(): Triple<ThemeMode, Units, Boolean> = store.prefs.value.let {
+        Triple(it.settings.theme, it.settings.units, it.joystick.collapsed)
+    }
+
     @Composable
     private fun JoystickUi() {
-        val state by session.state.collectAsStateWithLifecycle()
-        val prefs by store.prefs.collectAsStateWithLifecycle()
-        val dark = when (prefs.settings.theme) {
+        val uiStateFlow = remember(session) {
+            session.state.map(JoystickUiState::from).distinctUntilChanged()
+        }
+        val initialUi = remember(session) { currentUiState() }
+        val state by uiStateFlow.collectAsStateWithLifecycle(initialValue = initialUi)
+        val prefsFlow = remember(store) {
+            store.prefs.map { Triple(it.settings.theme, it.settings.units, it.joystick.collapsed) }.distinctUntilChanged()
+        }
+        val initialPrefs = remember(store) { currentPrefsUi() }
+        val prefsUi by prefsFlow.collectAsStateWithLifecycle(initialValue = initialPrefs)
+        val (theme, units, collapsed) = prefsUi
+        val dark = when (theme) {
             ThemeMode.SYSTEM -> systemDark
             ThemeMode.DARK -> true
             ThemeMode.LIGHT -> false
         }
         PinpointTheme(dark = dark) {
             val collapse: (Boolean) -> Unit = { c -> store.updatePrefs { it.copy(joystick = it.joystick.copy(collapsed = c)) } }
-            if (prefs.joystick.collapsed) {
+            if (collapsed) {
                 MiniDot(state) { collapse(false) }
             } else {
-                Expanded(state, prefs.settings.units) { collapse(true) }
+                Expanded(state, units) { collapse(true) }
             }
         }
     }
 
     @Composable
-    private fun MiniDot(state: MockState, onExpand: () -> Unit) {
+    private fun MiniDot(state: JoystickUiState, onExpand: () -> Unit) {
         val colors = MaterialTheme.colorScheme
         val extra = MaterialTheme.extra
         val paused = state.run == RunState.PAUSED
-        val active = state.joystick.cruise || state.speedMps > 0
+        val active = state.cruise || state.moving
         val signalColor = if (paused) extra.paused else extra.simulated
         val shade = Color.Black.copy(alpha = if (extra.dark) 0.45f else 0.16f)
         Surface(
@@ -266,7 +326,7 @@ class JoystickOverlay(
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     Icons.Rounded.Navigation, null,
-                    Modifier.size(23.dp).rotate(state.bearing.toFloat()),
+                    Modifier.size(23.dp).rotate(state.bearingDeg.toFloat()),
                     tint = if (active || paused) signalColor else colors.onSurface,
                 )
             }
@@ -274,11 +334,11 @@ class JoystickOverlay(
     }
 
     @Composable
-    private fun Expanded(state: MockState, units: Units, onCollapse: () -> Unit) {
+    private fun Expanded(state: JoystickUiState, units: Units, onCollapse: () -> Unit) {
         val haptics = LocalHapticFeedback.current
         val colors = MaterialTheme.colorScheme
         val extra = MaterialTheme.extra
-        val kmh = state.joystick.speedKmh
+        val kmh = state.speedKmh
         val setSpeed: (Double) -> Unit = { v ->
             session.setJoystickSpeed(v)
             store.updatePrefs { it.copy(joystick = it.joystick.copy(speedKmh = v)) }
@@ -343,7 +403,7 @@ class JoystickOverlay(
                         }
                         Icon(Icons.Rounded.UnfoldMore, null, Modifier.size(16.dp), tint = colors.onSurfaceVariant)
                     }
-                    val cruise = state.joystick.cruise
+                    val cruise = state.cruise
                     Box(
                         Modifier
                             .size(44.dp)
@@ -383,20 +443,21 @@ class JoystickOverlay(
     ) { Icon(icon, label, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
 
     @Composable
-    private fun Stick(state: MockState, modifier: Modifier) {
+    private fun Stick(state: JoystickUiState, modifier: Modifier) {
         val scope = rememberCoroutineScope()
         val haptics = LocalHapticFeedback.current
         val colors = MaterialTheme.colorScheme
         val extra = MaterialTheme.extra
         val knob = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-        val moving = state.mode == MoveMode.JOYSTICK && state.speedMps > 0
-        val knobActive = moving || state.joystick.cruise
+        val moving = state.mode == MoveMode.JOYSTICK && state.moving
+        val knobActive = moving || state.cruise
         val wellColor = colors.surfaceContainerHigh
         val wellBorder = colors.outlineVariant
         val northColor = colors.onSurfaceVariant.copy(alpha = 0.65f)
         val idleKnob = colors.surfaceContainerHighest
         val idleRim = colors.outline.copy(alpha = 0.55f)
         val activeColor = if (state.run == RunState.PAUSED) extra.paused else extra.simulated
+        val tipPath = remember { Path() }
         Box(
             modifier
                 .size(STICK_DP.dp)
@@ -432,14 +493,13 @@ class JoystickOverlay(
                     drawCircle(wellBorder, r - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
                     // North, so "up" has a meaning at a glance.
                     drawCircle(northColor, 2.25.dp.toPx(), Offset(center.x, 9.dp.toPx()))
-                    if (moving) rotate(state.bearing.toFloat()) {
-                        val tip = Path().apply {
-                            moveTo(center.x, 3.dp.toPx())
-                            lineTo(center.x - 7.dp.toPx(), 13.dp.toPx())
-                            lineTo(center.x + 7.dp.toPx(), 13.dp.toPx())
-                            close()
-                        }
-                        drawPath(tip, activeColor)
+                    if (moving) rotate(state.bearingDeg.toFloat()) {
+                        tipPath.rewind()
+                        tipPath.moveTo(center.x, 3.dp.toPx())
+                        tipPath.lineTo(center.x - 7.dp.toPx(), 13.dp.toPx())
+                        tipPath.lineTo(center.x + 7.dp.toPx(), 13.dp.toPx())
+                        tipPath.close()
+                        drawPath(tipPath, activeColor)
                     }
                     val k = KNOB_DP.dp.toPx() / 2
                     val at = center + knob.value

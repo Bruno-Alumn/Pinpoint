@@ -13,12 +13,15 @@ class AppUpdaterTest {
     fun comparesSemanticVersionsNumerically() {
         assertTrue(AppUpdater.isNewer("1.0.1", "1.0.0"))
         assertTrue(AppUpdater.isNewer("v1.2.0", "1.1.9"))
+        assertTrue(AppUpdater.isNewer("V1.4", "1.3.0"))
         assertTrue(AppUpdater.isNewer("1.10.0", "1.2.0"))
         assertTrue(AppUpdater.isNewer("2.0.0", "1.99.99"))
         assertFalse(AppUpdater.isNewer("1.0.0", "1.0.0"))
         assertFalse(AppUpdater.isNewer("v1.0.0", "1.0.0"))
         assertFalse(AppUpdater.isNewer("0.9.9", "1.0.0"))
+        assertFalse(AppUpdater.isNewer("-1.0.0", "1.0.0"))
         assertFalse(AppUpdater.isNewer("not-a-version", "1.0.0"))
+        assertFalse(AppUpdater.isNewer("", "1.0.0"))
     }
 
     @Test
@@ -55,13 +58,13 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun ignoresSameVersionDraftPrereleaseAndNonHttps() {
+    fun ignoresSameVersionDraftPrereleaseNonHttpsAndUntrustedHosts() {
         val same = """
             {
               "tag_name": "v1.0.0",
               "draft": false,
               "prerelease": false,
-              "assets": [{"name": "Pinpoint-v1.0.0.apk", "size": 100, "browser_download_url": "https://example.com/a.apk"}]
+              "assets": [{"name": "Pinpoint-v1.0.0.apk", "size": 100, "browser_download_url": "https://github.com/Bruno-Alumn/Pinpoint/releases/download/v1.0.0/Pinpoint-v1.0.0.apk"}]
             }
         """.trimIndent()
         assertNull(AppUpdater.parseLatest(same, "1.0.0"))
@@ -75,6 +78,47 @@ class AppUpdaterTest {
         val httpOnly = same.replace("v1.0.0", "v1.2.0").replace("https://", "http://")
         assertNull(AppUpdater.parseLatest(httpOnly, "1.0.0"))
 
+        val untrusted = same.replace("v1.0.0", "v1.2.0").replace("github.com", "evil.example")
+        assertNull(AppUpdater.parseLatest(untrusted, "1.0.0"))
+
         assertNull(AppUpdater.parseLatest("{bad json", "1.0.0"))
+    }
+
+    @Test
+    fun handlesNullJsonFieldsMalformedAssetsAndGithubUserContentHost() {
+        val json = """
+            {
+              "tag_name": "v2.0.0",
+              "draft": false,
+              "prerelease": false,
+              "html_url": null,
+              "body": null,
+              "assets": [
+                "not-an-object",
+                123,
+                {
+                  "name": "Pinpoint-v2.0.0.apk",
+                  "size": 2000000,
+                  "browser_download_url": "https://objects.githubusercontent.com/github-production-release-asset/Pinpoint-v2.0.0.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val update = AppUpdater.parseLatest(json, "1.3.0")
+        assertNotNull(update)
+        assertEquals("", update!!.notes)
+        assertEquals(AppUpdater.RELEASES_URL, update.releaseUrl)
+        assertEquals("Pinpoint-v2.0.0.apk", update.apkName)
+    }
+
+    @Test
+    fun validatesTrustedReleaseUrls() {
+        assertTrue(AppUpdater.isTrustedReleaseUrl("https://github.com/Bruno-Alumn/Pinpoint/releases/download/v1.3.0/Pinpoint.apk"))
+        assertTrue(AppUpdater.isTrustedReleaseUrl("https://objects.githubusercontent.com/asset.apk"))
+        assertFalse(AppUpdater.isTrustedReleaseUrl("https://evilgithub.com/asset.apk"))
+        assertFalse(AppUpdater.isTrustedReleaseUrl("https://github.com.evil.example/asset.apk"))
+        assertFalse(AppUpdater.isTrustedReleaseUrl("http://github.com/asset.apk"))
+        assertFalse(AppUpdater.isTrustedReleaseUrl("file:///sdcard/app.apk"))
     }
 }

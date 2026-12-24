@@ -51,6 +51,7 @@ class VectorTile(private val layers: Map<String, List<Feature>>) {
 
     companion object {
         const val EXTENT = 4096
+        private const val MAX_FEATURE_POINTS = 131_072
 
         private val WANTED = setOf(
             "landcover", "landuse", "park", "water", "waterway", "aeroway", "building", "transportation",
@@ -109,11 +110,14 @@ class VectorTile(private val layers: Map<String, List<Feature>>) {
             val tags = HashMap<String, Any>(8)
             var geometry: Proto? = null
             while (p.next()) when (p.field) {
-                2 -> p.sub().let { 
+                2 -> p.sub().let {
                     while (it.more) {
                         val k = it.read().toInt()
+                        if (!it.more) throw IndexOutOfBoundsException()
                         val v = it.read().toInt()
-                        if (wanted[k]) tags[keys[k]] = values[v]
+                        if (k in wanted.indices && wanted[k] && v in values.indices) {
+                            tags[keys[k]] = values[v]
+                        }
                     }
                 }
                 3 -> type = p.varint.toInt()
@@ -128,19 +132,28 @@ class VectorTile(private val layers: Map<String, List<Feature>>) {
             var y = 0
             while (g.more) {
                 val command = g.read().toInt()
+                val id = command and 7
                 val count = command ushr 3
-                when (command and 7) {
-                    1, 2 -> repeat(count) {
-                        x += unzigzag(g.read()).toInt()
-                        y += unzigzag(g.read()).toInt()
-                        if (command and 7 == 1) {
-                            if (partCount == parts.size) parts = parts.copyOf(partCount * 2)
-                            parts[partCount++] = used / 2
+                when (id) {
+                    1, 2 -> {
+                        // Each MoveTo/LineTo point requires at least two varint bytes (dx, dy).
+                        if (count > g.remaining / 2 || (used / 2) + count > MAX_FEATURE_POINTS) {
+                            throw IndexOutOfBoundsException()
                         }
-                        if (used + 2 > points.size) points = points.copyOf(points.size * 2)
-                        points[used++] = short(x * scale)
-                        points[used++] = short(y * scale)
+                        repeat(count) {
+                            x += unzigzag(g.read()).toInt()
+                            y += unzigzag(g.read()).toInt()
+                            if (id == 1) {
+                                if (partCount == parts.size) parts = parts.copyOf(partCount * 2)
+                                parts[partCount++] = used / 2
+                            }
+                            if (used + 2 > points.size) points = points.copyOf(points.size * 2)
+                            points[used++] = short(x * scale)
+                            points[used++] = short(y * scale)
+                        }
                     }
+                    7 -> Unit // ClosePath consumes no parameters.
+                    else -> throw IndexOutOfBoundsException()
                 }
             }
             if (used == 0 || partCount == 0) return null
@@ -160,6 +173,7 @@ private class Proto(private val b: ByteArray, private var at: Int, private val e
     private var stop = 0
 
     val more: Boolean get() = at < end
+    val remaining: Int get() = (end - at).coerceAtLeast(0)
 
     fun next(): Boolean {
         if (at >= end) return false
@@ -169,8 +183,9 @@ private class Proto(private val b: ByteArray, private var at: Int, private val e
             0 -> varint = read()
             1 -> varint = fixed(8)
             2 -> {
-                val n = read().toInt()
-                if (n < 0 || n > end - at) throw IndexOutOfBoundsException()
+                val raw = read()
+                if (raw < 0L || raw > (end - at).toLong()) throw IndexOutOfBoundsException()
+                val n = raw.toInt()
                 start = at
                 stop = at + n
                 at = stop
@@ -185,6 +200,7 @@ private class Proto(private val b: ByteArray, private var at: Int, private val e
         var result = 0L
         var shift = 0
         while (shift < 64) {
+            if (at >= end) throw IndexOutOfBoundsException()
             val c = b[at++].toInt()
             result = result or ((c and 0x7F).toLong() shl shift)
             if (c >= 0) return result
@@ -194,6 +210,7 @@ private class Proto(private val b: ByteArray, private var at: Int, private val e
     }
 
     private fun fixed(n: Int): Long {
+        if (n > end - at) throw IndexOutOfBoundsException()
         var v = 0L
         for (i in 0 until n) v = v or ((b[at++].toLong() and 0xFF) shl (8 * i))
         return v

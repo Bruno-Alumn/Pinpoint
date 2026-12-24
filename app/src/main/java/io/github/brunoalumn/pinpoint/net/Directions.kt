@@ -21,6 +21,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class DirectionsMode(val label: String, val kmh: Double) {
     DRIVE("Drive", 60.0), TRANSIT("Transit", 20.0), WALK("Walk", 5.0), CYCLE("Cycle", 20.0)
@@ -115,7 +116,13 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         for (leg in i.legs) {
             // A journey with a leg Pinpoint cannot travel, such as a flight, is left out.
             val mode = MODES[leg.mode] ?: return null
-            val line = decode(leg.legGeometry.points, leg.legGeometry.precision).ifEmpty { listOf(leg.from.point, leg.to.point) }
+            val line = decode(leg.legGeometry.points, leg.legGeometry.precision).ifEmpty {
+                listOfNotNull(
+                    leg.from.point.takeIf { Geo.isValid(it.lat, it.lng) },
+                    leg.to.point.takeIf { Geo.isValid(it.lat, it.lng) },
+                )
+            }
+            if (line.size < 2) continue
             val departs = seconds(leg.startTime)
             val arrives = seconds(leg.endTime)
             if (mode == TravelMode.WALK) {
@@ -149,7 +156,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
 
     companion object {
         private const val TRANSIT = "https://api.transitous.org/api/v5/plan"
-        private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
+        private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         private val JSON = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
         private val MODES = mapOf(
@@ -162,27 +169,33 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
 
         /** Google's polyline encoding, with a variable number of decimals. */
         internal fun decode(text: String, precision: Int): List<RoutePoint> {
+            if (precision !in 0..10 || text.isEmpty()) return emptyList()
             var scale = 1.0
             repeat(precision) { scale *= 10 }
             val out = ArrayList<RoutePoint>()
             var i = 0
-            fun next(): Long {
+            fun next(): Long? {
                 var value = 0L
                 var shift = 0
                 while (i < text.length) {
                     val c = text[i++].code - 63
+                    if (c < 0 || shift >= 60) return null
                     value = value or ((c and 0x1f).toLong() shl shift)
                     shift += 5
-                    if (c < 0x20) break
+                    if (c < 0x20) return if (value and 1L != 0L) (value shr 1).inv() else value shr 1
                 }
-                return if (value and 1L != 0L) (value shr 1).inv() else value shr 1
+                return null
             }
             var lat = 0L
             var lng = 0L
             while (i < text.length) {
-                lat += next()
-                lng += next()
-                if (Geo.isValid(lat / scale, lng / scale)) out += RoutePoint(lat / scale, lng / scale)
+                val dLat = next() ?: break
+                val dLng = next() ?: break
+                lat += dLat
+                lng += dLng
+                val pLat = lat / scale
+                val pLng = lng / scale
+                if (Geo.isValid(pLat, pLng)) out += RoutePoint(pLat, pLng)
             }
             return out
         }

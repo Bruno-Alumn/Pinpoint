@@ -23,6 +23,7 @@ class JoystickPhysics(private val deadzone: Double = 0.12) {
 
     /** [x] is right and [y] is up, both -1..1. Anything beyond the unit circle counts as full. */
     fun stick(x: Double, y: Double) {
+        if (!x.isFinite() || !y.isFinite()) return
         val magnitude = hypot(x, y)
         if (magnitude <= deadzone) {
             // With cruise locked, letting go of the stick keeps the last heading and pace.
@@ -46,17 +47,19 @@ class JoystickPhysics(private val deadzone: Double = 0.12) {
         throttle = 0.0
     }
 
-    fun speed(maxMps: Double): Double = maxMps * throttle
+    fun speed(maxMps: Double): Double = if (maxMps.isFinite() && maxMps > 0.0) maxMps * throttle else 0.0
 
-    fun advance(from: LatLng, maxMps: Double, dtSeconds: Double): LatLng =
-        offset(from, heading, speed(maxMps) * dtSeconds)
+    fun advance(from: LatLng, maxMps: Double, dtSeconds: Double): LatLng {
+        if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return from
+        return offset(from, heading, speed(maxMps) * dtSeconds)
+    }
 
     companion object {
         /** Beyond this latitude a metre spans too many degrees of longitude to steer by. */
         const val MAX_LAT = 89.0
 
         fun offset(from: LatLng, heading: Double, meters: Double): LatLng {
-            if (meters == 0.0) return from
+            if (!meters.isFinite() || !heading.isFinite() || meters == 0.0) return from
             val rad = Math.toRadians(heading)
             val north = meters * cos(rad)
             val east = meters * sin(rad)

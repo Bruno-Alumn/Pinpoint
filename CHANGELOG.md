@@ -2,6 +2,20 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.3.1
+
+Major battery-efficiency, map-snappiness, and reliability improvements across the whole app.
+
+### Battery & Performance
+- **Much lower background drain**: throttled WakeLock refreshes by 99% (every 30 s instead of up to 5×/s), throttled and deduplicated notification updates (3 s screen-on, 15 s screen-off, immediate on state/mode changes), parked paused pins with zero timer wakeups, and switched foreground real-location polling to balanced power (`5 s` / `5 m`).
+- **Smoother maps & controls**: isolated high-frequency mock ticks from recomposing the map, top bar, glass backdrop, and floating joystick; split tile and label fade loops; eliminated per-feature native `Path` allocations in `MapPainter`; added spatial-grid collision buckets in `MapLabels`; and coalesced rapid storage writes.
+- **Snappier networking & startup**: added cooperative cancellation to HTTP requests (aborting stale search/directions/tile sockets immediately), moved leftover mock-provider cleanup off the main thread at startup, and reused a single `AltitudeConverter` instance.
+
+### Reliability & Bug Fixes
+- **Android 14–16 & permissions safety**: handled foreground-service `SecurityException` and exact-alarm revocation cleanly, eliminated the blank notification flash on Stop, fixed approximate-only (`ACCESS_COARSE_LOCATION`) crashes in `RealLocation`, and prevented overlay detach/revocation crashes while clamping the floating joystick inside system-bar insets.
+- **Map & routing stability**: fixed a rapid-pan `ConcurrentModificationException` in `TileLoader`, hardened `VectorTile` protobuf decoding against malformed/OOM payloads, fixed `NaN` zoom on tight viewports in `MapState.fit()`, and guarded zero-length segments, non-finite inputs, and Doze wake spikes across `RouteSimulator`, `Timeline`, `Linger`, `Directions`, and `MockSession`.
+- **Routines, GPX & updates**: fixed routine DST spring-forward drift, scheduling/cancel races, and skipping while paused; switched GPX import to bounded streaming with stricter XXE/XML handling; and added download integrity/host validation plus null-safe release parsing in `AppUpdater`.
+
 ## 1.3.0
 
 A unified Pinpoint design, clearer live session controls, and smoother flows across every screen.

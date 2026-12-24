@@ -26,6 +26,8 @@ object Mercator {
     fun toLatLng(x: Double, y: Double) = LatLng(lat(y), lng(x))
 
     /** Ground metres covered by one pixel when the world is [worldPx] pixels wide. */
-    fun metersPerPixel(lat: Double, worldPx: Double): Double =
-        EARTH_CIRCUMFERENCE_M * cos(Math.toRadians(lat)) / worldPx
+    fun metersPerPixel(lat: Double, worldPx: Double): Double {
+        if (!lat.isFinite() || !worldPx.isFinite() || worldPx <= 0.0) return 0.0
+        return EARTH_CIRCUMFERENCE_M * cos(Math.toRadians(lat.coerceIn(-90.0, 90.0))) / worldPx
+    }
 }

@@ -42,8 +42,16 @@ object CoordinateParser {
     /** Finds a location inside free text, such as the body of a share. */
     fun find(text: String): ParsedLocation? {
         parse(text)?.let { return it }
-        GEO.find(text)?.let { m -> parseGeo(m.value.substringBefore('\n').trim())?.let { return it } }
-        URL.findAll(text).forEach { m -> parseUrl(m.value)?.let { return it } }
+        GEO.find(text)?.let { m ->
+            val raw = m.value.substringBefore('\n').trim()
+            parseGeo(raw)?.let { return it }
+            val token = raw.substringBefore(' ').substringBefore('\t').trimEnd('.', ',', ')', '>', ';')
+            if (token != raw) parseGeo(token)?.let { return it }
+        }
+        URL.findAll(text).forEach { m ->
+            val cleaned = m.value.trimEnd('.', ',', ')', '>', ';')
+            parseUrl(cleaned)?.let { return it }
+        }
         text.lineSequence().forEach { line -> parse(line)?.let { return it } }
         return EMBEDDED_PAIR.find(URL.replace(text, " "))?.let { pair(it.groupValues[1], it.groupValues[2]) }
             ?.let { ParsedLocation(it) }
@@ -52,8 +60,9 @@ object CoordinateParser {
     fun firstUrl(text: String): String? = URL.find(text)?.value?.trimEnd('.', ',', ')', '>')
 
     fun parseGeo(uri: String): ParsedLocation? {
-        if (!uri.startsWith("geo:", ignoreCase = true)) return null
-        val body = uri.substring(4).removePrefix("//")
+        val clean = uri.trim().replace('\u2212', '-').replace('\u00A0', ' ')
+        if (!clean.startsWith("geo:", ignoreCase = true)) return null
+        val body = clean.substring(4).removePrefix("//").substringBefore('#')
         val head = body.substringBefore('?').substringBefore(';')
         val query = queryParams(body.substringAfter('?', ""))
         // geo:0,0?q=lat,lng(Label) is Android's way of asking for a labelled pin.
@@ -73,10 +82,15 @@ object CoordinateParser {
         return text?.trim()?.takeIf { it.isNotEmpty() }
     }
 
-    fun parseUrl(url: String): ParsedLocation? {
+    fun parseUrl(url: String): ParsedLocation? = parseUrl(url, 0)
+
+    private fun parseUrl(url: String, depth: Int): ParsedLocation? {
+        if (depth > MAX_URL_DEPTH) return null
         val params = queryParams(url.substringAfter('?', "").substringBefore('#'))
         // Consent pages wrap the real link.
-        params["continue"]?.takeIf { it.startsWith("http") }?.let { return parseUrl(it) }
+        params["continue"]
+            ?.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+            ?.let { return parseUrl(it, depth + 1) }
 
         val decoded = decode(url)
         val label = PLACE_NAME.find(url)?.groupValues?.get(1)?.let(::decode)
@@ -120,7 +134,7 @@ object CoordinateParser {
     }
 
     private fun parseDms(input: String): LatLng? {
-        val text = input.uppercase()
+        val text = input.replace('\u2212', '-').replace('\u00A0', ' ').uppercase()
             .replace('º', '°').replace('˚', '°')
             .replace(Regex("[′’‘ʹ´]"), "'")
             .replace(Regex("[″”“ʺ]"), "\"")
@@ -193,4 +207,6 @@ object CoordinateParser {
         } catch (_: IllegalArgumentException) {
             s
         }
+
+    private const val MAX_URL_DEPTH = 5
 }

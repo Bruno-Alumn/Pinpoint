@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -81,6 +82,9 @@ fun SearchScreen(vm: MainViewModel) {
     var field by remember { mutableStateOf(TextFieldValue(vm.query, TextRange(0, vm.query.length))) }
     val origin = remember { vm.map.center }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(vm.query) {
+        if (vm.query != field.text) field = TextFieldValue(vm.query, TextRange(vm.query.length))
+    }
 
     val mock by vm.session.state.collectAsStateWithLifecycle()
     val picking = vm.picking
@@ -256,7 +260,10 @@ fun SearchScreen(vm: MainViewModel) {
                         if (state.results.isEmpty()) item {
                             EmptyState(Icons.Rounded.SearchOff, "No places found", "Check the spelling, or try the city name on its own.")
                         }
-                        items(state.results) { PlaceRow(it.name, detail(it.detail, origin, it.at, units), it.at, vm) }
+                        itemsIndexed(
+                            state.results,
+                            key = { i, r -> "$i:${r.at.lat},${r.at.lng}:${r.name}" },
+                        ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm) }
                     }
                     SearchState.Offline -> item {
                         EmptyState(Icons.Rounded.CloudOff, "Search needs a connection", "Coordinates, favorites and history work offline.")

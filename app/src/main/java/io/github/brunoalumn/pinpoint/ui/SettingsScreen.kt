@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,7 +67,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
     val allowed by vm.access.allowed.collectAsStateWithLifecycle()
     val set = vm::updateSettings
 
-    Column(Modifier.statusBarsPadding()) {
+    Column(Modifier.statusBarsPadding().imePadding()) {
         ScreenHeader("Settings", { vm.screen = Screen.MAP })
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
             Group("Setup") {

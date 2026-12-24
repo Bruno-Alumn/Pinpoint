@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import androidx.core.graphics.createBitmap
 
 /** The colours of a drawn map. Few and quiet, so whatever Pinpoint puts on top stands out. */
 enum class Palette(
@@ -46,11 +47,13 @@ enum class Palette(
 /** Draws one square of the map, at display level [level], out of the vector [tile] that covers it. */
 class MapPainter(private val palette: Palette, private val tile: VectorTile, private val key: TileKey) {
     private val level = key.z
-    private val zoomedIn = 1 shl (key.z - key.data.z)
+    private val zoomedIn = 1 shl (key.z - key.data.z).coerceIn(0, 20)
     private val scale = SIZE.toFloat() * zoomedIn / VectorTile.EXTENT
     private val dx = -(key.x - key.data.x * zoomedIn).toFloat() * SIZE
     private val dy = -(key.y - key.data.y * zoomedIn).toFloat() * SIZE
 
+    // Single reusable native Path eliminates thousands of JNI Path allocations per dense tile.
+    private val tmpPath = Path()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -59,82 +62,130 @@ class MapPainter(private val palette: Palette, private val tile: VectorTile, pri
     }
 
     fun paint(): Bitmap {
-        val bitmap = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
+        val bitmap = createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888)
         val c = Canvas(bitmap)
         c.drawColor(palette.ground)
         bitmap.setHasAlpha(false)
 
-        c.areas(tile["landuse"].filter { it.kind == "residential" || it.kind == "suburb" }, palette.built)
-        c.areas(tile["landcover"].filter { it.kind == "wood" }, palette.wood)
+        val landuse = tile["landuse"]
+        val landcover = tile["landcover"]
+        c.areas(landuse, palette.built) { it.kind == "residential" || it.kind == "suburb" }
+        c.areas(landcover, palette.wood) { it.kind == "wood" }
         // Private gardens and road verges are only noise.
-        c.areas(tile["landcover"].filter { it.kind == "grass" && it.sub != "garden" && (it.sub != "grass" || level >= 16) }, palette.green)
-        c.areas(tile["landcover"].filter { it.kind == "sand" }, palette.sand)
-        c.areas(tile["landuse"].filter { it.kind in GREEN_USE }, palette.green)
-        if (level in 7..12) c.areas(tile["park"].filter { it.kind == "national_park" }, palette.green)
-        c.areas(tile["water"].filter { it.brunnel != "tunnel" && (it.kind != "swimming_pool" || level >= 17) }, palette.water)
-        if (level >= 8) c.lines(
-            tile["waterway"].filter { it.brunnel != "tunnel" && (it.kind == "river" || it.kind == "canal" || level >= 15) },
-            palette.water, if (level < 13) 1f else 1.8f,
-        )
-        c.areas(tile["aeroway"], palette.built)
-        c.lines(tile["aeroway"].filter { it.kind == "runway" || it.kind == "taxiway" }, palette.road, width(AIR))
+        c.areas(landcover, palette.green) { it.kind == "grass" && it.sub != "garden" && (it.sub != "grass" || level >= 16) }
+        c.areas(landcover, palette.sand) { it.kind == "sand" }
+        c.areas(landuse, palette.green) { it.kind in GREEN_USE }
+        if (level in 7..12) c.areas(tile["park"], palette.green) { it.kind == "national_park" }
+        c.areas(tile["water"], palette.water) { it.brunnel != "tunnel" && (it.kind != "swimming_pool" || level >= 17) }
+        if (level >= 8) c.lines(tile["waterway"], palette.water, if (level < 13) 1f else 1.8f) {
+            it.brunnel != "tunnel" && (it.kind == "river" || it.kind == "canal" || level >= 15)
+        }
+        val aeroway = tile["aeroway"]
+        c.areas(aeroway, palette.built)
+        c.lines(aeroway, palette.road, width(AIR)) { it.kind == "runway" || it.kind == "taxiway" }
         if (level >= 15) c.areas(tile["building"], palette.building)
         roads(c)
-        c.lines(
-            tile["boundary"].filter { it.number("admin_level") == 2 && it.number("maritime") != 1 }, palette.border, 1.1f,
-        )
-        if (level in 5..9) c.lines(
-            tile["boundary"].filter { it.number("admin_level") == 4 && it.number("maritime") != 1 }, palette.border, 0.7f, floatArrayOf(3f, 3f),
-        )
+        val boundary = tile["boundary"]
+        c.lines(boundary, palette.border, 1.1f) { it.number("admin_level") == 2 && it.number("maritime") != 1 }
+        if (level in 5..9) c.lines(boundary, palette.border, 0.7f, BORDER_DASH) {
+            it.number("admin_level") == 4 && it.number("maritime") != 1
+        }
         return bitmap
     }
 
     private fun roads(c: Canvas) {
-        val all = tile["transportation"].filter { it.type == Feature.LINE }
-        c.areas(tile["transportation"].filter { it.type == Feature.AREA && it.sub == "pedestrian" }, palette.road)
-        if (level >= 13) c.lines(all.filter { it.kind == "rail" && it.brunnel != "tunnel" && (it.text("service") == null || level >= 16) }, palette.rail, if (level < 16) 1f else 1.6f)
-        if (level >= 16) c.lines(all.filter { it.kind == "path" && it.brunnel != "tunnel" }, palette.path, width(PATH), floatArrayOf(4f, 3f))
-
-        val open = all.filter { it.brunnel != "tunnel" }
-        c.streets(open)
-        // Bridges go over whatever they cross.
-        if (level >= 13) c.streets(open.filter { it.brunnel == "bridge" })
-    }
-
-    private fun Canvas.streets(roads: List<Feature>) {
-        val ranked = RANKS.map { rank -> rank to roads.filter { it.kind in rank.kinds } }.filter { (r, l) -> level >= r.from && l.isNotEmpty() }
-        if (level >= 12) for ((rank, list) in ranked) {
-            lines(list, if (rank.major) palette.majorCasing else palette.casing, width(rank.widths) + if (level < 15) 1f else 1.6f)
+        val transport = tile["transportation"]
+        if (transport.isEmpty()) return
+        c.areas(transport, palette.road) { it.sub == "pedestrian" }
+        if (level >= 13) {
+            c.lines(transport, palette.rail, if (level < 16) 1f else 1.6f) {
+                it.kind == "rail" && it.brunnel != "tunnel" && (it.text("service") == null || level >= 16)
+            }
         }
-        for ((rank, list) in ranked) lines(list, if (rank.major) palette.major else if (level < 12) palette.casing else palette.road, width(rank.widths))
+        if (level >= 16) {
+            c.lines(transport, palette.path, width(PATH), PATH_DASH) {
+                it.kind == "path" && it.brunnel != "tunnel"
+            }
+        }
+
+        // Single-pass rank bucketing avoids 14+ repeated list filter passes per tile.
+        val openBuckets = arrayOfNulls<ArrayList<Feature>>(RANKS.size)
+        val bridgeBuckets = if (level >= 13) arrayOfNulls<ArrayList<Feature>>(RANKS.size) else null
+        for (f in transport) {
+            if (f.type != Feature.LINE || f.brunnel == "tunnel") continue
+            val idx = KIND_TO_RANK[f.kind] ?: continue
+            if (level < RANKS[idx].from) continue
+            (openBuckets[idx] ?: ArrayList<Feature>().also { openBuckets[idx] = it }).add(f)
+            if (bridgeBuckets != null && f.brunnel == "bridge") {
+                (bridgeBuckets[idx] ?: ArrayList<Feature>().also { bridgeBuckets[idx] = it }).add(f)
+            }
+        }
+        c.streets(openBuckets)
+        // Bridges go over whatever they cross.
+        if (bridgeBuckets != null) c.streets(bridgeBuckets)
     }
 
-    private fun Canvas.areas(features: List<Feature>, color: Int) {
+    private fun Canvas.streets(buckets: Array<ArrayList<Feature>?>) {
+        if (level >= 12) {
+            val extraCasing = if (level < 15) 1f else 1.6f
+            for (i in RANKS.indices) {
+                val list = buckets[i] ?: continue
+                val rank = RANKS[i]
+                lines(list, if (rank.major) palette.majorCasing else palette.casing, width(rank.widths) + extraCasing)
+            }
+        }
+        for (i in RANKS.indices) {
+            val list = buckets[i] ?: continue
+            val rank = RANKS[i]
+            lines(list, if (rank.major) palette.major else if (level < 12) palette.casing else palette.road, width(rank.widths))
+        }
+    }
+
+    private inline fun Canvas.areas(features: List<Feature>, color: Int, accept: (Feature) -> Boolean = { true }) {
         fill.color = color
-        for (f in features) if (f.type == Feature.AREA && visible(f, 2f)) drawPath(path(f, close = true), fill)
+        for (f in features) {
+            if (f.type == Feature.AREA && accept(f) && visible(f, 2f)) {
+                drawPath(fillPath(f, close = true), fill)
+            }
+        }
     }
 
-    private fun Canvas.lines(features: List<Feature>, color: Int, widthDp: Float, dash: FloatArray? = null) {
+    private inline fun Canvas.lines(
+        features: List<Feature>,
+        color: Int,
+        widthDp: Float,
+        dash: DashPathEffect? = null,
+        accept: (Feature) -> Boolean = { true },
+    ) {
         if (widthDp <= 0f) return
+        val widthPx = widthDp * DP
         stroke.color = color
-        stroke.strokeWidth = widthDp * DP
+        stroke.strokeWidth = widthPx
         stroke.strokeCap = if (dash == null) Paint.Cap.ROUND else Paint.Cap.BUTT
-        stroke.pathEffect = dash?.let { d -> DashPathEffect(FloatArray(d.size) { d[it] * DP }, 0f) }
-        for (f in features) if (f.type == Feature.LINE && visible(f, widthDp * DP)) drawPath(path(f, close = false), stroke)
+        stroke.pathEffect = dash
+        for (f in features) {
+            if (f.type == Feature.LINE && accept(f) && visible(f, widthPx)) {
+                drawPath(fillPath(f, close = false), stroke)
+            }
+        }
     }
 
     private fun visible(f: Feature, margin: Float) =
         f.maxX * scale + dx > -margin && f.minX * scale + dx < SIZE + margin && f.maxY * scale + dy > -margin && f.minY * scale + dy < SIZE + margin
 
-    private fun path(f: Feature, close: Boolean) = Path().apply {
+    private fun fillPath(f: Feature, close: Boolean): Path {
+        tmpPath.rewind()
         for (part in f.parts.indices) {
-            for (i in f.parts[part] until f.end(part)) {
+            val start = f.parts[part]
+            val stop = f.end(part)
+            for (i in start until stop) {
                 val x = f.points[i * 2] * scale + dx
                 val y = f.points[i * 2 + 1] * scale + dy
-                if (i == f.parts[part]) moveTo(x, y) else lineTo(x, y)
+                if (i == start) tmpPath.moveTo(x, y) else tmpPath.lineTo(x, y)
             }
-            if (close) close()
+            if (close) tmpPath.close()
         }
+        return tmpPath
     }
 
     /** Interpolates a width in dp between the levels it is given for. */
@@ -155,6 +206,9 @@ class MapPainter(private val palette: Palette, private val tile: VectorTile, pri
         const val TILE_DP = 192.0
         private const val DP = (SIZE / TILE_DP).toFloat()
 
+        private val BORDER_DASH = DashPathEffect(floatArrayOf(3f * DP, 3f * DP), 0f)
+        private val PATH_DASH = DashPathEffect(floatArrayOf(4f * DP, 3f * DP), 0f)
+
         private val GREEN_USE = setOf("pitch", "cemetery", "playground", "zoo", "stadium", "track")
         private val AIR = listOf(10 to 1f, 13 to 5f, 16 to 24f, 19 to 90f)
         private val PATH = listOf(16 to 1f, 19 to 2.4f)
@@ -169,5 +223,11 @@ class MapPainter(private val palette: Palette, private val tile: VectorTile, pri
             Rank(setOf("trunk"), 7, true, listOf(7 to .8f, 12 to 2f, 15 to 6f, 17 to 13f, 19 to 28f)),
             Rank(setOf("motorway"), 6, true, listOf(6 to .8f, 12 to 2.4f, 15 to 7f, 17 to 14f, 19 to 30f)),
         )
+
+        private val KIND_TO_RANK: Map<String, Int> = buildMap {
+            RANKS.forEachIndexed { idx, rank ->
+                for (k in rank.kinds) put(k, idx)
+            }
+        }
     }
 }
