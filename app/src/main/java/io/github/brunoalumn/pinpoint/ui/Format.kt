@@ -2,6 +2,10 @@ package io.github.brunoalumn.pinpoint.ui
 
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Units
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -9,6 +13,8 @@ import kotlin.math.roundToLong
 object Format {
     private const val KM_PER_MILE = 1.609344
     private const val FEET_PER_M = 3.28084
+    private const val MAX_ETA_SECONDS = 365.0 * 86_400.0
+    private val CLOCK_24 = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
 
     /** Always with a decimal point, so what is shown can be pasted back in anywhere. */
     fun coordinates(p: LatLng, digits: Int = 6): String {
@@ -60,6 +66,26 @@ object Format {
     fun minuteOfDay(minute: Int): String {
         val normalized = Math.floorMod(minute, 24 * 60)
         return String.format(Locale.ROOT, "%02d:%02d", normalized / 60, normalized % 60)
+    }
+
+    /** Clock time when a journey with [etaSeconds] left will arrive, e.g. "14:32" or "2:32 PM". */
+    fun arrivalTime(
+        etaSeconds: Double,
+        nowMillis: Long,
+        is24Hour: Boolean,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): String? {
+        if (!etaSeconds.isFinite() || etaSeconds <= 0.0 || etaSeconds > MAX_ETA_SECONDS) return null
+        val start = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val eta = Instant.ofEpochMilli(nowMillis + (etaSeconds * 1000.0).roundToLong()).atZone(zone)
+        val time = if (is24Hour) {
+            CLOCK_24.format(eta)
+        } else {
+            DateTimeFormatter.ofPattern("h:mm a", locale).format(eta)
+        }
+        val dayDelta = ChronoUnit.DAYS.between(start.toLocalDate(), eta.toLocalDate())
+        return if (dayDelta > 0) "$time +${dayDelta}d" else time
     }
 
     /** Days of the week from 1 for Monday, such as "Weekdays" or "Mon, Wed". */

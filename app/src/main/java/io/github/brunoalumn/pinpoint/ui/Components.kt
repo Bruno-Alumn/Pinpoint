@@ -686,10 +686,12 @@ fun ThinSlider(
     range: ClosedFloatingPointRange<Float> = 0f..1f,
     onDone: (() -> Unit)? = null,
     accentColor: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true,
 ) = Slider(
     value = value,
     onValueChange = onChange,
     modifier = modifier.height(40.dp).semantics { contentDescription = label },
+    enabled = enabled,
     valueRange = range,
     onValueChangeFinished = onDone,
     colors = SliderDefaults.colors(
@@ -697,6 +699,7 @@ fun ThinSlider(
         inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
     ),
     thumb = {
+        val fill = if (enabled) accentColor else MaterialTheme.colorScheme.outline
         Box(
             Modifier
                 .size(20.dp)
@@ -704,13 +707,14 @@ fun ThinSlider(
                 .background(Color.White, CircleShape)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
                 .padding(3.dp)
-                .background(accentColor, CircleShape),
+                .background(fill, CircleShape),
         )
     },
     track = {
         SliderDefaults.Track(
             it,
             Modifier.height(5.dp),
+            enabled = enabled,
             colors = SliderDefaults.colors(
                 activeTrackColor = accentColor,
                 inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,

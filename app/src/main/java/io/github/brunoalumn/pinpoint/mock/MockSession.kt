@@ -6,6 +6,7 @@ import io.github.brunoalumn.pinpoint.core.JoystickPhysics
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Linger
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.core.RouteSimulator
 import io.github.brunoalumn.pinpoint.core.Timeline
 import io.github.brunoalumn.pinpoint.data.Pace
@@ -234,6 +235,50 @@ class MockSession {
 
     /** Null follows the trip's own timeline. */
     private fun pace(route: SavedRoute): Double? = if (route.realisticTrip != null) null else route.speedKmh / 3.6
+
+    /** Non-mutating preview of where [fraction] (0..1) lands on the active route. */
+    @Synchronized
+    fun previewRoute(fraction: Double): RouteFix? {
+        val sim = simulator ?: return null
+        val route = _state.value.route?.route ?: return null
+        return sim.preview(fraction, pace(route))
+    }
+
+    /** Jumps along the active route to [fraction] (0..1) of the current lap and wakes injection immediately. */
+    @Synchronized
+    fun seekRoute(fraction: Double) {
+        if (!fraction.isFinite()) return
+        val sim = simulator ?: return
+        val now = _state.value
+        val status = now.route ?: return
+        if (now.mode == MoveMode.JOYSTICK) {
+            physics.halt()
+            if (now.run == RunState.RUNNING) sim.resume()
+        }
+        val r = sim.seek(fraction, pace(status.route))
+        val playing = !sim.paused && !r.finished
+        publish {
+            it.copy(
+                run = if (sim.paused) RunState.PAUSED else RunState.RUNNING,
+                mode = MoveMode.ROUTE,
+                name = status.route.name,
+                position = r.position,
+                bearing = r.bearing,
+                speedMps = r.speedMps,
+                lingerAt = r.position.takeIf { r.finished && status.route.linger },
+                joystick = it.joystick.copy(cruise = false),
+                route = status.copy(
+                    travelled = r.travelled,
+                    remaining = r.remaining,
+                    lap = r.lap,
+                    finished = r.finished,
+                    etaSeconds = r.remainingSeconds,
+                    activity = r.activity,
+                    playing = playing,
+                ),
+            )
+        }
+    }
 
     @Synchronized
     fun setLingerOnArrival(on: Boolean) = updateRoute { it.copy(linger = on) }

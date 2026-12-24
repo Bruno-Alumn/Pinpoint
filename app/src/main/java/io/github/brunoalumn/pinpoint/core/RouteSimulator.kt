@@ -91,6 +91,61 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
         paused = false
     }
 
+    /** Non-mutating snapshot at [fraction] (0..1) of the current lap. */
+    fun preview(fraction: Double, speedMps: Double?): RouteFix {
+        val clamped = if (fraction.isFinite()) fraction.coerceIn(0.0, 1.0)
+        else if (lapMeters > 0.0) (phase / lapMeters).coerceIn(0.0, 1.0) else 0.0
+        val targetPhase = lapMeters * clamped
+        val atEnd = loop == LoopMode.ONCE && clamped >= 1.0
+        return evaluate(targetPhase, atEnd, speedMps).first
+    }
+
+    /** Jumps to [fraction] (0..1) of the current lap and returns the resulting fix. */
+    fun seek(fraction: Double, speedMps: Double?): RouteFix {
+        if (!fraction.isFinite()) return step(0.0, speedMps)
+        val clamped = fraction.coerceIn(0.0, 1.0)
+        val targetPhase = lapMeters * clamped
+        val atEnd = loop == LoopMode.ONCE && clamped >= 1.0
+        val (result, targetClock) = evaluate(targetPhase, atEnd, speedMps)
+        phase = targetPhase
+        finished = atEnd
+        clock = targetClock
+        return result
+    }
+
+    private fun evaluate(targetPhase: Double, atEnd: Boolean, speedMps: Double?): Pair<RouteFix, Double?> {
+        if (speedMps == null) {
+            val line = checkNotNull(timeline) { "No timeline to follow" }
+            val end = line.seconds
+            if (!end.isFinite() || end <= 0.0 || totalMeters <= 0.0) {
+                return fixAt(0.0, 0.0, atEnd).copy(remainingSeconds = 0.0, activity = line.activityAt(0.0)) to 0.0
+            }
+            val average = totalMeters / end
+            val lapSeconds = when (loop) {
+                LoopMode.ONCE -> end
+                LoopMode.LOOP -> if (closing > 0.0) end + closing / average else end
+                LoopMode.PING_PONG -> end * 2
+            }
+            val t = when {
+                targetPhase <= totalMeters -> line.secondsAt(targetPhase)
+                loop == LoopMode.PING_PONG -> 2 * end - line.secondsAt(2 * totalMeters - targetPhase)
+                else -> end + (targetPhase - totalMeters) / average
+            }.coerceIn(0.0, lapSeconds)
+            val mirrored = if (t > end && loop == LoopMode.PING_PONG) 2 * end - t else t
+            val closingIn = mirrored > end
+            val speed = if (paused || atEnd) 0.0 else if (closingIn) average else line.speedAt(mirrored)
+            val result = fixAt(targetPhase, speed, atEnd).copy(
+                remainingSeconds = (lapSeconds - t).coerceAtLeast(0.0),
+                activity = if (closingIn) null else line.activityAt(mirrored),
+            )
+            return result to t
+        }
+        val speed = if (speedMps.isFinite() && speedMps > 0.0) speedMps else 0.0
+        val moving = !paused && !atEnd && totalMeters > 0.0 && speed > 0.0
+        val left = if (speed > 0.0) (lapMeters - targetPhase).coerceAtLeast(0.0) / speed else 0.0
+        return fixAt(targetPhase, if (moving) speed else 0.0, atEnd).copy(remainingSeconds = left) to null
+    }
+
     /** Advances by [dtSeconds] at [speedMps], or along the timeline if null, and reports where that leaves us. */
     fun step(dtSeconds: Double, speedMps: Double?): RouteFix {
         val dt = if (dtSeconds.isFinite() && dtSeconds > 0.0) dtSeconds else 0.0
@@ -162,9 +217,11 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
         )
     }
 
-    private fun fix(speed: Double): RouteFix {
-        val returning = loop == LoopMode.PING_PONG && phase > totalMeters
-        val along = if (returning) 2 * totalMeters - phase else phase
+    private fun fix(speed: Double): RouteFix = fixAt(phase, speed, finished)
+
+    private fun fixAt(phaseValue: Double, speed: Double, isFinished: Boolean): RouteFix {
+        val returning = loop == LoopMode.PING_PONG && phaseValue > totalMeters
+        val along = if (returning) 2 * totalMeters - phaseValue else phaseValue
         val position: LatLng
         val bearing: Double
         val elevation: Double?
@@ -190,7 +247,7 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
             bearing = if (returning) Geo.bearing(b.latLng, a.latLng) else Geo.bearing(a.latLng, b.latLng)
             elevation = mix(a.ele, b.ele, t)
         }
-        return RouteFix(position, bearing, speed, elevation, phase, (lapMeters - phase).coerceAtLeast(0.0), lap, finished)
+        return RouteFix(position, bearing, speed, elevation, phaseValue, (lapMeters - phaseValue).coerceAtLeast(0.0), lap, isFinished)
     }
 
     /** Index of the segment containing [along]. On a vertex, picks the segment being entered. */

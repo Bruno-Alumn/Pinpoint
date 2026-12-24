@@ -2,6 +2,7 @@ package io.github.brunoalumn.pinpoint.ui
 
 import android.content.ClipData
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -45,12 +46,14 @@ import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,15 +64,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
@@ -81,7 +86,22 @@ import io.github.brunoalumn.pinpoint.mock.RouteStatus
 import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+/** Lightweight wall-clock ticker for ETA arrival displays (refreshes every 15 s while visible). */
+@Composable
+internal fun rememberClockMillis(): Long {
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            now = System.currentTimeMillis()
+            delay(15_000L)
+        }
+    }
+    return now
+}
 
 @Composable
 private fun TabRow(vm: MainViewModel) = Segmented(
@@ -261,12 +281,21 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     TabRow(vm)
 
     val selected = vm.selectedStop
+    val nowMillis = rememberClockMillis()
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val draftEta = if (draft.playable && draft.loop == LoopMode.ONCE) {
+        Format.arrivalTime(draft.seconds, nowMillis, is24Hour)
+    } else null
     Row(Modifier.padding(top = 10.dp, bottom = 8.dp).height(46.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(
                 when {
                     selected != null -> "Stop ${selected + 1} of ${draft.stops.size}"
-                    draft.playable -> "${Format.distance(draft.meters, settings.units)}  ·  ${Format.duration(draft.seconds)}"
+                    draft.playable -> listOfNotNull(
+                        Format.distance(draft.meters, settings.units),
+                        Format.duration(draft.seconds),
+                        draftEta?.let { "ETA $it" },
+                    ).joinToString("  ·  ")
                     draft.isEmpty -> "Tap the map to add stops"
                     else -> "Tap to add another stop"
                 },
@@ -350,18 +379,45 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
 @Composable
 private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Units) {
     val extra = MaterialTheme.extra
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val nowMillis = rememberClockMillis()
+    val is24Hour = DateFormat.is24HourFormat(context)
     val paused = mock.run == RunState.PAUSED
     val away = !r.playing && !r.finished && mock.mode == MoveMode.JOYSTICK
+    var scrubbing by remember { mutableStateOf<Float?>(null) }
+    var preview by remember { mutableStateOf<RouteFix?>(null) }
+    val total = (r.travelled + r.remaining).coerceAtLeast(0.0)
+    val liveProgress = if (total > 0.0) (r.travelled / total).toFloat().coerceIn(0f, 1f) else 0f
+
+    LaunchedEffect(r.route.id, r.route.name, r.route.path.size, r.route.path.firstOrNull(), r.route.path.lastOrNull()) {
+        scrubbing = null
+        preview = null
+        vm.cancelScrub()
+    }
+    DisposableEffect(Unit) {
+        onDispose { vm.cancelScrub() }
+    }
+
+    val shownProgress = scrubbing ?: liveProgress
+    val shownTravelled = preview?.travelled ?: r.travelled
+    val shownRemaining = preview?.remaining ?: r.remaining
+    val shownEta = preview?.remainingSeconds ?: r.etaSeconds
+    val shownActivity = preview?.activity ?: r.activity
+    val shownFinished = if (scrubbing != null) preview?.finished == true else r.finished
     val statusAccent = when {
-        r.finished -> extra.live
+        shownFinished -> extra.live
         paused -> extra.paused
         else -> extra.simulated
     }
+    val etaClock = if (!shownFinished && shownEta > 0.0 && (!paused || scrubbing != null)) {
+        Format.arrivalTime(shownEta, nowMillis, is24Hour)
+    } else null
 
-    Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 12.dp)) {
+    Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                if (!paused && !r.finished) {
+                if (!paused && !shownFinished) {
                     Box(Modifier.size(14.dp).clip(CircleShape).background(statusAccent.copy(alpha = 0.22f)))
                 }
                 Box(Modifier.size(8.dp).clip(CircleShape).background(statusAccent))
@@ -375,38 +431,87 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Un
             )
             PlainIconButton(Icons.Rounded.Place, "Browse map", vm::browseMap)
         }
-        Row(Modifier.padding(top = 2.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
+                    scrubbing != null -> listOfNotNull(
+                        "Jump to ${(shownProgress * 100f).roundToInt()}%",
+                        shownActivity,
+                    ).joinToString("  ·  ")
                     r.finished -> "Arrived"
                     away -> "Joystick in control"
                     paused -> "Paused · Holding position"
-                    else -> listOfNotNull(r.activity, "${Format.distance(r.remaining, units)} left").joinToString("  ·  ")
+                    else -> listOfNotNull(shownActivity, "${Format.distance(shownRemaining, units)} left").joinToString("  ·  ")
                 },
-                Modifier.weight(1f).padding(end = 12.dp),
+                Modifier.weight(1f).padding(end = 10.dp),
                 style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                buildString {
-                    if (r.route.loop != LoopMode.ONCE) append("Lap ${r.lap}  ·  ")
-                    append(if (r.finished) Format.distance(r.travelled, units) else Format.duration(r.etaSeconds))
+                when {
+                    shownFinished && scrubbing == null -> Format.distance(r.travelled, units)
+                    else -> listOfNotNull(
+                        Format.duration(shownEta),
+                        etaClock?.let { "ETA $it" },
+                    ).joinToString("  ·  ")
                 },
                 style = MaterialTheme.typography.bodyMedium.tabular,
+                color = if (scrubbing != null) statusAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        ThinSlider(
+            value = shownProgress,
+            onChange = { next ->
+                val starting = scrubbing == null
+                scrubbing = next
+                preview = vm.previewScrub(next.toDouble())
+                if (starting) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            },
+            label = "Route progress, ${(shownProgress * 100f).roundToInt()} percent",
+            modifier = Modifier.fillMaxWidth(),
+            onDone = {
+                val target = scrubbing
+                scrubbing = null
+                preview = null
+                if (target != null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    vm.commitScrub(target.toDouble())
+                }
+            },
+            accentColor = statusAccent,
+            enabled = total > 0.0,
+        )
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                Format.distance(shownTravelled, units),
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            val middle = when {
+                scrubbing != null -> "${Format.distance(shownRemaining, units)} left"
+                r.route.loop != LoopMode.ONCE -> "Lap ${r.lap}"
+                else -> null
+            }
+            if (middle != null) {
+                Text(
+                    middle,
+                    style = MaterialTheme.typography.labelSmall.tabular,
+                    color = if (scrubbing != null) statusAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                Format.distance(total, units),
+                style = MaterialTheme.typography.labelSmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        LinearProgressIndicator(
-            progress = { (r.travelled / (r.travelled + r.remaining).coerceAtLeast(1.0)).toFloat() },
-            modifier = Modifier.fillMaxWidth().height(5.dp),
-            color = statusAccent,
-            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-            strokeCap = StrokeCap.Round,
-            gapSize = 0.dp,
-            drawStopIndicator = {},
-        )
     }
 
     RouteOptions(

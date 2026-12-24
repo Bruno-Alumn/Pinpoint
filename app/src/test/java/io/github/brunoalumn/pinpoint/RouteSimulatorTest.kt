@@ -1,10 +1,15 @@
 package io.github.brunoalumn.pinpoint
 
 import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.Halt
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.RouteSimulator
+import io.github.brunoalumn.pinpoint.core.Timeline
+import io.github.brunoalumn.pinpoint.core.TravelMode
+import io.github.brunoalumn.pinpoint.core.Trip
+import io.github.brunoalumn.pinpoint.core.TripLeg
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -176,5 +181,94 @@ class RouteSimulatorTest {
             assertTrue(fix.position.lat.isFinite() && fix.position.lng.isFinite() && fix.bearing.isFinite())
         }
         assertTrue(sim.finished)
+    }
+
+    @Test fun `preview inspects any fraction without mutating simulator state`() {
+        val sim = RouteSimulator(corner, LoopMode.ONCE)
+        val before = sim.step(10.0, 10.0)
+        val mid = sim.preview(0.5, 10.0)
+        assertEquals(sim.totalMeters * 0.5, mid.travelled, 1e-6)
+        assertEquals(0.0, mid.position.lat, 1e-9)
+        assertEquals(0.01, mid.position.lng, 1e-9)
+        assertEquals(200.0, mid.elevation!!, 1e-6)
+        assertFalse(mid.finished)
+
+        val end = sim.preview(1.0, 10.0)
+        assertTrue(end.finished)
+        assertEquals(0.0, end.remaining, 1e-9)
+
+        // State must remain completely untouched after previews.
+        val after = sim.step(0.0, 10.0)
+        assertEquals(before.travelled, after.travelled, 1e-9)
+        assertFalse(sim.finished)
+    }
+
+    @Test fun `seek jumps forward, finishes at 100 percent, and rewinds cleanly`() {
+        val sim = RouteSimulator(corner, LoopMode.ONCE)
+        val jumped = sim.seek(0.75, 10.0)
+        assertEquals(sim.totalMeters * 0.75, jumped.travelled, 1e-6)
+        assertEquals(0.005, jumped.position.lat, 1e-9)
+        assertEquals(0.0, jumped.bearing, 1e-6)
+        assertEquals((sim.totalMeters * 0.25) / 10.0, jumped.remainingSeconds, 1e-6)
+        assertFalse(sim.finished)
+
+        val arrived = sim.seek(1.0, 10.0)
+        assertTrue(arrived.finished)
+        assertTrue(sim.finished)
+        assertEquals(0.0, arrived.speedMps, 0.0)
+
+        val rewound = sim.seek(0.25, 10.0)
+        assertFalse(rewound.finished)
+        assertFalse(sim.finished)
+        assertEquals(10.0, rewound.speedMps, 0.0)
+        assertEquals(sim.totalMeters * 0.25 + 50.0, sim.step(5.0, 10.0).travelled, 1e-6)
+    }
+
+    @Test fun `seek respects loop closing leg and ping pong return direction`() {
+        val looping = RouteSimulator(corner, LoopMode.LOOP)
+        val closingMid = (looping.totalMeters + Geo.distance(LatLng(0.01, 0.01), LatLng(0.0, 0.0)) / 2) / looping.lapMeters
+        val onClosing = looping.seek(closingMid, 10.0)
+        assertEquals(225.0, onClosing.bearing, 0.05)
+        assertFalse(onClosing.finished)
+
+        val pingPong = RouteSimulator(corner, LoopMode.PING_PONG)
+        val returning = pingPong.seek(0.625, 10.0) // halfway down the north leg heading back south
+        assertEquals(180.0, returning.bearing, 1e-6)
+        assertEquals(0.005, returning.position.lat, 1e-9)
+        assertFalse(returning.finished)
+    }
+
+    @Test fun `seek and preview work accurately on a realistic timeline`() {
+        val trip = Trip(
+            legs = listOf(
+                TripLeg(TravelMode.WALK, 0, 1),
+                TripLeg(TravelMode.BUS, 1, 2, line = "25"),
+            ),
+            limits = listOf(1.4, 12.0),
+            halts = listOf(Halt(1, 20.0)),
+        )
+        val line = Timeline(corner, trip)
+        val sim = RouteSimulator(corner, LoopMode.ONCE, line)
+
+        val previewBus = sim.preview(0.75, null)
+        assertEquals("On bus 25", previewBus.activity)
+        assertTrue(previewBus.remainingSeconds > 0.0 && previewBus.remainingSeconds < line.seconds)
+        assertEquals(0.0, sim.step(0.0, null).travelled, 1e-9)
+
+        val sought = sim.seek(0.75, null)
+        assertEquals(previewBus.position.lat, sought.position.lat, 1e-9)
+        assertEquals("On bus 25", sought.activity)
+        val next = sim.step(2.0, null)
+        assertTrue(next.travelled > sought.travelled)
+        assertTrue(next.remainingSeconds < sought.remainingSeconds)
+    }
+
+    @Test fun `seek clamps out-of-range and ignores non-finite fractions`() {
+        val sim = RouteSimulator(corner, LoopMode.ONCE)
+        sim.seek(0.5, 10.0)
+        val nanFix = sim.seek(Double.NaN, 10.0)
+        assertEquals(sim.totalMeters * 0.5, nanFix.travelled, 1e-6)
+        assertEquals(0.0, sim.seek(-2.0, 10.0).travelled, 1e-9)
+        assertTrue(sim.seek(2.0, 10.0).finished)
     }
 }

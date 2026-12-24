@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -162,6 +163,8 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 return
             }
             // Cap suggestion list height so the live map retains comfortable breathing room on phones.
+            val nowMillis = rememberClockMillis()
+            val is24Hour = DateFormat.is24HourFormat(LocalContext.current)
             Column(
                 Modifier
                     .padding(top = 8.dp, bottom = 6.dp)
@@ -170,7 +173,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 state.options.forEachIndexed { i, s ->
-                    Option(s, i == vm.chosen, i == 0 && state.options.size > 1, settings.units) { vm.chooseSuggestion(i) }
+                    Option(s, i == vm.chosen, i == 0 && state.options.size > 1, settings.units, nowMillis, is24Hour) { vm.chooseSuggestion(i) }
                 }
             }
             Row(
@@ -207,7 +210,7 @@ private fun Message(title: String, detail: String) = Column(Modifier.padding(sta
 }
 
 @Composable
-private fun Option(s: Suggestion, on: Boolean, best: Boolean, units: Units, onClick: () -> Unit) {
+private fun Option(s: Suggestion, on: Boolean, best: Boolean, units: Units, nowMillis: Long, is24Hour: Boolean, onClick: () -> Unit) {
     val shape = MaterialTheme.shapes.medium
     Row(
         Modifier
@@ -238,7 +241,8 @@ private fun Option(s: Suggestion, on: Boolean, best: Boolean, units: Units, onCl
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Detail(listOfNotNull(Format.distance(s.meters, units), if (best) "Fastest" else null).joinToString("  ·  "))
+                val eta = Format.arrivalTime(s.seconds, nowMillis, is24Hour)
+                Detail(listOfNotNull(Format.distance(s.meters, units), eta?.let { "ETA $it" }, if (best) "Fastest" else null).joinToString("  ·  "))
             }
         }
         Text(

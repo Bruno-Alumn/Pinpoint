@@ -3,8 +3,12 @@ package io.github.brunoalumn.pinpoint.ui
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Units
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.util.Locale
 
 class FormatTest {
 
@@ -53,5 +57,23 @@ class FormatTest {
         assertEquals("500 m", Format.distance(500.0, Units.METRIC))
         assertEquals("31 mph", Format.speed(50.0, Units.IMPERIAL))
         assertTrue(Format.bytes(-100L).startsWith("0"))
+    }
+
+    @Test
+    fun arrivalTimeFormats12h24hDayRolloverAndGuardsInvalidInputs() {
+        val base = ZonedDateTime.of(2026, 6, 15, 14, 10, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        assertEquals("14:35", Format.arrivalTime(25 * 60.0, base, is24Hour = true, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("2:35 PM", Format.arrivalTime(25 * 60.0, base, is24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US))
+
+        // Crossing midnight adds day offset.
+        val late = ZonedDateTime.of(2026, 6, 15, 23, 50, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        assertEquals("00:15 +1d", Format.arrivalTime(25 * 60.0, late, is24Hour = true, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("12:15 AM +1d", Format.arrivalTime(25 * 60.0, late, is24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US))
+
+        assertNull(Format.arrivalTime(0.0, base, is24Hour = true, zone = ZoneOffset.UTC))
+        assertNull(Format.arrivalTime(-60.0, base, is24Hour = true, zone = ZoneOffset.UTC))
+        assertNull(Format.arrivalTime(Double.NaN, base, is24Hour = true, zone = ZoneOffset.UTC))
+        assertNull(Format.arrivalTime(Double.POSITIVE_INFINITY, base, is24Hour = true, zone = ZoneOffset.UTC))
+        assertNull(Format.arrivalTime(400 * 86_400.0, base, is24Hour = true, zone = ZoneOffset.UTC))
     }
 }
