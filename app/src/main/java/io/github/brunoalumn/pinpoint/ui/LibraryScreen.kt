@@ -3,6 +3,7 @@ package io.github.brunoalumn.pinpoint.ui
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,9 +26,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
@@ -37,34 +44,45 @@ import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LoopMode
-import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.FavoriteTagFilter
+import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
+import io.github.brunoalumn.pinpoint.ui.theme.tabular
 
 private val SHELF_TABS = listOf(Shelf.FAVORITES, Shelf.RECENT, Shelf.ROUTES, Shelf.ROUTINES)
 
@@ -90,13 +108,62 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     val shelf = vm.shelf
     val running by vm.runner.status.collectAsStateWithLifecycle()
     val mock by vm.session.state.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<Place?>(null) }
     var renaming by remember { mutableStateOf<SavedRoute?>(null) }
+    var filterQuery by rememberSaveable { mutableStateOf("") }
+    var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var untaggedOnly by rememberSaveable { mutableStateOf(false) }
+
+    val rawTagFilter = when {
+        untaggedOnly -> FavoriteTagFilter.Untagged
+        selectedTag != null -> FavoriteTagFilter.Tag(selectedTag!!)
+        else -> FavoriteTagFilter.All
+    }
+    val tagFilter = remember(library.favorites, rawTagFilter) {
+        LibraryFilter.reconcileFilter(library.favorites, rawTagFilter)
+    }
+    LaunchedEffect(tagFilter) {
+        if (tagFilter == FavoriteTagFilter.All && (selectedTag != null || untaggedOnly)) {
+            selectedTag = null
+            untaggedOnly = false
+        }
+    }
+
+    val tagSummaries = remember(library.favorites) { LibraryFilter.collectTags(library.favorites) }
+    val showUntagged = remember(library.favorites) { LibraryFilter.hasUntagged(library.favorites) }
+    val untaggedCount = remember(library.favorites) { LibraryFilter.untaggedCount(library.favorites) }
+
+    val filteredFavorites = remember(library.favorites, filterQuery, tagFilter) {
+        LibraryFilter.filterFavorites(library.favorites, filterQuery, tagFilter)
+    }
+    val filteredRoutes = remember(library.routes, filterQuery) {
+        LibraryFilter.filterRoutes(library.routes, filterQuery)
+    }
+    val filteredRoutines = remember(library.routines, filterQuery) {
+        LibraryFilter.filterRoutines(library.routines, filterQuery)
+    }
+    val filteredHistory = remember(library.history, filterQuery) {
+        LibraryFilter.filterHistory(library.history, filterQuery)
+    }
+
+    val shelfHasItems = when (shelf) {
+        Shelf.FAVORITES -> library.favorites.isNotEmpty()
+        Shelf.ROUTES -> library.routes.isNotEmpty()
+        Shelf.ROUTINES -> library.routines.isNotEmpty()
+        Shelf.RECENT -> library.history.isNotEmpty()
+    }
+    val showFilterBar = shelfHasItems || filterQuery.isNotEmpty()
+
     val export = rememberExporter(vm)
     val importGpx = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
     val paused = mock.run == RunState.PAUSED
 
-    Column(Modifier.statusBarsPadding()) {
+    val clearFilters = {
+        filterQuery = ""
+        selectedTag = null
+        untaggedOnly = false
+    }
+
+    Column(Modifier.statusBarsPadding().imePadding()) {
         ScreenHeader("Library", { vm.screen = Screen.MAP }) {
             when (shelf) {
                 Shelf.RECENT -> if (library.history.isNotEmpty()) AccentTextButton("Clear", vm::clearHistory)
@@ -122,13 +189,82 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 )
             }
         }
+        if (showFilterBar) {
+            LibraryFilterBar(
+                query = filterQuery,
+                placeholder = when (shelf) {
+                    Shelf.FAVORITES -> "Filter favorites or tags"
+                    Shelf.ROUTES -> "Filter saved routes"
+                    Shelf.ROUTINES -> "Filter routines"
+                    Shelf.RECENT -> "Filter recent history"
+                },
+                onQueryChange = { filterQuery = it },
+                onClear = { filterQuery = "" },
+            )
+        }
+        if (shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .selectableGroup()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PinpointChip(
+                    label = "All · ${library.favorites.size}",
+                    selected = tagFilter is FavoriteTagFilter.All,
+                    onClick = {
+                        selectedTag = null
+                        untaggedOnly = false
+                    },
+                    role = Role.RadioButton,
+                )
+                for (summary in tagSummaries) {
+                    val active = tagFilter is FavoriteTagFilter.Tag && tagFilter.name.equals(summary.tag, ignoreCase = true)
+                    PinpointChip(
+                        label = "${summary.tag} · ${summary.count}",
+                        selected = active,
+                        onClick = {
+                            if (active) {
+                                selectedTag = null
+                                untaggedOnly = false
+                            } else {
+                                selectedTag = summary.tag
+                                untaggedOnly = false
+                            }
+                        },
+                        role = Role.RadioButton,
+                    )
+                }
+                if (showUntagged) {
+                    val active = tagFilter is FavoriteTagFilter.Untagged
+                    PinpointChip(
+                        label = "Untagged · $untaggedCount",
+                        selected = active,
+                        onClick = {
+                            if (active) {
+                                untaggedOnly = false
+                            } else {
+                                selectedTag = null
+                                untaggedOnly = true
+                            }
+                        },
+                        role = Role.RadioButton,
+                    )
+                }
+            }
+        }
         LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)) {
             when (shelf) {
                 Shelf.FAVORITES -> {
                     if (library.favorites.isEmpty()) item {
                         EmptyState(Icons.Rounded.StarBorder, "No favorites yet", "Tap the star next to any place on the map to keep it here.")
+                    } else if (filteredFavorites.isEmpty()) item {
+                        FilteredEmptyState("No matching favorites", clearFilters)
                     }
-                    items(library.favorites, key = { it.id }) { place ->
+                    val activeTag = (tagFilter as? FavoriteTagFilter.Tag)?.name
+                    items(filteredFavorites, key = { it.id }) { place ->
                         val activeHere = mock.injecting && (
                             mock.position?.let { Geo.distance(it, place.at) <= 5.0 } == true ||
                                 mock.origin?.let { Geo.distance(it, place.at) <= 5.0 } == true
@@ -139,8 +275,18 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             Format.coordinates(place.at)
                         }
                         ListRow(
-                            Icons.Rounded.Star, place.name, detail, { vm.show(place.name, place.at) },
-                            Modifier.animateItem(), tint = MaterialTheme.extra.star, clickLabel = "Show on map",
+                            icon = Icons.Rounded.Star,
+                            title = place.name,
+                            detail = detail,
+                            onClick = { vm.show(place.name, place.at) },
+                            modifier = Modifier.animateItem(),
+                            tint = MaterialTheme.extra.star,
+                            clickLabel = "Show on map",
+                            footer = if (place.tags.isNotEmpty()) {
+                                { TagBadgeRow(place.tags, activeTag = activeTag) }
+                            } else {
+                                null
+                            },
                         ) {
                             if (activeHere) {
                                 LiveStatusDot(
@@ -151,7 +297,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             }
                             PlainIconButton(Icons.Rounded.NearMe, "Teleport to ${place.name}", { vm.teleportTo(place.name, place.at) }, tint = MaterialTheme.colorScheme.secondary)
                             RowMenu(place.name) { close ->
-                                MenuItem("Edit", Icons.Rounded.Edit) { close(); editing = place }
+                                MenuItem("Edit & tags", Icons.Rounded.Edit) { close(); vm.editingFavoriteId = place.id }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeFavorite(place.id) }
                             }
                         }
@@ -166,8 +312,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             Modifier.fillMaxWidth().padding(horizontal = 40.dp),
                             Icons.Rounded.FileOpen,
                         )
+                    } else if (filteredRoutes.isEmpty()) item {
+                        FilteredEmptyState("No matching routes", clearFilters)
                     }
-                    items(library.routes, key = { it.id }) { route ->
+                    items(filteredRoutes, key = { it.id }) { route ->
                         val activeRoute = route.id.isNotEmpty() && mock.route?.route?.id == route.id
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated
                         ListRow(
@@ -196,8 +344,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     if (library.routines.isEmpty()) item {
                         EmptyState(Icons.Rounded.EventRepeat, "No routines yet", "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.")
                         SecondaryButton("New routine", { vm.editRoutine(null) }, Modifier.fillMaxWidth().padding(horizontal = 40.dp), Icons.Rounded.Add)
+                    } else if (filteredRoutines.isEmpty()) item {
+                        FilteredEmptyState("No matching routines", clearFilters)
                     }
-                    items(library.routines, key = { it.id }) { r ->
+                    items(filteredRoutines, key = { it.id }) { r ->
                         val now = running?.takeIf { it.routine.id == r.id }
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.live
                         ListRow(
@@ -225,8 +375,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 Shelf.RECENT -> {
                     if (library.history.isEmpty()) item {
                         EmptyState(Icons.Rounded.History, "Nothing here yet", "Places and routes you use show up here.")
+                    } else if (filteredHistory.isEmpty()) item {
+                        FilteredEmptyState("No matching history", clearFilters)
                     }
-                    items(library.history, key = { it.id }) { entry ->
+                    items(filteredHistory, key = { it.id }) { entry ->
                         val route = entry.route
                         val fav = remember(library.favorites, entry.at, route) {
                             if (route == null) vm.store.favoriteAt(entry.at) else null
@@ -247,10 +399,14 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                     if (fav == null) {
                                         MenuItem("Save to favorites", Icons.Rounded.StarBorder) {
                                             close()
-                                            vm.store.addFavorite(entry.name, entry.at)
-                                            vm.notices.trySend(Notice("Saved to favorites"))
+                                            val saved = vm.store.addFavorite(entry.name, entry.at)
+                                            vm.notices.trySend(Notice("Saved to favorites", "Add tags") { vm.editingFavoriteId = saved.id })
                                         }
                                     } else {
+                                        MenuItem("Edit favorite & tags", Icons.Rounded.Edit) {
+                                            close()
+                                            vm.editingFavoriteId = fav.id
+                                        }
                                         MenuItem("Remove favorite", Icons.Rounded.Star) {
                                             close()
                                             vm.removeFavorite(fav.id)
@@ -266,14 +422,66 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
         }
     }
 
-    editing?.let { place ->
-        NameDialog("Edit favorite", place.name, { editing = null }, place.at) { name, at ->
-            vm.store.updateFavorite(place.id, name, at ?: place.at)
-        }
-    }
     renaming?.let { route ->
         NameDialog("Rename route", route.name, { renaming = null }) { name, _ -> vm.store.renameRoute(route.id, name) }
     }
+}
+
+@Composable
+private fun LibraryFilterBar(
+    query: String,
+    placeholder: String,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    val keyboard = LocalFocusManager.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .heightIn(min = 44.dp),
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Row(
+            Modifier.padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.weight(1f).padding(horizontal = 10.dp), contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text(
+                        placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
+                    textStyle = MaterialTheme.typography.bodyMedium.tabular.copy(color = MaterialTheme.colorScheme.onSurface),
+                    singleLine = true,
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions { keyboard.clearFocus() },
+                )
+            }
+            if (query.isNotEmpty()) {
+                PlainIconButton(Icons.Rounded.Close, "Clear filter", onClear)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilteredEmptyState(title: String, onClear: () -> Unit) {
+    EmptyState(Icons.Rounded.SearchOff, title, "Try a different search or clear your filters.")
+    SecondaryButton("Clear filters", onClear, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
 }
 
 @Composable

@@ -228,6 +228,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var routeOptionsOpen by mutableStateOf(false)
 
+    /** Favorite currently open in the edit/tag dialog from the map or library. */
+    var editingFavoriteId by mutableStateOf<String?>(null)
+
     /** Target point shown on the map while dragging the route scrubber. */
     var scrubPreview by mutableStateOf<LatLng?>(null)
         private set
@@ -445,7 +448,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             val name = pin?.name
             val saved = store.addFavorite(name ?: UNNAMED, at)
-            say("Saved to favorites")
+            say("Saved to favorites", "Add tags") { editingFavoriteId = saved.id }
             if (name == null) viewModelScope.launch {
                 graph.geocoder.nameOf(at)?.let { found ->
                     if (store.library.value.favorites.any { it.id == saved.id && it.name == UNNAMED }) {

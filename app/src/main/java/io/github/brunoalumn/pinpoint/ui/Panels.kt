@@ -164,6 +164,8 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     if (mock.active) ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
     TabRow(vm)
 
+    val favorite = remember(library.favorites, target) { vm.store.favoriteAt(target) }
+    val saved = favorite != null
     Row(Modifier.padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(
@@ -189,8 +191,18 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
+            if (favorite != null && favorite.tags.isNotEmpty()) {
+                TagBadgeRow(
+                    tags = favorite.tags,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(MaterialTheme.shapes.extraSmall)
+                        .clickable(onClickLabel = "Edit favorite tags", role = Role.Button) {
+                            vm.editingFavoriteId = favorite.id
+                        },
+                )
+            }
         }
-        val saved = remember(library.favorites, target) { vm.store.favoriteAt(target) != null }
         PlainIconButton(
             if (saved) Icons.Rounded.Star else Icons.Rounded.StarBorder,
             if (saved) "Remove from favorites" else "Add to favorites",

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
 import androidx.window.layout.WindowInfoTracker
+import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.map.isDark
@@ -178,6 +179,24 @@ fun PinpointUi(
                 contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                 actionColor = MaterialTheme.colorScheme.inversePrimary,
             )
+        }
+    }
+
+    if (vm.editingFavoriteId != null) FavoriteEditorHost(vm)
+}
+
+@Composable
+private fun FavoriteEditorHost(vm: MainViewModel) {
+    val library by vm.store.library.collectAsStateWithLifecycle()
+    val editingFavorite = vm.editingFavoriteId?.let { id -> library.favorites.firstOrNull { it.id == id } }
+    if (editingFavorite != null) {
+        val suggested = remember(library.favorites) { LibraryFilter.suggestedTags(library.favorites) }
+        FavoriteDialog(
+            place = editingFavorite,
+            suggestedTags = suggested,
+            onDismiss = { vm.editingFavoriteId = null },
+        ) { name, at, tags ->
+            vm.store.updateFavorite(editingFavorite.id, name, at, tags)
         }
     }
 }

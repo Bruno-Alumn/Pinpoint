@@ -33,21 +33,36 @@ class PinpointStore(
 
     // Favorites
 
-    /** Saves a place. Saving the same spot again renames the existing favorite. */
-    fun addFavorite(name: String, at: LatLng): Place = libraryFile.updateReturning { lib ->
+    /** Saves a place. Saving the same spot again renames the existing favorite and preserves tags unless new ones are given. */
+    fun addFavorite(name: String, at: LatLng, tags: List<String> = emptyList()): Place = libraryFile.updateReturning { lib ->
         val twin = lib.favorites.firstOrNull { samePlace(it.at, at) }
-        val place = twin?.copy(name = clean(name)) ?: Place(newId(), clean(name), at, clock())
+        val normalized = LibraryFilter.normalizeTags(tags)
+        val place = twin?.copy(
+            name = clean(name),
+            tags = if (normalized.isNotEmpty()) normalized else twin.tags,
+        ) ?: Place(newId(), clean(name), at, clock(), normalized)
         val updated = lib.copy(
             favorites = if (twin == null) listOf(place) + lib.favorites else lib.favorites.replace(place) { it.id == twin.id },
         )
         updated to place
     }
 
-    fun updateFavorite(id: String, name: String, at: LatLng) = libraryFile.update { lib ->
+    fun updateFavorite(id: String, name: String, at: LatLng, tags: List<String>? = null) = libraryFile.update { lib ->
+        val normalized = tags?.let(LibraryFilter::normalizeTags)
         lib.copy(
             favorites = lib.favorites
                 .filterNot { it.id != id && samePlace(it.at, at) }
-                .map { if (it.id == id) it.copy(name = clean(name), at = at) else it },
+                .map {
+                    if (it.id == id) it.copy(name = clean(name), at = at, tags = normalized ?: it.tags)
+                    else it
+                },
+        )
+    }
+
+    fun setFavoriteTags(id: String, tags: List<String>) = libraryFile.update { lib ->
+        val normalized = LibraryFilter.normalizeTags(tags)
+        lib.copy(
+            favorites = lib.favorites.map { if (it.id == id) it.copy(tags = normalized) else it },
         )
     }
 
