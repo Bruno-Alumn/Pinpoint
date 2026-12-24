@@ -8,11 +8,13 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.location.LocationCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
@@ -47,6 +49,7 @@ import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SearchResult
 import io.github.brunoalumn.pinpoint.net.Suggestion
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -112,9 +115,11 @@ internal fun resolveDirectionsEnds(
     return currentEnds
 }
 
+@Immutable
 data class Pin(val at: LatLng, val name: String? = null)
 
 /** A route being drawn. */
+@Immutable
 data class RouteDraft(
     val id: String = "",
     val name: String? = null,
@@ -150,23 +155,29 @@ data class RouteDraft(
         SavedRoute(id, name, stops, track, path, snap, profile, loop, speedKmh, trip = trip, realistic = realistic, linger = linger)
 }
 
+@Immutable
 sealed interface SearchState {
     data object Idle : SearchState
     data object Loading : SearchState
     data object Offline : SearchState
+    @Immutable
     data class Found(val results: List<SearchResult>) : SearchState
 }
 
 /** One end of the directions being asked for. */
+@Immutable
 data class Endpoint(val name: String?, val at: LatLng)
 
+@Immutable
 sealed interface DirectionsState {
     data object Idle : DirectionsState
     data object Loading : DirectionsState
     data object Offline : DirectionsState
+    @Immutable
     data class Found(val options: List<Suggestion>) : DirectionsState
 }
 
+@Immutable
 sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
@@ -261,9 +272,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var planJob: Job? = null
     private var searchJob: Job? = null
     private var nameJob: Job? = null
+    private var nameEndJob: Job? = null
     private var openJob: Job? = null
     private var directionsJob: Job? = null
     private var updateJob: Job? = null
+    private var locateJob: Job? = null
+    private var locateCancel: CancellationSignal? = null
     private var pendingInstallApk: File? = null
     private val updatePrefs by lazy { graph.getSharedPreferences("pinpoint_updates", android.content.Context.MODE_PRIVATE) }
     private val answered = HashMap<DirectionsMode, List<Suggestion>>()
@@ -500,17 +514,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
             else -> providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
         } ?: return
+        locateCancel?.cancel()
+        locateJob?.cancel()
         locating = true
         val cancel = CancellationSignal()
+        locateCancel = cancel
         val timeout = viewModelScope.launch {
             delay(12_000)
             cancel.cancel()
-            locating = false
+            if (locateCancel === cancel) {
+                locateCancel = null
+                locating = false
+            }
             if (recent == null) say("No location fix yet. Try again outdoors.")
         }
+        locateJob = timeout
         LocationManagerCompat.getCurrentLocation(manager, provider, cancel, ContextCompat.getMainExecutor(graph)) { fix ->
             timeout.cancel()
-            locating = false
+            if (locateCancel === cancel) {
+                locateCancel = null
+                locating = false
+            }
             if (fix != null && !LocationCompat.isMock(fix)) showMe(fix) else if (recent == null) say("No location fix yet. Try again outdoors.")
         }
     }
@@ -524,12 +548,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         real.fix.value?.let { return then(it.at) }
         val manager = graph.getSystemService(LocationManager::class.java)
         if (!LocationManagerCompat.isLocationEnabled(manager)) return say("Location is turned off on this phone")
-        if (locating) return
-        locating = true
+        val ownSpinner = !locating
+        if (ownSpinner) locating = true
         viewModelScope.launch {
-            val fix = withTimeoutOrNull(12_000) { real.fix.filterNotNull().first() }
-            locating = false
-            if (fix != null) then(fix.at) else say("No location fix yet. Try again outdoors.")
+            try {
+                val fix = withTimeoutOrNull(12_000) { real.fix.filterNotNull().first() }
+                if (fix != null) then(fix.at) else say("No location fix yet. Try again outdoors.")
+            } finally {
+                if (ownSpinner) locating = false
+            }
         }
     }
 
@@ -679,12 +706,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         draft = d.copy(path = d.track + RoutePlanner.straight(legs).drop(skip), snapped = false)
         if (!d.snap || legs.size < 2) return
         planning = true
-        planJob = viewModelScope.launch {
-            delay(250)
-            val planned = graph.planner.plan(legs, d.profile, snap = true)
-            draft = draft.copy(path = d.track + planned.points.drop(skip), snapped = planned.snapped)
-            planning = false
+        var job: Job? = null
+        job = viewModelScope.launch {
+            try {
+                delay(250)
+                val planned = graph.planner.plan(legs, d.profile, snap = true)
+                val cur = draft
+                if (cur.stops == d.stops && cur.track == d.track && cur.loop == d.loop && cur.snap == d.snap) {
+                    draft = cur.copy(path = cur.track + planned.points.drop(skip), snapped = planned.snapped)
+                }
+            } finally {
+                if (planJob === job) planning = false
+            }
         }
+        planJob = job
     }
 
     fun play() {
@@ -816,7 +851,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun nameEnd(at: LatLng) {
-        viewModelScope.launch {
+        nameEndJob?.cancel()
+        nameEndJob = viewModelScope.launch {
+            delay(200)
             val found = graph.geocoder.nameOf(at) ?: return@launch
             val (from, to) = ends
             ends = from?.named(at, found) to to?.named(at, found)
@@ -1007,6 +1044,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun clearMapCache() {
         withContext(Dispatchers.IO) { graph.tileCache.clear() }
+        tiles.clearCache()
         say("Map cache cleared")
     }
 
@@ -1027,7 +1065,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateJob = viewModelScope.launch {
             try {
                 val found = AppUpdater.fetchLatest()
-                updatePrefs.edit().putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()).apply()
+                updatePrefs.edit { putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()) }
                 if (found != null) {
                     updateState = UpdateState.Available(found)
                     if (!manual) {
@@ -1039,7 +1077,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     updateState = UpdateState.UpToDate
                     if (manual) say("Pinpoint is up to date")
                 }
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 updateState = if (manual) UpdateState.Error("Could not reach GitHub") else UpdateState.Idle
             }
         }
@@ -1055,7 +1095,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 updateState = UpdateState.ReadyToInstall(update, apk)
                 installDownloadedApk(apk)
-            } catch (_: Throwable) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
                 updateState = UpdateState.Error("Download failed")
                 say("Could not download the update")
             }

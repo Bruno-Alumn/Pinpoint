@@ -25,8 +25,10 @@ class LocationFuzz(private val random: Random = Random()) {
     val offsetMeters: Double get() = hypot(east + roof * driftEast, north + roof * driftNorth)
 
     fun advance(dtSeconds: Double, indoors: Boolean = false) {
-        val keep = exp(-dtSeconds.coerceAtLeast(0.0) / CORRELATION_S)
-        val kick = sqrt(1 - keep * keep)
+        if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return
+        val dt = dtSeconds
+        val keep = exp(-dt / CORRELATION_S)
+        val kick = sqrt((1.0 - keep * keep).coerceAtLeast(0.0))
         east = east * keep + SIGMA_M * kick * random.nextGaussian()
         north = north * keep + SIGMA_M * kick * random.nextGaussian()
         val r = hypot(east, north)
@@ -34,9 +36,8 @@ class LocationFuzz(private val random: Random = Random()) {
             east *= MAX_OFFSET_M / r
             north *= MAX_OFFSET_M / r
         }
-        val dt = dtSeconds.coerceAtLeast(0.0)
         val hold = exp(-dt / DRIFT_CORRELATION_S)
-        val push = DRIFT_SIGMA_M * sqrt(1 - hold * hold)
+        val push = DRIFT_SIGMA_M * sqrt((1.0 - hold * hold).coerceAtLeast(0.0))
         driftEast = (driftEast * hold + push * random.nextGaussian()).coerceIn(-DRIFT_MAX_M, DRIFT_MAX_M)
         driftNorth = (driftNorth * hold + push * random.nextGaussian()).coerceIn(-DRIFT_MAX_M, DRIFT_MAX_M)
         roof += ((if (indoors) 1.0 else 0.0) - roof) * (1 - exp(-dt / 6))
@@ -53,7 +54,7 @@ class LocationFuzz(private val random: Random = Random()) {
     fun altitude(base: Double): Double = clampAltitude(base + 0.4 * altitudeWave)
 
     /** Within 4 percent of [base]. Standing still stays exactly still. */
-    fun speed(base: Double): Double = base * (1 + 0.02 * altitudeWave)
+    fun speed(base: Double): Double = if (!base.isFinite() || base <= 0.0) 0.0 else base * (1 + 0.02 * altitudeWave)
 
     companion object {
         const val MAX_OFFSET_M = 1.5

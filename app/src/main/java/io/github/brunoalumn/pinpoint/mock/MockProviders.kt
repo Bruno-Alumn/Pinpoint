@@ -31,14 +31,26 @@ class MockProviders(context: Context) {
         if (active.isEmpty()) install()
         val time = System.currentTimeMillis()
         val elapsed = SystemClock.elapsedRealtimeNanos()
-        for (provider in active.toList()) {
+        var failed: MutableList<String>? = null
+        for (provider in active) {
             val location = location(provider, fix, time, elapsed)
             try {
                 manager.setTestProviderLocation(provider, location)
             } catch (_: IllegalArgumentException) {
-                // Something else removed the test provider; put it back.
+                // Something else removed the test provider; re-install after iterating.
+                (failed ?: ArrayList<String>(1).also { failed = it }).add(provider)
+            }
+        }
+        failed?.forEach { provider ->
+            val location = location(provider, fix, time, elapsed)
+            try {
                 add(provider)
                 manager.setTestProviderLocation(provider, location)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (_: RuntimeException) {
+                // This provider is no longer mockable on this build; keep feeding the rest.
+                active -= provider
             }
         }
     }
@@ -46,6 +58,7 @@ class MockProviders(context: Context) {
     /** Hands the providers back, so real fixes flow again. */
     @Synchronized
     fun remove() {
+        if (active.isEmpty()) return
         active.forEach(::removeQuietly)
         active.clear()
     }
@@ -69,16 +82,24 @@ class MockProviders(context: Context) {
     }
 
     private fun install() {
-        add(LocationManager.GPS_PROVIDER)
-        add(LocationManager.NETWORK_PROVIDER)
-        if (Build.VERSION.SDK_INT >= 31) {
+        val candidates = buildList {
+            add(LocationManager.GPS_PROVIDER)
+            add(LocationManager.NETWORK_PROVIDER)
+            if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
+        }
+        var lastError: RuntimeException? = null
+        for (provider in candidates) {
             try {
-                add(LocationManager.FUSED_PROVIDER)
-            } catch (_: RuntimeException) {
-                // Some builds refuse to mock the fused provider. GPS and network still work.
-                active -= LocationManager.FUSED_PROVIDER
+                add(provider)
+            } catch (e: SecurityException) {
+                throw e
+            } catch (e: RuntimeException) {
+                // Some builds refuse to mock fused or network providers; keep whichever succeed.
+                active -= provider
+                lastError = e
             }
         }
+        if (active.isEmpty() && lastError != null) throw lastError
     }
 
     private fun add(provider: String) {

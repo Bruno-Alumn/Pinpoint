@@ -76,7 +76,9 @@ class TripBuilder {
     fun ride(template: TripLeg, points: List<RoutePoint>, departs: Double, arrives: Double, calls: List<Call>) = leg(template) {
         val mode = template.mode
         waitUntil(departs)
-        val (line, marks) = withStops(distinct(listOfNotNull(path.lastOrNull()) + points), calls.map { it.at })
+        val seed = distinct(listOfNotNull(path.lastOrNull()) + points)
+        if (seed.isEmpty()) return@leg
+        val (line, marks) = withStops(seed, calls.map { it.at })
         val cuts = listOf(0) + marks + line.lastIndex
         val cruise = max(mode.cruise, 1.35 * Geo.length(line) / max(arrives - clock, 60.0))
         for (k in 0 until cuts.lastIndex) {
@@ -133,7 +135,7 @@ class TripBuilder {
     }
 
     private fun hold(seconds: Double) {
-        if (path.isEmpty()) return
+        if (path.isEmpty() || !seconds.isFinite() || seconds <= 0.0) return
         halts += Halt(path.lastIndex, seconds)
         clock += seconds
     }
@@ -161,20 +163,22 @@ class TripBuilder {
 
         /** Adds a point to [line] beside each stop, in order, and says where they ended up. */
         internal fun withStops(line: List<RoutePoint>, stops: List<LatLng>): Pair<List<RoutePoint>, List<Int>> {
+            if (line.isEmpty()) return emptyList<RoutePoint>() to emptyList()
             val out = line.toMutableList()
             val marks = ArrayList<Int>()
             var from = 0
             for (stop in stops) {
-                val scale = cos(Math.toRadians(stop.lat)) * METERS_PER_DEGREE
+                val scale = cos(Math.toRadians(stop.lat.coerceIn(-89.0, 89.0))) * METERS_PER_DEGREE
                 var best = Double.MAX_VALUE
                 var segment = -1
                 var along = 0.0
                 for (i in from until out.lastIndex) {
-                    val ax = (out[i].lng - stop.lng) * scale
+                    val ax = Geo.normalizeLng(out[i].lng - stop.lng) * scale
                     val ay = (out[i].lat - stop.lat) * METERS_PER_DEGREE
-                    val dx = (out[i + 1].lng - out[i].lng) * scale
+                    val dx = Geo.normalizeLng(out[i + 1].lng - out[i].lng) * scale
                     val dy = (out[i + 1].lat - out[i].lat) * METERS_PER_DEGREE
-                    val t = (-(ax * dx + ay * dy) / (dx * dx + dy * dy)).coerceIn(0.0, 1.0)
+                    val lenSq = dx * dx + dy * dy
+                    val t = if (lenSq <= 0.0) 0.0 else (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0)
                     val d = hypot(ax + dx * t, ay + dy * t)
                     if (d < best) {
                         best = d

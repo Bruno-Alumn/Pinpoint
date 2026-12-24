@@ -13,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Everything Pinpoint remembers, in two JSON files. The library (favorites, routes, history)
@@ -33,15 +34,13 @@ class PinpointStore(
     // Favorites
 
     /** Saves a place. Saving the same spot again renames the existing favorite. */
-    fun addFavorite(name: String, at: LatLng): Place {
-        var saved: Place? = null
-        libraryFile.update { lib ->
-            val twin = lib.favorites.firstOrNull { samePlace(it.at, at) }
-            val place = twin?.copy(name = clean(name)) ?: Place(newId(), clean(name), at, clock())
-            saved = place
-            lib.copy(favorites = if (twin == null) listOf(place) + lib.favorites else lib.favorites.replace(place) { it.id == twin.id })
-        }
-        return saved!!
+    fun addFavorite(name: String, at: LatLng): Place = libraryFile.updateReturning { lib ->
+        val twin = lib.favorites.firstOrNull { samePlace(it.at, at) }
+        val place = twin?.copy(name = clean(name)) ?: Place(newId(), clean(name), at, clock())
+        val updated = lib.copy(
+            favorites = if (twin == null) listOf(place) + lib.favorites else lib.favorites.replace(place) { it.id == twin.id },
+        )
+        updated to place
     }
 
     fun updateFavorite(id: String, name: String, at: LatLng) = libraryFile.update { lib ->
@@ -65,18 +64,17 @@ class PinpointStore(
     // Routes
 
     /** Saves a route. The same id, or the same path under a new name, updates in place. */
-    fun saveRoute(route: SavedRoute): SavedRoute {
-        var saved = route
-        libraryFile.update { lib ->
-            val twin = lib.routes.firstOrNull { it.id == route.id || it.path == route.path }
-            saved = route.copy(
-                id = twin?.id ?: route.id.ifEmpty(newId),
-                name = clean(route.name),
-                savedAt = clock(),
-            )
-            lib.copy(routes = if (twin == null) listOf(saved) + lib.routes else lib.routes.replace(saved) { it.id == twin.id })
-        }
-        return saved
+    fun saveRoute(route: SavedRoute): SavedRoute = libraryFile.updateReturning { lib ->
+        val twin = lib.routes.firstOrNull { it.id == route.id || it.path == route.path }
+        val saved = route.copy(
+            id = twin?.id ?: route.id.ifEmpty(newId),
+            name = clean(route.name),
+            savedAt = clock(),
+        )
+        val updated = lib.copy(
+            routes = if (twin == null) listOf(saved) + lib.routes else lib.routes.replace(saved) { it.id == twin.id },
+        )
+        updated to saved
     }
 
     fun renameRoute(id: String, name: String) = libraryFile.update { lib ->
@@ -113,10 +111,12 @@ class PinpointStore(
         it.route == null && samePlace(it.at, at)
     }
 
-    fun recordRoute(route: SavedRoute) =
-        record(HistoryEntry(newId(), clean(route.name), route.path.first().latLng, clock(), route)) {
+    fun recordRoute(route: SavedRoute) {
+        val start = route.path.firstOrNull() ?: return
+        record(HistoryEntry(newId(), clean(route.name), start.latLng, clock(), route)) {
             it.route?.path == route.path
         }
+    }
 
     private fun record(entry: HistoryEntry, isRepeat: (HistoryEntry) -> Boolean) = libraryFile.update { lib ->
         lib.copy(history = (listOf(entry) + lib.history.filterNot(isRepeat)).take(MAX_HISTORY))
@@ -137,42 +137,82 @@ class PinpointStore(
     fun updateSettings(change: (Settings) -> Settings) = prefsFile.update { it.copy(settings = change(it.settings)) }
 
     private inner class JsonFile<T : Any>(private val file: File, private val serializer: KSerializer<T>, empty: T) {
-        private val flow = MutableStateFlow(load() ?: empty)
+        private val initial = load()
+        private val flow = MutableStateFlow(initial ?: empty)
         val state = flow.asStateFlow()
 
+        private val scheduled = AtomicBoolean(false)
+        private val writeLock = Any()
+        private var lastSaved: T? = initial
+
         fun update(change: (T) -> T) {
+            updateReturning { current -> change(current) to Unit }
+        }
+
+        fun <R> updateReturning(change: (T) -> Pair<T, R>): R {
+            val result: R
+            val changed: Boolean
             synchronized(this) {
-                val next = change(flow.value)
-                if (next == flow.value) return
-                flow.value = next
+                val prev = flow.value
+                val (next, out) = change(prev)
+                result = out
+                changed = next != prev
+                if (changed) flow.value = next
             }
-            // Each write saves whatever is current, so queued writes converge on the last state.
-            io.execute(::save)
+            if (changed && scheduled.compareAndSet(false, true)) {
+                // Coalesces rapid bursts into a single serialized write + fsync.
+                io.execute(::flush)
+            }
+            return result
+        }
+
+        private fun flush() {
+            while (scheduled.getAndSet(false)) {
+                save()
+            }
         }
 
         private fun load(): T? {
             if (!file.exists()) return null
             return try {
                 JSON.decodeFromString(serializer, file.readText())
-            } catch (e: Exception) {
-                if (e !is SerializationException && e !is IllegalArgumentException && e !is IOException) throw e
-                // Keep the unreadable file for rescue rather than overwriting it.
-                file.renameTo(File(file.path + ".damaged"))
+            } catch (_: SerializationException) {
+                quarantine()
+                null
+            } catch (_: IllegalArgumentException) {
+                quarantine()
+                null
+            } catch (_: IOException) {
+                quarantine()
                 null
             }
         }
 
+        private fun quarantine() {
+            // Keep the unreadable file for rescue rather than overwriting it.
+            file.renameTo(File(file.path + ".damaged"))
+        }
+
         private fun save() {
-            try {
-                file.parentFile?.mkdirs()
+            synchronized(writeLock) {
+                val snapshot = flow.value
+                if (snapshot == lastSaved) return
                 val temp = File(file.path + ".tmp")
-                temp.outputStream().use {
-                    it.write(JSON.encodeToString(serializer, flow.value).toByteArray())
-                    it.fd.sync()
+                try {
+                    file.parentFile?.mkdirs()
+                    temp.outputStream().use {
+                        it.write(JSON.encodeToString(serializer, snapshot).toByteArray())
+                        it.fd.sync()
+                    }
+                    if (temp.renameTo(file)) {
+                        lastSaved = snapshot
+                    } else {
+                        temp.delete()
+                    }
+                } catch (_: IOException) {
+                    temp.delete()
+                    // A full disk loses this save, not the running session; the next change retries.
                 }
-                if (!temp.renameTo(file)) temp.delete()
-            } catch (_: IOException) {
-                // A full disk loses this save, not the running session; the next change retries.
             }
         }
     }

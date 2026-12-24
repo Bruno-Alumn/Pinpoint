@@ -7,6 +7,7 @@ import android.location.Location
 import android.location.altitude.AltitudeConverter
 import android.os.Build
 import android.util.LruCache
+import androidx.core.graphics.get
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Mercator
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
@@ -17,6 +18,9 @@ import java.io.IOException
 /** Ground height from the open Terrarium elevation tiles, for the automatic altitude setting. */
 class Elevation(private val context: Context, private val disk: DiskTileCache) {
     private val decoded = LruCache<String, Bitmap>(4)
+    private val converter by lazy {
+        if (Build.VERSION.SDK_INT >= 34) AltitudeConverter() else null
+    }
 
     /**
      * How far sea level lies above the WGS84 ellipsoid here. GPS altitudes are measured from the
@@ -24,6 +28,7 @@ class Elevation(private val context: Context, private val disk: DiskTileCache) {
      */
     suspend fun geoidOffset(p: LatLng): Double = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT < 34) return@withContext 0.0
+        val activeConverter = converter ?: return@withContext 0.0
         val probe = Location("").apply {
             latitude = p.lat
             longitude = p.lng
@@ -31,7 +36,7 @@ class Elevation(private val context: Context, private val disk: DiskTileCache) {
             verticalAccuracyMeters = 1f
         }
         try {
-            AltitudeConverter().addMslAltitudeToLocation(context, probe)
+            activeConverter.addMslAltitudeToLocation(context, probe)
             if (probe.hasMslAltitude()) -probe.mslAltitudeMeters else 0.0
         } catch (_: IOException) {
             0.0
@@ -65,18 +70,22 @@ class Elevation(private val context: Context, private val disk: DiskTileCache) {
         if (meters < -12) 0.0 else meters
     }
 
-    private fun load(key: String, x: Int, y: Int): Bitmap? {
-        val bytes = disk.get(key)?.bytes ?: try {
-            Http.getBlocking("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$ZOOM/$x/$y.png")
-                .also { disk.put(key, it) }
+    private suspend fun load(key: String, x: Int, y: Int): Bitmap? {
+        disk.get(key)?.bytes?.let { cached ->
+            BitmapFactory.decodeByteArray(cached, 0, cached.size)?.let { return it }
+        }
+        val fresh = try {
+            Http.get("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$ZOOM/$x/$y.png")
         } catch (_: IOException) {
             return null
         }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val bitmap = BitmapFactory.decodeByteArray(fresh, 0, fresh.size) ?: return null
+        disk.put(key, fresh)
+        return bitmap
     }
 
     private fun height(tile: Bitmap, x: Int, y: Int): Double {
-        val c = tile.getPixel(x, y)
+        val c = tile[x, y]
         return ((c shr 16 and 0xFF) * 256 + (c shr 8 and 0xFF) + (c and 0xFF) / 256.0) - 32768
     }
 

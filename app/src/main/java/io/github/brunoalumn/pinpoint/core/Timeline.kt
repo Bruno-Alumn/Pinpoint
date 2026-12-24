@@ -63,24 +63,33 @@ class Timeline(path: List<RoutePoint>, private val trip: Trip) {
     }
 
     private fun mode(i: Int) = trip.legs[legOf[i]].mode
-    private fun limit(i: Int) = max(trip.limits[i], SLOWEST)
+    private fun limit(i: Int): Double {
+        val raw = trip.limits[i]
+        return if (raw.isFinite()) max(raw, SLOWEST) else SLOWEST
+    }
     private fun length(i: Int) = at[i + 1] - at[i]
 
     private fun speedUp(i: Int) = (peak[i] - v[i]) / mode(i).accel
     private fun slowDown(i: Int) = (peak[i] - v[i + 1]) / mode(i).brake
     private fun speedUpMeters(i: Int) = (peak[i] * peak[i] - v[i] * v[i]) / (2 * mode(i).accel)
     private fun slowDownMeters(i: Int) = (peak[i] * peak[i] - v[i + 1] * v[i + 1]) / (2 * mode(i).brake)
-    private fun cruise(i: Int) = max(0.0, length(i) - speedUpMeters(i) - slowDownMeters(i)) / peak[i]
+    private fun cruise(i: Int): Double =
+        if (peak[i] <= 0.0 || length(i) <= 0.0) 0.0 else max(0.0, length(i) - speedUpMeters(i) - slowDownMeters(i)) / peak[i]
 
     /** The last point reached at [t]. */
     private fun pointAt(t: Double): Int {
+        if (!t.isFinite() || t <= 0.0) return 0
         val found = arrive.binarySearch(t)
-        return (if (found >= 0) found else -found - 2).coerceIn(0, n)
+        var i = (if (found >= 0) found else -found - 2).coerceIn(0, n)
+        while (i < n && arrive[i + 1] <= t) i++
+        return i
     }
 
     fun metersAt(t: Double): Double {
+        if (t.isNaN() || t <= 0.0) return 0.0
+        if (!t.isFinite()) return meters
         val i = pointAt(t)
-        if (i == n || t <= leave[i]) return at[i]
+        if (i == n || t <= leave[i] || length(i) <= 0.0) return at[i]
         val dt = t - leave[i]
         val up = speedUp(i)
         val flat = up + cruise(i)
@@ -98,8 +107,9 @@ class Timeline(path: List<RoutePoint>, private val trip: Trip) {
     }
 
     fun speedAt(t: Double): Double {
+        if (!t.isFinite() || t <= 0.0) return 0.0
         val i = pointAt(t)
-        if (i == n || t < leave[i]) return 0.0
+        if (i == n || t < leave[i] || length(i) <= 0.0) return 0.0
         val dt = t - leave[i]
         val up = speedUp(i)
         return when {
@@ -111,10 +121,14 @@ class Timeline(path: List<RoutePoint>, private val trip: Trip) {
 
     /** When [m] metres are reached. */
     fun secondsAt(m: Double): Double {
+        if (m.isNaN() || m <= 0.0) return 0.0
+        if (!m.isFinite()) return seconds
         val found = at.binarySearch(m)
-        val i = if (found >= 0) found else -found - 2
+        var i = if (found >= 0) found else -found - 2
         if (i < 0) return 0.0
+        while (i < n && at[i + 1] <= m) i++
         if (i >= n) return seconds
+        if (length(i) <= 0.0 || peak[i] <= 0.0) return leave[i]
         val d = m - at[i]
         val up = speedUpMeters(i)
         val down = slowDownMeters(i)

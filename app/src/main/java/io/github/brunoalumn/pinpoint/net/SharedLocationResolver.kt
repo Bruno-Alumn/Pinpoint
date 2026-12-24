@@ -23,9 +23,9 @@ class SharedLocationResolver(
         var hops = 0
         while (isMapHost(url) && hops++ < MAX_HOPS) {
             url = redirectOf(url) ?: break
-            CoordinateParser.parseUrl(url)?.let { return it.copy(label = it.label ?: titleOf(text)) }
+            CoordinateParser.parse(url)?.let { return it.copy(label = it.label ?: titleOf(text)) }
         }
-        if (!isMapHost(url)) return null
+        if (!isMapHost(url) && !url.startsWith("geo:", ignoreCase = true)) return null
         return CoordinateParser.queryText(url)?.let { lookUp(it) }
     }
 
@@ -44,10 +44,12 @@ class SharedLocationResolver(
         text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() && "://" !in it }?.take(80)
 
     private fun isMapHost(url: String): Boolean {
-        val host = url.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore(':').lowercase()
+        val lower = url.trim().lowercase()
+        if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
+        val host = lower.substringAfter("://", "").substringBefore('/').substringBefore('?').substringBefore(':')
         return host == "goo.gl" || host.endsWith(".goo.gl") || host == "g.co" || host == "g.page" ||
             GOOGLE.matches(host) || host == "maps.apple.com" || host == "maps.apple" ||
-            host == "osm.org" || host.endsWith("openstreetmap.org")
+            host == "osm.org" || host == "openstreetmap.org" || host.endsWith(".openstreetmap.org")
     }
 
     private companion object {

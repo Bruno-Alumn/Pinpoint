@@ -53,7 +53,9 @@ class PinpointApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        MockProviders(this).clearLeftovers()
+        scope.launch {
+            if (!session.state.value.active) MockProviders(this@PinpointApp).clearLeftovers()
+        }
         scope.launch {
             store.library.map { it.routines }.distinctUntilChanged().collect(automation::schedule)
         }

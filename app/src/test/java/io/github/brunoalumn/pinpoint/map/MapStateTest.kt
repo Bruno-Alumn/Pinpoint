@@ -1,0 +1,81 @@
+package io.github.brunoalumn.pinpoint.map
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.data.CameraPosition
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MapStateTest {
+    private val madrid = LatLng(40.4168, -3.7038)
+    private val paris = LatLng(48.8566, 2.3522)
+
+    @Test
+    fun fitNeverProducesNanWhenInsetsExceedViewport() {
+        val state = MapState(CameraPosition(madrid, 10.0))
+        state.layout(IntSize(1080, 1200), density = 3f)
+        // Simulate landscape / split-screen where top + bottom panel insets exceed height.
+        state.insets(top = 400f, bottom = 900f, left = 1100f)
+
+        state.fit(listOf(madrid, paris))
+
+        assertTrue(state.zoom.isFinite())
+        assertTrue(state.cx.isFinite())
+        assertTrue(state.cy.isFinite())
+        assertTrue(state.zoom in 1.0..MapState.MAX_ZOOM)
+    }
+
+    @Test
+    fun fitIgnoresNonFinitePointsAndEmptyLists() {
+        val state = MapState(CameraPosition(madrid, 12.0))
+        state.layout(IntSize(1080, 2400), density = 3f)
+        val before = state.camera
+
+        state.fit(listOf(LatLng(Double.NaN, 0.0), LatLng(0.0, Double.POSITIVE_INFINITY)))
+        assertEquals(before.zoom, state.zoom, 1e-6)
+
+        state.fit(listOf(LatLng(Double.NaN, 0.0), madrid, paris))
+        assertTrue(state.zoom.isFinite())
+        assertTrue(state.center.lat.isFinite())
+        assertTrue(state.center.lng.isFinite())
+    }
+
+    @Test
+    fun nonFiniteCameraMutationsAreIgnored() {
+        val state = MapState(CameraPosition(madrid, 14.0))
+        state.layout(IntSize(1080, 2400), density = 3f)
+        val beforeCx = state.cx
+        val beforeCy = state.cy
+        val beforeZoom = state.zoom
+
+        state.panBy(Offset(Float.NaN, 10f))
+        state.zoomBy(Double.NaN)
+        state.jumpTo(LatLng(Double.NaN, -3.0), 15.0)
+        state.jumpTo(madrid, Double.POSITIVE_INFINITY)
+
+        assertEquals(beforeCx, state.cx, 1e-9)
+        assertEquals(beforeCy, state.cy, 1e-9)
+        assertEquals(beforeZoom, state.zoom, 1e-9)
+    }
+
+    @Test
+    fun screenAndLatLngRoundTripMatchesCenter() {
+        val state = MapState(CameraPosition(paris, 15.0))
+        state.layout(IntSize(1080, 2400), density = 3f)
+        state.insets(top = 180f, bottom = 600f, left = 0f)
+
+        val screen = state.toScreen(paris)
+        val back = state.toLatLng(screen)
+        assertEquals(paris.lat, back.lat, 1e-4)
+        assertEquals(paris.lng, back.lng, 1e-4)
+    }
+
+    @Test
+    fun wrapNormalizesShortestSignedDeltaAcrossAntimeridian() {
+        assertEquals(0.2, MapState.wrap(1.2), 1e-9)
+        assertEquals(-0.2, MapState.wrap(0.8), 1e-9)
+        assertEquals(0.2, MapState.wrap(-0.8), 1e-9)
+    }
+}

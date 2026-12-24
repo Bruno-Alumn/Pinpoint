@@ -55,5 +55,9 @@ class MockController(
         // Android refused a start from the background.
         session.stop()
         false
+    } catch (_: SecurityException) {
+        // Android 14+ refused foreground-service start.
+        session.stop()
+        false
     }
 }

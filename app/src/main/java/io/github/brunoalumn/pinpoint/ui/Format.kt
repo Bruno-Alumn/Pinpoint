@@ -11,30 +11,42 @@ object Format {
     private const val FEET_PER_M = 3.28084
 
     /** Always with a decimal point, so what is shown can be pasted back in anywhere. */
-    fun coordinates(p: LatLng, digits: Int = 6): String =
-        String.format(Locale.ROOT, "%.${digits}f, %.${digits}f", p.lat, p.lng)
+    fun coordinates(p: LatLng, digits: Int = 6): String {
+        val lat = if (p.lat.isFinite()) p.lat else 0.0
+        val lng = if (p.lng.isFinite()) p.lng else 0.0
+        return String.format(Locale.ROOT, "%.${digits}f, %.${digits}f", lat, lng)
+    }
 
-    fun distance(m: Double, units: Units): String = when (units) {
-        Units.METRIC -> if (m < 1000) "${m.roundToInt()} m" else "${scaled(m / 1000)} km"
-        Units.IMPERIAL -> {
-            val miles = m / 1000 / KM_PER_MILE
-            if (miles < 0.19) "${(m * FEET_PER_M).roundToInt()} ft" else "${scaled(miles)} mi"
+    fun distance(m: Double, units: Units): String {
+        val safe = if (m.isFinite()) m.coerceAtLeast(0.0) else 0.0
+        return when (units) {
+            Units.METRIC -> if (safe < 1000) "${safe.roundToInt()} m" else "${scaled(safe / 1000)} km"
+            Units.IMPERIAL -> {
+                val miles = safe / 1000 / KM_PER_MILE
+                if (miles < 0.19) "${(safe * FEET_PER_M).roundToInt()} ft" else "${scaled(miles)} mi"
+            }
         }
     }
 
-    fun speed(kmh: Double, units: Units): String = when (units) {
-        Units.METRIC -> "${kmh.roundToInt()} km/h"
-        Units.IMPERIAL -> "${(kmh / KM_PER_MILE).roundToInt()} mph"
+    fun speed(kmh: Double, units: Units): String {
+        val safe = if (kmh.isFinite()) kmh.coerceAtLeast(0.0) else 0.0
+        return when (units) {
+            Units.METRIC -> "${safe.roundToInt()} km/h"
+            Units.IMPERIAL -> "${(safe / KM_PER_MILE).roundToInt()} mph"
+        }
     }
 
     /** Heights and accuracies. */
-    fun meters(m: Double, units: Units): String = when (units) {
-        Units.METRIC -> "${m.roundToInt()} m"
-        Units.IMPERIAL -> "${(m * FEET_PER_M).roundToInt()} ft"
+    fun meters(m: Double, units: Units): String {
+        val safe = if (m.isFinite()) m else 0.0
+        return when (units) {
+            Units.METRIC -> "${safe.roundToInt()} m"
+            Units.IMPERIAL -> "${(safe * FEET_PER_M).roundToInt()} ft"
+        }
     }
 
     fun duration(seconds: Double): String {
-        val s = seconds.roundToLong().coerceAtLeast(0)
+        val s = if (seconds.isFinite()) seconds.roundToLong().coerceAtLeast(0) else 0L
         return when {
             s < 60 -> "$s s"
             s < 3600 -> "${(s + 30) / 60} min"
@@ -45,19 +57,25 @@ object Format {
         }
     }
 
-    fun minuteOfDay(minute: Int): String = String.format(Locale.ROOT, "%02d:%02d", minute / 60 % 24, minute % 60)
+    fun minuteOfDay(minute: Int): String {
+        val normalized = Math.floorMod(minute, 24 * 60)
+        return String.format(Locale.ROOT, "%02d:%02d", normalized / 60, normalized % 60)
+    }
 
     /** Days of the week from 1 for Monday, such as "Weekdays" or "Mon, Wed". */
-    fun days(days: Set<Int>): String = when (days) {
-        (1..7).toSet() -> "Every day"
-        (1..5).toSet() -> "Weekdays"
-        setOf(6, 7) -> "Weekends"
-        else -> days.sorted().joinToString(", ") { DAYS[it - 1] }
+    fun days(days: Set<Int>): String {
+        val valid = days.filterTo(HashSet()) { it in 1..7 }
+        return when (valid) {
+            (1..7).toSet() -> "Every day"
+            (1..5).toSet() -> "Weekdays"
+            setOf(6, 7) -> "Weekends"
+            else -> valid.sorted().joinToString(", ") { DAYS[it - 1] }
+        }
     }
 
     val DAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
-    fun bytes(b: Long): String = String.format(Locale.getDefault(), "%.1f MB", b / 1024.0 / 1024.0)
+    fun bytes(b: Long): String = String.format(Locale.getDefault(), "%.1f MB", b.coerceAtLeast(0L) / 1024.0 / 1024.0)
 
     private fun scaled(v: Double) = when {
         v < 10 -> String.format(Locale.getDefault(), "%.2f", v)

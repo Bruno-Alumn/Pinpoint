@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.core
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 /**
@@ -30,6 +31,7 @@ enum class TravelMode(
 }
 
 /** One stretch of a trip in a single vehicle or on foot, between two points of the path. */
+@Immutable
 @Serializable
 data class TripLeg(
     val mode: TravelMode,
@@ -51,12 +53,26 @@ data class TripLeg(
 }
 
 /** Standing still at a point of the path. */
+@Immutable
 @Serializable
 data class Halt(val at: Int, val seconds: Double)
 
 /** How a path is travelled: the speed limit of every segment, and where to stop for how long. */
+@Immutable
 @Serializable
 data class Trip(val legs: List<TripLeg>, val limits: List<Double>, val halts: List<Halt> = emptyList()) {
-    fun fits(path: List<RoutePoint>): Boolean = path.size > 1 && limits.size == path.size - 1 &&
-        legs.isNotEmpty() && legs.first().from == 0 && legs.last().to == path.lastIndex
+    fun fits(path: List<RoutePoint>): Boolean {
+        val last = path.lastIndex
+        if (last < 1 || limits.size != last || legs.isEmpty()) return false
+        var expected = 0
+        for (leg in legs) {
+            if (leg.from != expected || leg.to <= leg.from || leg.to > last) return false
+            expected = leg.to
+        }
+        if (expected != last) return false
+        for (halt in halts) {
+            if (halt.at !in 0..last || !halt.seconds.isFinite() || halt.seconds < 0.0) return false
+        }
+        return true
+    }
 }

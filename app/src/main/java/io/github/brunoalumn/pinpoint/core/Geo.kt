@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.core
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import kotlin.math.abs
 import kotlin.math.asin
@@ -10,10 +11,12 @@ import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+@Immutable
 @Serializable
 data class LatLng(val lat: Double, val lng: Double)
 
 /** A point on a route. Elevation and name survive a GPX round trip. */
+@Immutable
 @Serializable
 data class RoutePoint(
     val lat: Double,
@@ -35,7 +38,7 @@ object Geo {
 
     /** Wraps a longitude into [-180, 180). */
     fun normalizeLng(lng: Double): Double {
-        if (lng >= -180.0 && lng < 180.0) return lng
+        if (!lng.isFinite() || (lng >= -180.0 && lng < 180.0)) return lng
         return lng - 360.0 * floor((lng + 180.0) / 360.0)
     }
 
@@ -64,7 +67,7 @@ object Geo {
 
     /** The point [meters] away from [from] along [bearing]. */
     fun destination(from: LatLng, bearing: Double, meters: Double): LatLng {
-        if (meters == 0.0) return from
+        if (!meters.isFinite() || !bearing.isFinite() || meters == 0.0) return from
         val d = meters / EARTH_RADIUS_M
         val t = Math.toRadians(bearing)
         val p1 = Math.toRadians(from.lat)
@@ -85,7 +88,9 @@ object Geo {
      * straight legs need these so the simulated path and the drawn line agree.
      */
     fun between(a: LatLng, b: LatLng, maxStepM: Double = 25_000.0): List<LatLng> {
+        if (!maxStepM.isFinite() || maxStepM <= 0.0) return emptyList()
         val d = distance(a, b) / EARTH_RADIUS_M
+        if (!d.isFinite()) return emptyList()
         val steps = ceil(d * EARTH_RADIUS_M / maxStepM).toInt()
         if (steps <= 1) return emptyList()
         val p1 = Math.toRadians(a.lat); val l1 = Math.toRadians(a.lng)

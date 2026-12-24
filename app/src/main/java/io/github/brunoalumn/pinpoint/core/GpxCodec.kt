@@ -5,6 +5,7 @@ import org.xml.sax.InputSource
 import org.xml.sax.SAXException
 import org.xml.sax.ext.DefaultHandler2
 import java.io.ByteArrayInputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.math.BigDecimal
@@ -30,31 +31,42 @@ data class GpxDocument(
 object GpxCodec {
     private const val MAX_BYTES = 32 * 1024 * 1024
 
-    fun parse(input: InputStream): GpxDocument {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) break
-            out.write(buffer, 0, n)
-            if (out.size() > MAX_BYTES) throw GpxException("This GPX file is larger than 32 MB.")
-        }
-        return parse(out.toByteArray())
-    }
+    fun parse(input: InputStream): GpxDocument = parseStream(BoundedInputStream(input, MAX_BYTES))
 
     fun parse(text: String): GpxDocument = parse(text.toByteArray())
 
     fun parse(bytes: ByteArray): GpxDocument {
+        if (bytes.size > MAX_BYTES) throw GpxException("This GPX file is larger than 32 MB.")
+        return parseStream(ByteArrayInputStream(bytes))
+    }
+
+    private fun parseStream(stream: InputStream): GpxDocument {
         val handler = Handler()
         try {
-            val reader = SAXParserFactory.newInstance().apply { isNamespaceAware = true }.newSAXParser().xmlReader
+            val factory = SAXParserFactory.newInstance().apply {
+                isNamespaceAware = true
+                setFeatureSafely("http://apache.org/xml/features/disallow-doctype-decl", true)
+                setFeatureSafely("http://xml.org/sax/features/external-general-entities", false)
+                setFeatureSafely("http://xml.org/sax/features/external-parameter-entities", false)
+                setFeatureSafely("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+            }
+            val reader = factory.newSAXParser().xmlReader
             reader.contentHandler = handler
             reader.errorHandler = handler
             reader.entityResolver = handler
             // GPX has no use for a DTD, and refusing one rules out entity-expansion tricks.
-            reader.setProperty("http://xml.org/sax/properties/lexical-handler", handler)
-            reader.parse(InputSource(ByteArrayInputStream(bytes)))
+            try {
+                reader.setProperty("http://xml.org/sax/properties/lexical-handler", handler)
+            } catch (_: SAXException) {
+                // Some SAX implementations reject optional properties; DTD features & entityResolver still guard.
+            }
+            reader.parse(InputSource(stream))
+        } catch (e: TooLargeException) {
+            throw GpxException("This GPX file is larger than 32 MB.", e)
         } catch (e: SAXException) {
+            if (e.exception is TooLargeException || e.cause is TooLargeException) {
+                throw GpxException("This GPX file is larger than 32 MB.", e)
+            }
             throw GpxException("This file is not valid GPX.", e)
         } catch (e: IOException) {
             throw GpxException("This file could not be read.", e)
@@ -65,6 +77,35 @@ object GpxCodec {
         val doc = handler.document()
         if (doc.path.isEmpty()) throw GpxException("This GPX file has no points.")
         return doc
+    }
+
+    private fun SAXParserFactory.setFeatureSafely(name: String, value: Boolean) {
+        try {
+            setFeature(name, value)
+        } catch (_: ParserConfigurationException) {
+        } catch (_: SAXException) {
+        }
+    }
+
+    private class TooLargeException : IOException("GPX file exceeds size limit")
+
+    private class BoundedInputStream(input: InputStream, private val maxBytes: Int) : FilterInputStream(input) {
+        private var readSoFar = 0
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0 && ++readSoFar > maxBytes) throw TooLargeException()
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = super.read(b, off, len)
+            if (n > 0) {
+                readSoFar += n
+                if (readSoFar > maxBytes) throw TooLargeException()
+            }
+            return n
+        }
     }
 
     fun write(name: String, path: List<RoutePoint>, stops: List<RoutePoint> = emptyList()): String = buildString {
@@ -78,21 +119,23 @@ object GpxCodec {
     }
 
     private fun StringBuilder.point(tag: String, p: RoutePoint, indent: String) {
+        if (!Geo.isValid(p.lat, p.lng)) return
+        val ele = p.ele?.takeIf { it.isFinite() }
         append(indent).append('<').append(tag)
             .append(" lat=\"").append(number(p.lat, 8)).append("\" lon=\"").append(number(p.lng, 8)).append('"')
-        if (p.ele == null && p.name == null) {
+        if (ele == null && p.name == null) {
             append("/>\n")
             return
         }
         append('>')
-        p.ele?.let { append("<ele>").append(number(it, 2)).append("</ele>") }
+        ele?.let { append("<ele>").append(number(it, 2)).append("</ele>") }
         p.name?.let { append("<name>").append(escape(it)).append("</name>") }
         append("</").append(tag).append(">\n")
     }
 
     // xs:decimal forbids exponents, which Double.toString would produce near zero.
     private fun number(v: Double, scale: Int): String {
-        val d = BigDecimal(v).setScale(scale, RoundingMode.HALF_EVEN)
+        val d = BigDecimal.valueOf(v).setScale(scale, RoundingMode.HALF_EVEN)
         return if (d.signum() == 0) "0" else d.stripTrailingZeros().toPlainString()
     }
 
@@ -102,6 +145,7 @@ object GpxCodec {
             c == '<' -> append("&lt;")
             c == '>' -> append("&gt;")
             c == '"' -> append("&quot;")
+            c == '\uFFFE' || c == '\uFFFF' -> Unit
             c < ' ' && c != '\n' && c != '\t' -> Unit
             else -> append(c)
         }

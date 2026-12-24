@@ -226,8 +226,11 @@ private fun Option(s: Suggestion, on: Boolean, best: Boolean, units: Units, onCl
         Column(Modifier.weight(1f)) {
             if (s.mode == DirectionsMode.TRANSIT) {
                 Legs(s.planned.trip.legs)
-                val first = s.planned.trip.legs.first { it.mode.isRide }
-                Detail("${s.departs} to ${s.arrives}  ·  ${first.departs} from ${first.board}")
+                val first = s.planned.trip.legs.firstOrNull { it.mode.isRide }
+                Detail(
+                    if (first != null) "${s.departs} to ${s.arrives}  ·  ${first.departs} from ${first.board}"
+                    else "${s.departs} to ${s.arrives}",
+                )
             } else {
                 Text(
                     if (s.via.isBlank()) s.mode.label else "Via ${s.via}",

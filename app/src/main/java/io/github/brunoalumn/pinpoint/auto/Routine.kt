@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.auto
 
+import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
@@ -20,6 +21,7 @@ enum class Travel(val label: String, val mode: DirectionsMode?) {
 }
 
 /** Go somewhere, or play a saved route, and then stay. The first step of a routine is where it starts. */
+@Immutable
 @Serializable
 data class Step(
     val place: Place? = null,
@@ -34,7 +36,7 @@ data class Step(
 
     /** When to move on, having arrived at [now]. */
     fun leaveAt(now: Long, zone: ZoneId): Long {
-        val minute = until ?: return now + minutes * 60_000L
+        val minute = until ?: return now + minutes.coerceAtLeast(0) * 60_000L
         val next = nextTime(ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), zone), minute).toInstant().toEpochMilli()
         // Arriving at 17:35 for a stay until 17:30 means running late, not staying till tomorrow.
         return if (next - now > LATE_MS) now else next
@@ -49,16 +51,24 @@ data class Step(
 enum class AtEnd(val label: String) { STAY("Stay there"), STOP("Real location"), REPEAT("Start over") }
 
 /** Start at [minute] of the day on [days], where 1 is Monday. */
+@Immutable
 @Serializable
 data class Schedule(val minute: Int = 8 * 60, val days: Set<Int> = (1..5).toSet(), val on: Boolean = true) {
     fun next(now: ZonedDateTime): ZonedDateTime? {
-        if (!on || days.isEmpty()) return null
-        var at = nextTime(now, minute)
-        while (at.dayOfWeek.value !in days) at = at.plusDays(1)
-        return at
+        if (!on || days.none { it in 1..7 }) return null
+        val time = localTime(minute)
+        var date = now.toLocalDate()
+        val today = ZonedDateTime.of(date, time, now.zone)
+        if (!today.isAfter(now)) date = date.plusDays(1)
+        repeat(7) {
+            if (date.dayOfWeek.value in days) return ZonedDateTime.of(date, time, now.zone)
+            date = date.plusDays(1)
+        }
+        return null
     }
 }
 
+@Immutable
 @Serializable
 data class Routine(
     val id: String = "",
@@ -69,11 +79,18 @@ data class Routine(
 )
 
 /** A routine under way, kept on disk so that it survives the process. */
+@Immutable
 @Serializable
 data class RoutineRun(val routine: Routine, val step: Int, val until: Long? = null)
 
+private fun localTime(minute: Int): LocalTime {
+    val normalized = Math.floorMod(minute, 24 * 60)
+    return LocalTime.of(normalized / 60, normalized % 60)
+}
+
 private fun nextTime(now: ZonedDateTime, minute: Int): ZonedDateTime {
-    val time = LocalTime.of(minute / 60 % 24, minute % 60)
-    val today = now.with(time)
-    return if (today.isAfter(now)) today else now.plusDays(1).with(time)
+    val time = localTime(minute)
+    val date = now.toLocalDate()
+    val today = ZonedDateTime.of(date, time, now.zone)
+    return if (today.isAfter(now)) today else ZonedDateTime.of(date.plusDays(1), time, now.zone)
 }

@@ -51,6 +51,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -96,6 +97,8 @@ import io.github.brunoalumn.pinpoint.auto.RoutineStatus
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.Units
@@ -112,9 +115,46 @@ import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 
 private val LocationPermissions = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+
+/**
+ * Low-frequency projection of [MockState] for map chrome so 2–5 Hz telemetry ticks
+ * (position, speed, ETA) never recompose MapView, layerBackdrop glass, or top/side bars.
+ */
+@Immutable
+private data class MapChromeState(
+    val active: Boolean,
+    val injecting: Boolean,
+    val joystickVisible: Boolean,
+    val building: List<LatLng>,
+    val routePath: List<RoutePoint>?,
+    val routeLoop: LoopMode?,
+    val routeTrip: Trip?,
+    val routeStops: List<RoutePoint>?,
+) {
+    companion object {
+        fun from(s: MockState): MapChromeState {
+            val r = s.route?.route
+            return MapChromeState(
+                active = s.active,
+                injecting = s.injecting,
+                joystickVisible = s.joystick.visible,
+                building = s.building?.outline.orEmpty(),
+                routePath = r?.path,
+                routeLoop = r?.loop,
+                routeTrip = r?.trip,
+                routeStops = r?.stops,
+            )
+        }
+    }
+}
+
+private fun initialMapChrome(vm: MainViewModel): MapChromeState = MapChromeState.from(vm.session.state.value)
 
 /** An action on the real location, which asks for the permission first if it has to. */
 @Composable
@@ -132,13 +172,14 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
-    val mock by vm.session.state.collectAsStateWithLifecycle()
-    val routine by vm.runner.status.collectAsStateWithLifecycle()
+    val chrome by remember(vm) {
+        vm.session.state.map(MapChromeState::from).distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialMapChrome(vm) })
     var layersOpen by remember { mutableStateOf(false) }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
-    LaunchedEffect(mock.active) {
-        if (mock.active && Build.VERSION.SDK_INT >= 33 &&
+    LaunchedEffect(chrome.active) {
+        if (chrome.active && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -149,13 +190,13 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     val real by vm.real.fix.collectAsStateWithLifecycle()
     val locate = {
         // A second tap goes from the mock position to the real one.
-        val shown = mock.injecting && vm.following && vm.centerOnReal()
+        val shown = chrome.injecting && vm.following && vm.centerOnReal()
         if (!shown && !vm.centerOnMock()) {
             if (vm.real.allowed) vm.findMe() else location.launch(LocationPermissions)
         }
     }
 
-    val live = rememberLiveMarker(mock, settings.movingIntervalMs)
+    val live = rememberLiveMarker(vm, settings.movingIntervalMs)
     LaunchedEffect(vm) {
         snapshotFlow { live.value?.at }.collect { at ->
             if (at != null && vm.following && !vm.map.animating) vm.map.jumpTo(at)
@@ -184,14 +225,17 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
 
             override fun grab(at: Offset): Int? = if (editing) stopAt(at) else null
             override fun onDrag(handle: Int, to: Offset) = vm.moveStop(handle, vm.map.toLatLng(to), done = false)
-            override fun onDragEnd(handle: Int) = vm.moveStop(handle, vm.draft.stops[handle].latLng, done = true)
+            override fun onDragEnd(handle: Int) {
+                vm.draft.stops.getOrNull(handle)?.let { vm.moveStop(handle, it.latLng, done = true) }
+            }
             override fun onMapMoved() = vm.onMapMoved()
         }
     }
 
     val glass = rememberLayerBackdrop()
     val busy = layer == MapLayer.SATELLITE || layer == MapLayer.TERRAIN || layer.isDark != MaterialTheme.extra.dark
-    CompositionLocalProvider(LocalGlass provides Glass(glass, busy)) { BoxWithConstraints(Modifier.fillMaxSize()) {
+    val glassValue = remember(glass, busy) { Glass(glass, busy) }
+    CompositionLocalProvider(LocalGlass provides glassValue) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = LocalLayoutDirection.current
@@ -219,15 +263,14 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             vm.map.fit(shown.planned.path.map { it.latLng })
         }
 
-        val active = mock.route
+        val activePath = chrome.routePath
         val options = (vm.directions as? DirectionsState.Found)?.options.orEmpty().takeIf { vm.directionsOpen }.orEmpty()
         val path = if (vm.directionsOpen) {
             vm.suggestion?.planned?.path.orEmpty()
-        } else if (active != null) {
-            remember(active.route.path, active.route.loop) {
-                val p = active.route.path
-                val open = Geo.distance(p.last().latLng, p.first().latLng) > 1
-                if (active.route.loop == LoopMode.LOOP && open) p + p.first() else p
+        } else if (activePath != null) {
+            remember(activePath, chrome.routeLoop) {
+                val open = activePath.size > 1 && Geo.distance(activePath.last().latLng, activePath.first().latLng) > 1
+                if (chrome.routeLoop == LoopMode.LOOP && open) activePath + activePath.first() else activePath
             }
         } else if (vm.tab == PanelTab.ROUTE) vm.draft.path else emptyList()
 
@@ -237,15 +280,15 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             loader = vm.tiles,
             markers = MapMarkers(
                 path = path,
-                trip = if (vm.directionsOpen) vm.suggestion?.planned?.trip else if (active != null) active.route.trip else vm.draft.trip,
+                trip = if (vm.directionsOpen) vm.suggestion?.planned?.trip else if (activePath != null) chrome.routeTrip else vm.draft.trip,
                 alternatives = remember(options, vm.chosen) { options.filterIndexed { i, _ -> i != vm.chosen }.map { it.planned.path } },
                 ends = if (vm.directionsOpen) listOfNotNull(vm.ends.first?.at, vm.ends.second?.at) else emptyList(),
-                stops = if (vm.directionsOpen) emptyList() else if (active != null) active.route.stops else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList(),
+                stops = if (vm.directionsOpen) emptyList() else if (activePath != null) chrome.routeStops.orEmpty() else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList(),
                 selectedStop = vm.selectedStop,
-                building = mock.building?.outline.orEmpty(),
+                building = chrome.building,
                 pin = vm.pin?.at?.takeIf { vm.tab == PanelTab.PIN },
                 crosshair = vm.tab == PanelTab.PIN && vm.pin == null && !vm.following,
-                you = real?.let { RealMarker(it.at, it.accuracyM, live = !mock.injecting) },
+                you = real?.let { RealMarker(it.at, it.accuracyM, live = !chrome.injecting) },
             ),
             live = { live.value },
             listener = listener,
@@ -263,7 +306,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             .then(if (wide) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
         if (vm.directionsOpen) DirectionsBar(vm, bar) else TopMapBar(vm, bar)
 
-        val showLivePill = mock.active && vm.directionsOpen
+        val showLivePill = chrome.active && vm.directionsOpen
         Column(
             Modifier.align(Alignment.TopCenter).padding(
                 start = if (wide) panelWidth + start + 24.dp else 16.dp,
@@ -274,12 +317,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             AnimatedVisibility(showLivePill) {
-                LiveSessionPill(
-                    label = livePillLabel(mock, routine, settings.units),
-                    paused = mock.run == RunState.PAUSED,
-                    onClick = vm::focusMock,
-                    onStop = vm.session::stop,
-                )
+                LiveDirectionsPill(vm, settings.units)
             }
             AnimatedVisibility(vm.tiles.offline) {
                 Panel(shape = CircleShape) {
@@ -306,16 +344,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                     Icons.Rounded.SportsEsports,
                     "Joystick",
                     vm::toggleJoystick,
-                    on = mock.joystick.visible,
+                    on = chrome.joystickVisible,
                     activeTint = simulatedAccent,
                 )
                 HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Box(contentAlignment = Alignment.Center) {
                     MapButton(
                         Icons.Rounded.MyLocation,
-                        if (!mock.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
+                        if (!chrome.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
                         locate,
-                        on = vm.following && mock.injecting,
+                        on = vm.following && chrome.injecting,
                         activeTint = simulatedAccent,
                     )
                     if (vm.locating) CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
@@ -356,11 +394,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
-                if (vm.directionsOpen) DirectionsPanel(vm, settings)
-                else if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings)
-                else RoutePanel(vm, mock, settings)
-            }
+            BottomDockContent(vm, settings)
         }
     } }
 
@@ -384,6 +418,32 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     )
 }
 
+/** Isolated collector so high-frequency route/speed ticks only recompose the bottom dock. */
+@Composable
+private fun BottomDockContent(vm: MainViewModel, settings: Settings) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+        if (vm.directionsOpen) {
+            DirectionsPanel(vm, settings)
+        } else {
+            val mock by vm.session.state.collectAsStateWithLifecycle()
+            if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings) else RoutePanel(vm, mock, settings)
+        }
+    }
+}
+
+/** Isolated collector for the floating live pill shown during Directions. */
+@Composable
+private fun LiveDirectionsPill(vm: MainViewModel, units: Units) {
+    val mock by vm.session.state.collectAsStateWithLifecycle()
+    val routine by vm.runner.status.collectAsStateWithLifecycle()
+    LiveSessionPill(
+        label = livePillLabel(mock, routine, units),
+        paused = mock.run == RunState.PAUSED,
+        onClick = vm::focusMock,
+        onStop = vm.session::stop,
+    )
+}
+
 private fun livePillLabel(mock: MockState, routine: RoutineStatus?, units: Units): String {
     val status = when {
         mock.run == RunState.PAUSED -> "Paused"
@@ -394,30 +454,38 @@ private fun livePillLabel(mock: MockState, routine: RoutineStatus?, units: Units
     return if (mock.name.isBlank() || routine != null) status else "$status · ${mock.name}"
 }
 
-/** Fills in the frames between fixes, so the dot glides instead of hopping. */
+/** Fills in the frames between fixes without recomposing MapScreen, so the dot glides instead of hopping. */
 @Composable
-private fun rememberLiveMarker(mock: MockState, intervalMs: Long): androidx.compose.runtime.State<LiveMarker?> {
+private fun rememberLiveMarker(vm: MainViewModel, intervalMs: Long): androidx.compose.runtime.State<LiveMarker?> {
     val shown = remember { mutableStateOf<LiveMarker?>(null) }
-    LaunchedEffect(mock.position, mock.bearing, mock.speedMps > 0, mock.run) {
-        val to = mock.position
-        if (to == null) {
-            shown.value = null
-            return@LaunchedEffect
-        }
-        val from = shown.value
-        val end = LiveMarker(to, mock.bearing, mock.speedMps > 0, mock.run == RunState.PAUSED)
-        // Anything the current speed cannot explain is a teleport.
-        val near = from != null && Geo.distance(from.at, to) < maxOf(60.0, mock.speedMps * 4)
-        if (from == null || !near) {
-            shown.value = end
-            return@LaunchedEffect
-        }
-        var turn = (mock.bearing - from.bearing) % 360
-        if (turn > 180) turn -= 360 else if (turn < -180) turn += 360
-        Animatable(0f).animateTo(1f, tween(intervalMs.toInt() + 40, easing = LinearEasing)) {
-            val quick = (value * 2.5f).coerceAtMost(1f)
-            shown.value = end.copy(at = Geo.interpolate(from.at, to, value.toDouble()), bearing = from.bearing + turn * quick)
-        }
+    val latestInterval by rememberUpdatedState(intervalMs)
+    LaunchedEffect(vm) {
+        vm.session.state
+            .map { s -> s.position?.let { LiveMarker(it, s.bearing, s.speedMps > 0, s.run == RunState.PAUSED) } to s.speedMps }
+            .distinctUntilChanged()
+            .collectLatest { (end, speedMps) ->
+                if (end == null) {
+                    shown.value = null
+                    return@collectLatest
+                }
+                val from = shown.value
+                // Anything the current speed cannot explain is a teleport.
+                val near = from != null && Geo.distance(from.at, end.at) < maxOf(60.0, speedMps * 4)
+                if (from == null || !near) {
+                    shown.value = end
+                    return@collectLatest
+                }
+                if (from.at == end.at && from.bearing == end.bearing) {
+                    shown.value = end
+                    return@collectLatest
+                }
+                var turn = (end.bearing - from.bearing) % 360
+                if (turn > 180) turn -= 360 else if (turn < -180) turn += 360
+                Animatable(0f).animateTo(1f, tween(latestInterval.toInt() + 40, easing = LinearEasing)) {
+                    val quick = (value * 2.5f).coerceAtMost(1f)
+                    shown.value = end.copy(at = Geo.interpolate(from.at, end.at, value.toDouble()), bearing = from.bearing + turn * quick)
+                }
+            }
     }
     return shown
 }

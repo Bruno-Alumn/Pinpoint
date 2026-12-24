@@ -55,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -95,6 +96,7 @@ import kotlin.math.sqrt
 val LocalGlass = compositionLocalOf<Glass?> { null }
 
 /** The map as seen through glass. A [busy] one, such as imagery or a dark map in the light theme, needs denser glass to read on. */
+@Immutable
 data class Glass(val map: LayerBackdrop, val busy: Boolean)
 
 /** Refined liquid glass over the map: deeper blur and calmer rim refraction so labels and controls stay crisp. */
@@ -491,8 +493,8 @@ fun TonalIconButton(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
-    enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     tint: Color = MaterialTheme.colorScheme.onSurface,
 ) = Surface(
     onClick = onClick,

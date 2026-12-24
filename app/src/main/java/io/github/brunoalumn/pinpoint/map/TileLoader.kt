@@ -35,6 +35,12 @@ data class TileKey(val source: TileSource, val z: Int, val x: Int, val y: Int) {
 
 class Tile(val bitmap: Bitmap, val arrivedAt: Long)
 
+private sealed interface ShapeResult {
+    data class Found(val tile: VectorTile) : ShapeResult
+    data object NotFound : ShapeResult
+    data object Failed : ShapeResult
+}
+
 /**
  * Finds tiles in memory, then on disk, then on the network. All state lives on the main thread;
  * only the blocking work leaves it.
@@ -54,7 +60,8 @@ class TileLoader(private val disk: DiskTileCache) {
     private val shapes = object : LruCache<String, VectorTile>(24 * 1024) {
         override fun sizeOf(key: String, value: VectorTile) = value.weightKb
     }
-    private val flights = HashMap<String, Deferred<VectorTile?>>()
+    private val flights = HashMap<String, Deferred<ShapeResult>>()
+    private val refreshes = HashMap<String, Job>()
     private val missing = HashSet<TileKey>()
 
     /** Goes up whenever a tile arrives, so a draw that reads it runs again. */
@@ -78,49 +85,93 @@ class TileLoader(private val disk: DiskTileCache) {
         return null
     }
 
+    /** Clears in-memory tiles, decoded shapes, missing markers and in-flight work. */
+    fun clearCache() {
+        val toCancel = ArrayList<Job>(jobs.size + flights.size + refreshes.size).apply {
+            addAll(jobs.values)
+            addAll(flights.values)
+            addAll(refreshes.values)
+        }
+        jobs.clear()
+        flights.clear()
+        refreshes.clear()
+        // Cancel only after clearing maps: on Main.immediate, cancel() can synchronously run finally blocks.
+        toCancel.forEach { it.cancel() }
+        memory.evictAll()
+        shapes.evictAll()
+        missing.clear()
+        offline = false
+        arrivals++
+    }
+
     /** Declares the tiles on screen, most wanted first. Work on anything else is dropped. */
     fun want(keys: List<TileKey>) {
         val wanted = keys.toHashSet()
-        jobs.entries.removeAll { (key, job) -> (key !in wanted).also { if (it) job.cancel() } }
         val data = keys.mapTo(HashSet()) { it.data.path }
-        flights.entries.removeAll { (path, flight) -> (path !in data).also { if (it) flight.cancel() } }
+        val toCancel = ArrayList<Job>()
+        jobs.entries.removeAll { (key, job) -> (key !in wanted).also { if (it) toCancel += job } }
+        flights.entries.removeAll { (path, flight) -> (path !in data).also { if (it) toCancel += flight } }
+        refreshes.entries.removeAll { (path, job) -> (path !in data).also { if (it) toCancel += job } }
+        // Cancel only after map iteration completes so synchronous finally blocks cannot trigger CME.
+        toCancel.forEach { it.cancel() }
         for (key in keys) {
             if (key in jobs || key in missing || memory.get(key) != null) continue
-            jobs[key] = scope.launch { load(key) }
+            var job: Job? = null
+            job = scope.launch {
+                try {
+                    load(key)
+                } finally {
+                    if (jobs[key] === job) jobs.remove(key)
+                }
+            }
+            if (job.isActive) jobs[key] = job
         }
         if (jobs.isEmpty()) offline = false
     }
 
     private suspend fun load(key: TileKey) {
         val palette = key.source.palette ?: return loadPicture(key)
-        val shapes = shapesOf(key.data)
-        if (shapes == null) missing += key else deliver(key, withContext(paintWork) { MapPainter(palette, shapes, key).paint() })
-        jobs.remove(key)
+        when (val result = shapesOf(key.data)) {
+            is ShapeResult.Found -> deliver(key, withContext(paintWork) { MapPainter(palette, result.tile, key).paint() })
+            ShapeResult.NotFound -> missing += key
+            ShapeResult.Failed -> Unit
+        }
     }
 
     /** Several squares are painted from one tile when zoomed in, so they share its download. */
-    private suspend fun shapesOf(data: TileKey): VectorTile? {
-        shapes.get(data.path)?.let { return it }
+    private suspend fun shapesOf(data: TileKey): ShapeResult {
+        shapes.get(data.path)?.let { return ShapeResult.Found(it) }
         val flight = flights.getOrPut(data.path) { scope.async { fetchShapes(data) } }
-        val found = flight.await()
-        if (flights[data.path] === flight) flights.remove(data.path)
-        if (found != null) shapes.put(data.path, found)
-        return found
+        return try {
+            val result = flight.await()
+            if (result is ShapeResult.Found) shapes.put(data.path, result.tile)
+            result
+        } finally {
+            if (!flight.isActive && flights[data.path] === flight) flights.remove(data.path)
+        }
     }
 
-    private suspend fun fetchShapes(data: TileKey): VectorTile? {
+    private suspend fun fetchShapes(data: TileKey): ShapeResult {
         val saved = withContext(diskWork) { disk.get(data.path)?.let { e -> decodeShapes(e.bytes)?.let { it to e.ageMs } } }
         if (saved != null) {
             // An old tile is good enough to look at while a newer one is stored for next time.
-            if (saved.second >= FRESH_MS) scope.launch(netWork) {
-                try {
-                    val bytes = Http.getBlocking(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
-                    if (decodeShapes(bytes) != null) disk.put(data.path, bytes)
-                } catch (_: IOException) {
-                    // Next time, then.
+            if (saved.second >= FRESH_MS && data.path !in refreshes) {
+                var job: Job? = null
+                job = scope.launch {
+                    try {
+                        withContext(netWork) {
+                            val bytes = Http.getBlocking(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
+                            if (decodeShapes(bytes) != null) disk.put(data.path, bytes)
+                        }
+                    } catch (_: IOException) {
+                        // Next time, then.
+                    } finally {
+                        if (refreshes[data.path] === job) refreshes.remove(data.path)
+                    }
                 }
+                if (job.isActive) refreshes[data.path] = job
             }
-            return saved.first
+            return ShapeResult.Found(saved.first)
         }
         var attempt = 0
         while (true) {
@@ -130,9 +181,9 @@ class TileLoader(private val disk: DiskTileCache) {
                     decodeShapes(bytes)?.also { disk.put(data.path, bytes) }
                 }
                 offline = false
-                return found
+                return if (found != null) ShapeResult.Found(found) else ShapeResult.Failed
             } catch (e: HttpStatusException) {
-                if (e.code == 404) return null
+                if (e.code == 404) return ShapeResult.NotFound
             } catch (_: IOException) {
                 offline = true
             }
@@ -151,10 +202,7 @@ class TileLoader(private val disk: DiskTileCache) {
         val saved = withContext(diskWork) { disk.get(key.path)?.let { e -> decode(e.bytes)?.let { it to e.ageMs } } }
         if (saved != null) {
             deliver(key, saved.first)
-            if (saved.second < FRESH_MS) {
-                jobs.remove(key)
-                return
-            }
+            if (saved.second < FRESH_MS) return
         }
         var attempt = 0
         while (true) {
@@ -164,7 +212,7 @@ class TileLoader(private val disk: DiskTileCache) {
                     decode(bytes)?.also { disk.put(key.path, bytes) }
                 }
                 offline = false
-                if (bitmap != null) deliver(key, bitmap) else missing += key
+                if (bitmap != null) deliver(key, bitmap)
                 break
             } catch (e: HttpStatusException) {
                 if (e.code == 404) {
@@ -179,7 +227,6 @@ class TileLoader(private val disk: DiskTileCache) {
             delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             attempt++
         }
-        jobs.remove(key)
     }
 
     private fun deliver(key: TileKey, bitmap: Bitmap) {
@@ -194,6 +241,6 @@ class TileLoader(private val disk: DiskTileCache) {
         const val FRESH_MS = 14L * 24 * 60 * 60 * 1000
         val RETRY_MS = longArrayOf(2_000, 5_000, 12_000, 30_000)
 
-        fun memoryBudgetKb() = (Runtime.getRuntime().maxMemory() / 1024 / 5).coerceAtMost(80 * 1024).toInt()
+        fun memoryBudgetKb() = (Runtime.getRuntime().maxMemory() / 1024 / 5).coerceAtMost(64 * 1024).toInt()
     }
 }

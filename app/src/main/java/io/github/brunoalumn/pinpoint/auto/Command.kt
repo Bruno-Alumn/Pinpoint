@@ -19,11 +19,18 @@ sealed interface Command {
         /** [extra] looks up what was sent along: "to", "by", "linger" and "name". */
         fun parse(action: String?, library: Library, extra: (String) -> String?): Command = when (action?.removePrefix(PREFIX)) {
             "TELEPORT" -> visit(library, extra) { Travel.TELEPORT }
-            "GO" -> visit(library, extra) { by -> Travel.entries.firstOrNull { it.name.equals(by ?: "walk", ignoreCase = true) } }
+            "GO" -> visit(library, extra) { by ->
+                val raw = by?.trim()?.takeIf { it.isNotEmpty() } ?: "walk"
+                Travel.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+            }
             "ROUTINE" -> {
                 val name = extra("name")?.trim().orEmpty()
-                library.routines.firstOrNull { it.name.equals(name, ignoreCase = true) }?.let(::Run)
-                    ?: Invalid("No routine is called \"$name\"")
+                val routine = library.routines.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                when {
+                    routine == null -> Invalid("No routine is called \"$name\"")
+                    routine.steps.isEmpty() -> Invalid("Routine \"${routine.name}\" has no steps")
+                    else -> Run(routine)
+                }
             }
             "PAUSE" -> Pause
             "RESUME" -> Resume
@@ -37,7 +44,7 @@ sealed interface Command {
                 ?: CoordinateParser.parse(to)?.let { Place("", it.label ?: "Dropped pin", it.latLng) }
                 ?: return Invalid("\"$to\" is neither a favorite nor coordinates")
             val by = travel(extra("by")) ?: return Invalid("Travel by drive, transit, walk or cycle")
-            val linger = extra("linger").toBoolean()
+            val linger = extra("linger")?.trim().equals("true", ignoreCase = true)
             return Run(Routine(name = place.name, steps = listOf(Step(place, by = by, linger = linger))))
         }
     }

@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.mock
 
+import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.pinpoint.core.Building
 import io.github.brunoalumn.pinpoint.core.JoystickPhysics
 import io.github.brunoalumn.pinpoint.core.LatLng
@@ -18,6 +19,7 @@ enum class RunState { IDLE, RUNNING, PAUSED }
 
 enum class MoveMode { PINNED, ROUTE, JOYSTICK, LINGER }
 
+@Immutable
 data class RouteStatus(
     val route: SavedRoute,
     val travelled: Double,
@@ -29,12 +31,14 @@ data class RouteStatus(
     val activity: String? = null,
 )
 
+@Immutable
 data class JoystickState(
     val visible: Boolean = false,
     val speedKmh: Double = Pace.WALK.kmh,
     val cruise: Boolean = false,
 )
 
+@Immutable
 data class MockState(
     val run: RunState = RunState.IDLE,
     val mode: MoveMode = MoveMode.PINNED,
@@ -133,8 +137,9 @@ class MockSession {
         publish {
             it.copy(
                 mode = MoveMode.LINGER,
-                name = it.route?.let { r -> r.route.path.last().name ?: building?.name ?: r.route.name } ?: it.name,
+                name = it.route?.let { r -> r.route.path.lastOrNull()?.name ?: building?.name ?: r.route.name } ?: it.name,
                 route = null,
+                joystick = it.joystick.copy(cruise = false),
                 origin = at,
                 lingerAt = null,
                 building = building,
@@ -147,11 +152,12 @@ class MockSession {
     fun rename(at: LatLng, name: String) {
         val now = _state.value
         val here = now.position == at || (now.origin == at && now.mode == MoveMode.LINGER)
-        if (here) _state.value = _state.value.copy(name = name)
+        if (here && now.name != name) _state.value = now.copy(name = name)
     }
 
     @Synchronized
     fun startRoute(route: SavedRoute) {
+        if (route.path.isEmpty()) return
         val timeline = route.trip?.takeIf { it.fits(route.path) }?.let { Timeline(route.path, it) }
         val sim = RouteSimulator(route.path, route.loop, timeline)
         val first = sim.step(0.0, pace(route))
@@ -278,10 +284,26 @@ class MockSession {
 
     @Synchronized
     fun setCruise(on: Boolean) {
-        if (!_state.value.active) return
+        val current = _state.value
+        if (!current.active) return
+        if (on && !current.joystick.visible) return
         physics.lockCruise(on, stickHeld)
-        publish { it.copy(joystick = it.joystick.copy(cruise = on)) }
-        if (on) takeOver()
+        if (on) {
+            simulator?.pause()
+            lingering = null
+            publish {
+                it.copy(
+                    run = RunState.RUNNING,
+                    mode = MoveMode.JOYSTICK,
+                    route = it.route?.copy(playing = false),
+                    joystick = it.joystick.copy(cruise = true),
+                    lingerAt = null,
+                    building = null,
+                )
+            }
+        } else {
+            publish { it.copy(joystick = it.joystick.copy(cruise = false)) }
+        }
     }
 
     @Synchronized
@@ -301,10 +323,12 @@ class MockSession {
         val now = _state.value
         val position = now.position
         if (!now.injecting || position == null) return null
+        val dt = if (dtSeconds.isFinite() && dtSeconds > 0.0) dtSeconds else 0.0
         val sim = simulator
+        val activeLinger = lingering
         val fix = when {
             now.mode == MoveMode.ROUTE && sim != null -> {
-                val r = sim.step(dtSeconds, now.route?.let { pace(it.route) })
+                val r = sim.step(dt, now.route?.let { pace(it.route) })
                 _state.value = now.copy(
                     position = r.position,
                     bearing = r.bearing,
@@ -322,17 +346,20 @@ class MockSession {
                 )
                 return MockFix(r.position, r.bearing, r.speedMps, r.elevation)
             }
-            now.mode == MoveMode.LINGER && lingering != null -> lingering!!.run {
-                step(dtSeconds)
+            now.mode == MoveMode.LINGER && activeLinger != null -> activeLinger.run {
+                step(dt)
                 MockFix(this.position, bearing, speedMps, null, indoors)
             }
             physics.moving -> {
                 val max = now.joystick.speedKmh / 3.6
-                MockFix(physics.advance(position, max, dtSeconds), physics.heading, physics.speed(max), null)
+                MockFix(physics.advance(position, max, dt), physics.heading, physics.speed(max), null)
             }
             else -> MockFix(position, now.bearing, 0.0, null)
         }
-        _state.value = now.copy(position = fix.position, bearing = fix.bearing, speedMps = fix.speedMps)
+        // Avoid allocating and publishing identical MockState objects while stationary.
+        if (fix.position != now.position || fix.bearing != now.bearing || fix.speedMps != now.speedMps) {
+            _state.value = now.copy(position = fix.position, bearing = fix.bearing, speedMps = fix.speedMps)
+        }
         return fix
     }
 

@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.core
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 import java.util.Random
 import kotlin.math.PI
@@ -12,6 +13,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** A building's footprint. [lively] is for places people wander through instead of sitting in. */
+@Immutable
 @Serializable
 data class Building(val outline: List<LatLng>, val name: String? = null, val lively: Boolean = false)
 
@@ -24,10 +26,14 @@ class Linger(building: Building?, from: LatLng, private val random: Random = Ran
     private class Spot(val x: Double, val y: Double)
 
     // Metres east and north of the starting point.
-    private val scale = cos(Math.toRadians(from.lat)) * METERS_PER_DEGREE
+    private val scale = cos(Math.toRadians(from.lat.coerceIn(-MAX_LAT, MAX_LAT))) * METERS_PER_DEGREE
     private val origin = from
     private val walls: List<Spot> = building?.outline?.map { local(it) }?.takeIf { it.size >= 3 }
         ?: List(12) { Spot(OPEN_RADIUS_M * cos(it * PI / 6), OPEN_RADIUS_M * sin(it * PI / 6)) }
+    private val minX = walls.minOf { it.x }
+    private val maxX = walls.maxOf { it.x }
+    private val minY = walls.minOf { it.y }
+    private val maxY = walls.maxOf { it.y }
     private val patience = if (building?.lively == true) 0.35 else 1.0
     private val hasWalls = building != null && building.outline.size >= 3
 
@@ -44,13 +50,18 @@ class Linger(building: Building?, from: LatLng, private val random: Random = Ran
 
     /** Under a roof, where satellites are hard to hear. */
     val indoors: Boolean get() = hasWalls && inside(x, y)
-    val position: LatLng get() = LatLng(origin.lat + y / METERS_PER_DEGREE, Geo.normalizeLng(origin.lng + x / scale))
+    val position: LatLng
+        get() = LatLng(
+            (origin.lat + y / METERS_PER_DEGREE).coerceIn(-90.0, 90.0),
+            Geo.normalizeLng(origin.lng + x / scale),
+        )
 
     init {
         if (inside(0.0, 0.0)) rest = stay() / 3 else walkTo(anywhere(8))
     }
 
     fun step(dtSeconds: Double) {
+        if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return
         // After a long sleep only the last stretch matters.
         var left = dtSeconds.coerceIn(0.0, 3_600.0)
         while (left > 1e-9) {
@@ -117,10 +128,7 @@ class Linger(building: Building?, from: LatLng, private val random: Random = Ran
 
     /** A random spot inside, away from the walls if there is room for that. */
     private fun anywhere(rounds: Int): Spot? {
-        val minX = walls.minOf { it.x }
-        val maxX = walls.maxOf { it.x }
-        val minY = walls.minOf { it.y }
-        val maxY = walls.maxOf { it.y }
+        if (maxX <= minX || maxY <= minY) return null
         var tight: Spot? = null
         repeat(rounds * 40) {
             val spot = Spot(minX + (maxX - minX) * random.nextDouble(), minY + (maxY - minY) * random.nextDouble())
@@ -150,39 +158,73 @@ class Linger(building: Building?, from: LatLng, private val random: Random = Ran
         return odd
     }
 
-    private fun toWall(px: Double, py: Double): Double = edgeDistance(walls.map { it.x to it.y }, px, py)
+    private fun toWall(px: Double, py: Double): Double {
+        var best = Double.POSITIVE_INFINITY
+        val n = walls.size
+        for (i in 0 until n) {
+            val a = walls[i]
+            val b = walls[if (i + 1 == n) 0 else i + 1]
+            val d = segmentDistance(a.x, a.y, b.x, b.y, px, py)
+            if (d < best) best = d
+        }
+        return best
+    }
 
     companion object {
         private const val METERS_PER_DEGREE = 111_320.0
+        private const val MAX_LAT = 89.0
         private const val OPEN_RADIUS_M = 10.0
         private const val WALL_M = 1.5
 
-        private fun edgeDistance(ring: List<Pair<Double, Double>>, px: Double, py: Double): Double = ring.indices.minOf { i ->
-            val (ax, ay) = ring[i]
-            val (bx, by) = ring[(i + 1) % ring.size]
+        private fun segmentDistance(ax: Double, ay: Double, bx: Double, by: Double, px: Double, py: Double): Double {
             val dx = bx - ax
             val dy = by - ay
             val length = dx * dx + dy * dy
             val t = if (length == 0.0) 0.0 else (((px - ax) * dx + (py - ay) * dy) / length).coerceIn(0.0, 1.0)
-            hypot(ax + dx * t - px, ay + dy * t - py)
+            return hypot(ax + dx * t - px, ay + dy * t - py)
         }
 
         /** Metres from [p] to the outline, or 0 inside it. */
         fun distanceTo(outline: List<LatLng>, p: LatLng): Double {
-            val l = Linger(Building(outline), p, Random(0))
-            return if (l.inside(0.0, 0.0)) 0.0 else l.toWall(0.0, 0.0)
+            val n = outline.size
+            if (n < 3) return Double.POSITIVE_INFINITY
+            val scale = cos(Math.toRadians(p.lat.coerceIn(-MAX_LAT, MAX_LAT))) * METERS_PER_DEGREE
+            var odd = false
+            var best = Double.POSITIVE_INFINITY
+            val last = outline[n - 1]
+            var bx = Geo.normalizeLng(last.lng - p.lng) * scale
+            var by = (last.lat - p.lat) * METERS_PER_DEGREE
+            for (i in 0 until n) {
+                val ax = Geo.normalizeLng(outline[i].lng - p.lng) * scale
+                val ay = (outline[i].lat - p.lat) * METERS_PER_DEGREE
+                if ((ay > 0.0) != (by > 0.0) && 0.0 < (bx - ax) * (0.0 - ay) / (by - ay) + ax) odd = !odd
+                val d = segmentDistance(bx, by, ax, ay, 0.0, 0.0)
+                if (d < best) best = d
+                bx = ax
+                by = ay
+            }
+            return if (odd) 0.0 else best
         }
 
         /** Square metres. */
         fun area(outline: List<LatLng>): Double {
-            if (outline.isEmpty()) return 0.0
-            val scale = cos(Math.toRadians(outline[0].lat)) * METERS_PER_DEGREE
-            val xy = outline.map { (it.lng - outline[0].lng) * scale to (it.lat - outline[0].lat) * METERS_PER_DEGREE }
-            return abs(xy.indices.sumOf { i ->
-                val (ax, ay) = xy[i]
-                val (bx, by) = xy[(i + 1) % xy.size]
-                ax * by - bx * ay
-            }) / 2
+            val n = outline.size
+            if (n < 3) return 0.0
+            val lat0 = outline[0].lat
+            val lng0 = outline[0].lng
+            val scale = cos(Math.toRadians(lat0.coerceIn(-MAX_LAT, MAX_LAT))) * METERS_PER_DEGREE
+            var sum = 0.0
+            var ax = 0.0
+            var ay = 0.0
+            for (i in 0 until n) {
+                val next = outline[if (i + 1 == n) 0 else i + 1]
+                val bx = Geo.normalizeLng(next.lng - lng0) * scale
+                val by = (next.lat - lat0) * METERS_PER_DEGREE
+                sum += ax * by - bx * ay
+                ax = bx
+                ay = by
+            }
+            return abs(sum) / 2
         }
     }
 }

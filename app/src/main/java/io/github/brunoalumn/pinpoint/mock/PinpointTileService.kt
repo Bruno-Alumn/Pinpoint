@@ -10,6 +10,7 @@ import io.github.brunoalumn.pinpoint.MainActivity
 import io.github.brunoalumn.pinpoint.app
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -21,7 +22,8 @@ class PinpointTileService : TileService() {
     private var scope: CoroutineScope? = null
 
     override fun onStartListening() {
-        scope = CoroutineScope(Dispatchers.Main.immediate).also {
+        scope?.cancel()
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also {
             it.launch {
                 combine(
                     app.session.state.map { s -> Triple(s.active, s.name, s.modeLabel) }.distinctUntilChanged(),
