@@ -134,6 +134,7 @@ private class MarkerScratch(density: Float) {
     val thinStroke = Stroke(1f * density)
     val crosshairHaloRing = Stroke(3.2f * density)
     val crosshairInkRing = Stroke(1.2f * density)
+    val scrubRing = Stroke(2.5f * density)
 }
 
 @Composable
@@ -145,6 +146,7 @@ fun MapView(
     live: () -> LiveMarker?,
     listener: MapGestureListener,
     modifier: Modifier = Modifier,
+    scrubPreview: () -> LatLng? = { null },
 ) {
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
@@ -226,6 +228,7 @@ fun MapView(
             drawEnds(state, markers.ends, style)
             drawStops(state, markers, style, text)
             currentLive?.let { drawLive(state, it, style, scratch) }
+            scrubPreview()?.let { drawScrubPreview(state.toScreen(it), style, paused = currentLive?.paused == true, scratch = scratch) }
             markers.pin?.let { drawPin(state.toScreen(it), style) }
             if (markers.crosshair) drawCrosshair(state.anchor, style, scratch)
         }
@@ -506,6 +509,16 @@ private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle, 
     drawCircle(Color.Black.copy(alpha = 0.3f), 11.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
     drawCircle(Color.White, 10.5.dp.toPx(), o)
     drawCircle(color, 7.5.dp.toPx(), o)
+}
+
+/** Target ring gliding along the route polyline while the user drags the route scrubber. */
+private fun DrawScope.drawScrubPreview(o: Offset, style: MapStyle, paused: Boolean, scratch: MarkerScratch) {
+    val accent = if (paused) style.paused else style.simulated
+    drawCircle(accent.copy(alpha = if (style.onDark) 0.24f else 0.18f), 19.dp.toPx(), o)
+    drawCircle(Color.Black.copy(alpha = 0.25f), 11.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, 10.5.dp.toPx(), o)
+    drawCircle(accent, 8.dp.toPx(), o, style = scratch.scrubRing)
+    drawCircle(accent, 3.25.dp.toPx(), o)
 }
 
 /** Precision Reticle Pin matching ic_launcher_foreground.xml: 32 wide, tip at (36, 56). */

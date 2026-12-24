@@ -2,6 +2,14 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.4.0
+
+Interactive route scrubbing with live map preview and arrival clock times across route planning and playback.
+
+- **Interactive Route Scrubber**: drag or tap the progress bar in the Route Player to jump straight to any point along a route—works for hand-drawn routes, imported GPX tracks, realistic timed trips, looping and ping-pong laps, while paused, or to rewind after arriving.
+- **Live scrub preview on the map**: as you drag the scrubber, a target ring glides smoothly along the route on the map alongside live distance, percentage, activity, and ETA readouts without interrupting your mock signal until you let go.
+- **Arrival clock (ETA)**: displays your estimated arrival time (respecting 12-hour and 24-hour device settings) in the Route Player, Route Editor, and Driving/Walking/Cycling Directions suggestions, plus travelled vs. total distance under the scrubber.
+
 ## 1.3.1
 
 Major battery-efficiency, map-snappiness, and reliability improvements across the whole app.

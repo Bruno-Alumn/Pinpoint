@@ -128,4 +128,56 @@ class MockSessionTest {
         assertEquals("Casa", state.name)
         assertNotNull(session.wake.tryReceive().getOrNull())
     }
+
+    @Test fun `preview and seek jump along active, paused, finished, and joystick-interrupted routes`() {
+        assertNull(session.previewRoute(0.5))
+        session.startRoute(route)
+        val total = state.route!!.remaining
+
+        val preview = session.previewRoute(0.5)!!
+        assertEquals(total * 0.5, preview.travelled, 1e-6)
+        assertEquals("preview must not mutate session", 0.0, state.route!!.travelled, 1e-6)
+
+        // Drain initial wake, then seek while playing.
+        session.wake.tryReceive()
+        session.seekRoute(0.5)
+        assertEquals(total * 0.5, state.route!!.travelled, 1e-6)
+        assertEquals(0.005, state.position!!.lng, 1e-9)
+        assertTrue(state.route!!.playing)
+        assertNotNull(session.wake.tryReceive().getOrNull())
+
+        // Seeking while paused moves the held position without resuming.
+        session.pause()
+        session.seekRoute(0.25)
+        assertEquals(RunState.PAUSED, state.run)
+        assertFalse(state.route!!.playing)
+        assertEquals(total * 0.25, state.route!!.travelled, 1e-6)
+
+        // Seeking to 100% finishes (and sets lingerAt when linger is enabled).
+        session.resume()
+        session.setLingerOnArrival(true)
+        session.seekRoute(1.0)
+        assertTrue(state.route!!.finished)
+        assertFalse(state.route!!.playing)
+        assertEquals(state.position, state.lingerAt)
+
+        // Rewinding a finished route resumes playback and clears lingerAt.
+        session.seekRoute(0.4)
+        assertFalse(state.route!!.finished)
+        assertTrue(state.route!!.playing)
+        assertNull(state.lingerAt)
+
+        // Seeking reclaims control after joystick takeover.
+        session.showJoystick(true)
+        session.stick(0.0, 1.0, held = true)
+        assertEquals(MoveMode.JOYSTICK, state.mode)
+        session.seekRoute(0.6)
+        assertEquals(MoveMode.ROUTE, state.mode)
+        assertTrue(state.route!!.playing)
+        assertEquals(total * 0.6, state.route!!.travelled, 1e-6)
+
+        // Non-finite seek is ignored.
+        session.seekRoute(Double.NaN)
+        assertEquals(total * 0.6, state.route!!.travelled, 1e-6)
+    }
 }

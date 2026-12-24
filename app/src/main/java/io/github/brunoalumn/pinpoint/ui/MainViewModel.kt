@@ -30,6 +30,7 @@ import io.github.brunoalumn.pinpoint.core.GpxException
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.ParsedLocation
+import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Timeline
 import io.github.brunoalumn.pinpoint.core.Trip
@@ -226,6 +227,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     var routeOptionsOpen by mutableStateOf(false)
+
+    /** Target point shown on the map while dragging the route scrubber. */
+    var scrubPreview by mutableStateOf<LatLng?>(null)
+        private set
 
     /** The camera keeps the moving dot centered until the user pans away. */
     var following by mutableStateOf(underway != null)
@@ -680,6 +685,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val before = draft.profile
         draft = draft.copy(speedKmh = kmh)
         if (!routeActive && draft.snap && draft.profile != before) replan()
+    }
+
+    fun previewScrub(fraction: Double): RouteFix? {
+        val fix = session.previewRoute(fraction)
+        scrubPreview = fix?.position
+        return fix
+    }
+
+    fun commitScrub(fraction: Double) {
+        scrubPreview = null
+        session.seekRoute(fraction)
+    }
+
+    fun cancelScrub() {
+        scrubPreview = null
     }
 
     private fun editDraft(change: (RouteDraft) -> RouteDraft) {
