@@ -725,7 +725,7 @@ fun ThinSlider(
     },
 )
 
-/** A list row with a leading icon well, two lines of text and optional trailing actions. */
+/** A list row with a leading icon well, two lines of text, optional footer, and optional trailing actions. */
 @Composable
 fun ListRow(
     icon: ImageVector,
@@ -735,6 +735,7 @@ fun ListRow(
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel: String? = null,
+    footer: (@Composable () -> Unit)? = null,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -760,9 +761,65 @@ fun ListRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (footer != null) {
+                Box(Modifier.padding(top = 5.dp)) { footer() }
+            }
         }
         trailing()
     }
+}
+
+/** Compact single-line tag pills for favorites across Library, Search and Pin panels. */
+@Composable
+fun TagBadgeRow(
+    tags: List<String>,
+    modifier: Modifier = Modifier,
+    activeTag: String? = null,
+    maxVisible: Int = 3,
+) {
+    if (tags.isEmpty()) return
+    val ordered = if (activeTag != null) {
+        val matched = tags.firstOrNull { it.equals(activeTag, ignoreCase = true) }
+        if (matched != null) listOf(matched) + tags.filterNot { it == matched } else tags
+    } else {
+        tags
+    }
+    val visible = ordered.take(maxVisible)
+    val overflow = (ordered.size - visible.size).coerceAtLeast(0)
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (tag in visible) {
+            val highlighted = activeTag != null && tag.equals(activeTag, ignoreCase = true)
+            TagBadge(label = tag, highlighted = highlighted)
+        }
+        if (overflow > 0) {
+            TagBadge(label = "+$overflow", highlighted = false)
+        }
+    }
+}
+
+@Composable
+private fun TagBadge(label: String, highlighted: Boolean) {
+    val shape = RoundedCornerShape(6.dp)
+    val fill = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+    val ink = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+    val stroke = if (highlighted) MaterialTheme.colorScheme.primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+    Text(
+        text = label,
+        modifier = Modifier
+            .clip(shape)
+            .background(fill)
+            .border(1.dp, stroke, shape)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+        style = MaterialTheme.typography.labelSmall.tabular,
+        color = ink,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 @Composable

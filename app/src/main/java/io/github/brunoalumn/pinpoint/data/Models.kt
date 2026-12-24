@@ -50,6 +50,7 @@ data class Place(
     val name: String,
     val at: LatLng,
     val savedAt: Long = 0,
+    val tags: List<String> = emptyList(),
 )
 
 @Immutable

@@ -67,6 +67,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.CoordinateParser
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
@@ -93,12 +94,20 @@ fun SearchScreen(vm: MainViewModel) {
 
     val typed = vm.typedLocation
     val link = CoordinateParser.firstUrl(vm.query)
+    val matchingFavorites = remember(library.favorites, vm.query, typed, link) {
+        if (vm.query.isNotBlank() && typed == null && link == null) {
+            LibraryFilter.filterFavorites(library.favorites, vm.query)
+        } else {
+            emptyList()
+        }
+    }
     // Enter takes the first answer on the list.
     val submit = {
         val state = vm.search
         when {
             typed != null -> vm.show(typed.label, typed.latLng)
             link != null -> vm.openText(vm.query)
+            matchingFavorites.isNotEmpty() -> matchingFavorites.first().let { vm.show(it.name, it.at) }
             state is SearchState.Found && state.results.isNotEmpty() -> state.results.first().let { vm.show(it.name, it.at) }
             else -> keyboard.clearFocus()
         }
@@ -225,7 +234,7 @@ fun SearchScreen(vm: MainViewModel) {
                     if (library.favorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
                         items(library.favorites.take(5), key = { "f" + it.id }) {
-                            PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true)
+                            PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true, tags = it.tags)
                         }
                     }
                     // Only places can be picked, so past routes are no use there.
@@ -255,21 +264,36 @@ fun SearchScreen(vm: MainViewModel) {
                         )
                     }
                 }
-                else -> when (val state = vm.search) {
-                    is SearchState.Found -> {
-                        if (state.results.isEmpty()) item {
-                            EmptyState(Icons.Rounded.SearchOff, "No places found", "Check the spelling, or try the city name on its own.")
+                else -> {
+                    if (matchingFavorites.isNotEmpty()) {
+                        item { SectionLabel("Favorites") }
+                        items(matchingFavorites, key = { "mf" + it.id }) {
+                            PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true, tags = it.tags)
                         }
-                        itemsIndexed(
-                            state.results,
-                            key = { i, r -> "$i:${r.at.lat},${r.at.lng}:${r.name}" },
-                        ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm) }
                     }
-                    SearchState.Offline -> item {
-                        EmptyState(Icons.Rounded.CloudOff, "Search needs a connection", "Coordinates, favorites and history work offline.")
-                        SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
+                    when (val state = vm.search) {
+                        is SearchState.Found -> {
+                            if (state.results.isEmpty() && matchingFavorites.isEmpty()) item {
+                                EmptyState(Icons.Rounded.SearchOff, "No places found", "Check the spelling, or try the city name on its own.")
+                            } else if (state.results.isNotEmpty() && matchingFavorites.isNotEmpty()) {
+                                item { SectionLabel("Places") }
+                            }
+                            itemsIndexed(
+                                state.results,
+                                key = { i, r -> "$i:${r.at.lat},${r.at.lng}:${r.name}" },
+                            ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm) }
+                        }
+                        SearchState.Offline -> item {
+                            if (matchingFavorites.isEmpty()) {
+                                EmptyState(Icons.Rounded.CloudOff, "Search needs a connection", "Coordinates, favorites and history work offline.")
+                                SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
+                            } else {
+                                SectionLabel("Online search unavailable")
+                                SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                            }
+                        }
+                        else -> Unit
                     }
-                    else -> Unit
                 }
             }
         }
@@ -280,10 +304,25 @@ private fun detail(text: String, from: LatLng, to: LatLng, units: Units): String
     listOf(Format.distance(Geo.distance(from, to), units), text).filter { it.isNotEmpty() }.joinToString("  ·  ")
 
 @Composable
-private fun PlaceRow(name: String, detail: String, at: LatLng, vm: MainViewModel, star: Boolean = false) = ListRow(
-    if (star) Icons.Rounded.Star else Icons.Rounded.Place, name, detail, { vm.show(name, at) },
+private fun PlaceRow(
+    name: String,
+    detail: String,
+    at: LatLng,
+    vm: MainViewModel,
+    star: Boolean = false,
+    tags: List<String> = emptyList(),
+) = ListRow(
+    icon = if (star) Icons.Rounded.Star else Icons.Rounded.Place,
+    title = name,
+    detail = detail,
+    onClick = { vm.show(name, at) },
     tint = if (star) MaterialTheme.extra.star else MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel = "Show on map",
+    footer = if (tags.isNotEmpty()) {
+        { TagBadgeRow(tags) }
+    } else {
+        null
+    },
 ) {
     if (vm.picking == null) PlainIconButton(Icons.Rounded.NearMe, "Teleport to $name", { vm.teleportTo(name, at) }, tint = MaterialTheme.colorScheme.secondary)
 }

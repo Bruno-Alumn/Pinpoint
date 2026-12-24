@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.5.0
+
+Favorite tags and instant filtering across Library and Search.
+
+- **Favorite tags**: organize saved places with quick-pick presets (`Home`, `Work`, `Travel`, `Food`, `Errands`) or custom tags right when saving from the map, from Recent, or via **Edit & tags** in Library.
+- **Tag filter chips & badges**: filter Favorites by tag or untagged places with live counts, and see compact tag badges on favorites in Library, Search, and the Map pin panel.
+- **Instant Library filter**: search across Favorites (by name, tag, or coordinates), Saved Routes, Routines, and Recent history in real time, with one-tap filter clearing.
+- **Offline favorite search**: typing in Search immediately surfaces matching saved favorites—by name or tag—right above online results, even with no internet connection.
+
 ## 1.4.0
 
 Interactive route scrubbing with live map preview and arrival clock times across route planning and playback.

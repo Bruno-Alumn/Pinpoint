@@ -82,6 +82,39 @@ class PinpointStoreTest {
         assertEquals(80, store.addFavorite("x".repeat(500), paris).name.length)
     }
 
+    @Test fun `favorite tags persist normalize and survive legacy decoding`() {
+        val saved = store.addFavorite("Office", madrid, listOf(" #Work ", "work", "Daily"))
+        assertEquals(listOf("Work", "Daily"), saved.tags)
+
+        // Updating name/coords with tags=null keeps existing tags (e.g. reverse geocoder rename).
+        store.updateFavorite(saved.id, "Main Office", madrid)
+        assertEquals(listOf("Work", "Daily"), store.library.value.favorites.single().tags)
+
+        // Saving the same spot again without tags preserves existing tags.
+        store.addFavorite("HQ", madrid)
+        assertEquals(listOf("Work", "Daily"), store.library.value.favorites.single().tags)
+
+        // Explicit tag update persists across restart.
+        store.setFavoriteTags(saved.id, listOf("Travel", "Spain"))
+        val reloaded = open()
+        assertEquals(listOf("Travel", "Spain"), reloaded.library.value.favorites.single().tags)
+
+        // Removing and restoring preserves tags.
+        val snapshot = reloaded.library.value.favorites.single()
+        reloaded.removeFavorite(snapshot.id)
+        reloaded.restoreFavorite(snapshot, 0)
+        assertEquals(listOf("Travel", "Spain"), reloaded.library.value.favorites.single().tags)
+
+        // Legacy v1.4.0 library.json without a tags field decodes cleanly with empty tags.
+        File(folder.root, "library.json").writeText(
+            """{"favorites":[{"id":"legacy","name":"Old Spot","at":{"lat":40.4168,"lng":-3.7038},"savedAt":100}]}""",
+        )
+        val upgraded = open()
+        val legacy = upgraded.library.value.favorites.single()
+        assertEquals("Old Spot", legacy.name)
+        assertTrue(legacy.tags.isEmpty())
+    }
+
     @Test fun `the same route is stored once`() {
         val first = store.saveRoute(route("Trip", madrid, paris))
         val renamed = store.saveRoute(route("Holiday", madrid, paris))
