@@ -240,8 +240,10 @@ class PinpointStore(
         }
 
         private fun quarantine() {
-            // Keep the unreadable file for rescue rather than overwriting it.
-            file.renameTo(File(file.path + ".damaged"))
+            // Keep the unreadable file for rescue rather than overwriting it; replace any prior backup so renameTo succeeds.
+            val target = File(file.path + ".damaged")
+            if (target.exists()) target.delete()
+            if (!file.renameTo(target)) file.delete()
         }
 
         private fun save() {

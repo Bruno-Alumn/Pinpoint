@@ -26,8 +26,10 @@ import io.github.brunoalumn.pinpoint.widget.WidgetState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.io.File
@@ -69,22 +71,26 @@ class PinpointApp : Application() {
             store.library.map { it.routines }.distinctUntilChanged().collect(automation::schedule)
         }
         scope.launch(Dispatchers.IO) {
-            store.prefs.map { it.settings.mapCacheLimitMb }.distinctUntilChanged().collect { limitMb ->
+            // tileCache already initializes with the current limit; only react to subsequent changes so cold start stays lazy.
+            store.prefs.map { it.settings.mapCacheLimitMb }.distinctUntilChanged().drop(1).collect { limitMb ->
                 tileCache.setMaxBytes(OfflineMapCache.limitBytes(limitMb))
             }
         }
         scope.launch(Dispatchers.Default) {
-            combine(session.state, store.prefs, store.library, runner.status) { state, prefs, library, routine ->
-                WidgetState.syncKey(state, prefs, library.favorites, routine?.text)
-            }.distinctUntilChanged().collect {
-                PinpointWidget.updateAll(this@PinpointApp)
+            PinpointWidget.activeWidgets(this@PinpointApp).collectLatest { hasWidgets ->
+                if (!hasWidgets) return@collectLatest
+                combine(session.state, store.prefs, store.library, runner.status) { state, prefs, library, routine ->
+                    WidgetState.syncKey(state, prefs, library.favorites, routine?.text)
+                }.distinctUntilChanged().collect {
+                    PinpointWidget.updateAll(this@PinpointApp)
+                }
             }
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        PinpointWidget.updateAll(this)
+        if (PinpointWidget.hasActiveWidgetsCached()) PinpointWidget.updateAll(this)
     }
 }
 

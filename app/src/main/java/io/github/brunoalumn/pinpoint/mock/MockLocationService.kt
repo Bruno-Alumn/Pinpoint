@@ -148,7 +148,7 @@ class MockLocationService : Service() {
                 }
             }
         }
-        scope.launch {
+        scope.launch(Dispatchers.Default) {
             val manager = getSystemService(NotificationManager::class.java)
             var lastPushAt = SystemClock.elapsedRealtime()
             combine(session.state, app.store.prefs, app.runner.status) { s, p, r -> NotificationText.of(s, p.settings.units, r?.text) to s }
@@ -236,8 +236,15 @@ class MockLocationService : Service() {
             ground = null
             altitude = null
         }
-        if (altitudeLookup?.isActive != true && (looked == null || Geo.distance(looked, fix.position) > 25)) {
-            val needTerrain = fix.elevation == null
+        val needTerrain = fix.elevation == null
+        val needsLookup = shouldLookupAltitude(
+            looked = looked,
+            position = fix.position,
+            hasGround = ground != null,
+            needTerrain = needTerrain,
+            jumped = jumped,
+        )
+        if (altitudeLookup?.isActive != true && needsLookup) {
             altitudeLookup = scope.launch(Dispatchers.IO) {
                 val offset = if (jumped) app.elevation.geoidOffset(fix.position) else ground?.geoidOffset ?: 0.0
                 val found = if (needTerrain) app.elevation.at(fix.position) else null
@@ -401,6 +408,18 @@ class MockLocationService : Service() {
             structural -> 500L
             screenOn -> 3_000L
             else -> 15_000L
+        }
+
+        internal fun shouldLookupAltitude(
+            looked: LatLng?,
+            position: LatLng,
+            hasGround: Boolean,
+            needTerrain: Boolean,
+            jumped: Boolean,
+        ): Boolean {
+            if (looked == null || jumped || !hasGround) return true
+            // When the route carries its own elevation and geoid offset is cached, skip 25 m terrain polls.
+            return needTerrain && Geo.distance(looked, position) > 25.0
         }
     }
 }

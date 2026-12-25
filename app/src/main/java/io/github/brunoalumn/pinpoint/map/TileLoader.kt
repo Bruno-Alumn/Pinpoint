@@ -167,7 +167,7 @@ class TileLoader(private val disk: DiskTileCache) {
                 job = scope.launch {
                     try {
                         withContext(netWork) {
-                            val bytes = Http.getBlocking(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
+                            val bytes = Http.getCancellable(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
                             if (decodeShapes(bytes) != null) disk.put(data.path, bytes)
                         }
                     } catch (_: IOException) {
@@ -184,7 +184,7 @@ class TileLoader(private val disk: DiskTileCache) {
         while (true) {
             try {
                 val found = withContext(netWork) {
-                    val bytes = Http.getBlocking(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
+                    val bytes = Http.getCancellable(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
                     decodeShapes(bytes)?.also { disk.put(data.path, bytes) }
                 }
                 offline = false
@@ -215,7 +215,7 @@ class TileLoader(private val disk: DiskTileCache) {
         while (true) {
             try {
                 val bitmap = withContext(netWork) {
-                    val bytes = Http.getBlocking(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
+                    val bytes = Http.getCancellable(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
                     decode(bytes)?.also { disk.put(key.path, bytes) }
                 }
                 offline = false

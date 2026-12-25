@@ -61,6 +61,32 @@ class VectorTile(private val layers: Map<String, List<Feature>>) {
         /** What is read of a shape. Tiles carry its name in dozens of languages, and most of the time went into those. */
         private val TAGS = setOf("class", "subclass", "brunnel", "admin_level", "maritime", "rank", "service", "housenumber", "name", "name:latin")
 
+        /**
+         * Lightweight structural check that verifies MVT protobuf framing and layer headers without
+         * allocating feature geometries or strings (used when bulk-caching offline vector tiles).
+         */
+        fun isValid(bytes: ByteArray): Boolean {
+            if (bytes.isEmpty()) return false
+            return try {
+                val tile = Proto(bytes, 0, bytes.size)
+                var sawLayer = false
+                while (tile.next()) {
+                    if (tile.field == 3) {
+                        val layer = tile.sub()
+                        var hasName = false
+                        while (layer.next()) {
+                            if (layer.field == 1 && layer.length > 0) hasName = true
+                        }
+                        if (!hasName) return false
+                        sawLayer = true
+                    }
+                }
+                sawLayer
+            } catch (_: IndexOutOfBoundsException) {
+                false
+            }
+        }
+
         /** Throws [IllegalArgumentException] when [bytes] are not a vector tile. */
         fun decode(bytes: ByteArray, language: String = "en"): VectorTile = try {
             val layers = HashMap<String, List<Feature>>()
@@ -174,6 +200,7 @@ private class Proto(private val b: ByteArray, private var at: Int, private val e
 
     val more: Boolean get() = at < end
     val remaining: Int get() = (end - at).coerceAtLeast(0)
+    val length: Int get() = (stop - start).coerceAtLeast(0)
 
     fun next(): Boolean {
         if (at >= end) return false

@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.map
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -88,5 +89,26 @@ class VectorTileSecurityTest {
         val f = VectorTile.decode(tile)["water"].single()
         assertEquals("lake", f.kind)
         assertTrue(f.points.size == 6)
+    }
+
+    @Test
+    fun isValidAcceptsValidMvtAndRejectsCorruptOrHtmlPayloads() {
+        val polygon = bytes(9, 6, 12, 18, 10, 12, 24, 44, 15)
+        val validTile = field(
+            3,
+            string(1, "water") +
+                field(2, bytes(3 shl 3, 3) + field(4, polygon)),
+        )
+        assertTrue(VectorTile.isValid(validTile))
+        assertTrue(OfflineTileDownloader.isValidTilePayload(TileSource.CLEAN_LIGHT, validTile))
+
+        assertFalse(VectorTile.isValid(ByteArray(0)))
+        assertFalse(VectorTile.isValid("<html>502 Bad Gateway</html>".toByteArray()))
+        assertFalse(VectorTile.isValid("""{"error":"rate limited"}""".toByteArray()))
+        assertFalse(VectorTile.isValid("   ".toByteArray()))
+        // Layer missing name (field 1) is rejected.
+        assertFalse(VectorTile.isValid(field(3, field(2, bytes(3 shl 3, 3)))))
+        // Truncated varint length is rejected.
+        assertFalse(VectorTile.isValid(bytes(0x1A, 0x80)))
     }
 }

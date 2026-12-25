@@ -672,6 +672,8 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
             .padding(2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val previewPath = remember { Path() }
+        val clipPath = remember { Path() }
         Box(
             Modifier
                 .fillMaxWidth()
@@ -681,14 +683,18 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
         ) {
             Canvas(Modifier.fillMaxSize()) {
                 if (layer == null) {
-                    preview(MapLayer.DARK)
-                    val half = Path().apply { moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+                    preview(MapLayer.DARK, previewPath)
+                    clipPath.rewind()
+                    clipPath.moveTo(size.width, 0f)
+                    clipPath.lineTo(size.width, size.height)
+                    clipPath.lineTo(0f, size.height)
+                    clipPath.close()
                     drawContext.canvas.save()
-                    drawContext.canvas.clipPath(half)
-                    preview(MapLayer.STANDARD)
+                    drawContext.canvas.clipPath(clipPath)
+                    preview(MapLayer.STANDARD, previewPath)
                     drawContext.canvas.restore()
                 } else {
-                    preview(layer)
+                    preview(layer, previewPath)
                 }
             }
             if (on) {
@@ -721,21 +727,34 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
     }
 }
 
+private val PreviewColors = mapOf(
+    MapLayer.STANDARD to arrayOf(Color(0xFFF4F3EF), Color(0xFFB9DDF0), Color(0xFFDCEDD0), Color(0xFFFFFFFF), Color(0xFFFFE0A0)),
+    MapLayer.DARK to arrayOf(Color(0xFF121417), Color(0xFF0F2A3D), Color(0xFF1A261F), Color(0xFF31353E), Color(0xFF4A4B4E)),
+    MapLayer.SATELLITE to arrayOf(Color(0xFF4C5A3C), Color(0xFF1B3346), Color(0xFF2F4527), Color(0xFF9A927E), Color(0xFFB9B09A)),
+    MapLayer.TERRAIN to arrayOf(Color(0xFFE3E8CF), Color(0xFF9CC7E0), Color(0xFFB5D29A), Color(0xFFB98A5A), Color(0xFFE07A3C)),
+)
+private val TerrainContourStroke = Stroke(1.5f)
+
 /** A small abstract of each layer's look: ground, water, a park and two roads. */
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.preview(layer: MapLayer) {
-    val c = when (layer) {
-        MapLayer.STANDARD -> listOf(0xFFF4F3EF, 0xFFB9DDF0, 0xFFDCEDD0, 0xFFFFFFFF, 0xFFFFE0A0)
-        MapLayer.DARK -> listOf(0xFF121417, 0xFF0F2A3D, 0xFF1A261F, 0xFF31353E, 0xFF4A4B4E)
-        MapLayer.SATELLITE -> listOf(0xFF4C5A3C, 0xFF1B3346, 0xFF2F4527, 0xFF9A927E, 0xFFB9B09A)
-        MapLayer.TERRAIN -> listOf(0xFFE3E8CF, 0xFF9CC7E0, 0xFFB5D29A, 0xFFB98A5A, 0xFFE07A3C)
-    }.map { Color(it) }
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.preview(layer: MapLayer, path: Path) {
+    val c = PreviewColors.getValue(layer)
     val w = size.width
     val h = size.height
     drawRect(c[0])
-    drawPath(Path().apply { moveTo(w * .55f, 0f); quadraticTo(w * .6f, h * .45f, w, h * .4f); lineTo(w, 0f); close() }, c[1])
-    drawPath(Path().apply { moveTo(0f, h * .6f); quadraticTo(w * .35f, h * .6f, w * .3f, h); lineTo(0f, h); close() }, c[2])
+    path.rewind()
+    path.moveTo(w * .55f, 0f)
+    path.quadraticTo(w * .6f, h * .45f, w, h * .4f)
+    path.lineTo(w, 0f)
+    path.close()
+    drawPath(path, c[1])
+    path.rewind()
+    path.moveTo(0f, h * .6f)
+    path.quadraticTo(w * .35f, h * .6f, w * .3f, h)
+    path.lineTo(0f, h)
+    path.close()
+    drawPath(path, c[2])
     if (layer == MapLayer.TERRAIN) for (i in 0..2) {
-        drawCircle(c[3], w * (.12f + .11f * i), Offset(w * .32f, h * .38f), style = Stroke(1.5f))
+        drawCircle(c[3], w * (.12f + .11f * i), Offset(w * .32f, h * .38f), style = TerrainContourStroke)
     } else {
         drawLine(c[3], Offset(w * .15f, 0f), Offset(w * .6f, h), 5f)
     }

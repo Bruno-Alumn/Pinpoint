@@ -280,5 +280,12 @@ class WidgetStateTest {
 
         val imperial = WidgetState.syncKey(base, Prefs(settings = Settings(units = Units.IMPERIAL)), sampleFavorites)
         assertNotEquals(k1, imperial)
+
+        val joy = base.copy(mode = MoveMode.JOYSTICK, joystick = JoystickState(visible = true, speedKmh = 10.0, cruise = false))
+        val joyCruise = joy.copy(joystick = joy.joystick.copy(cruise = true))
+        assertNotEquals(
+            WidgetState.syncKey(joy, Prefs(), sampleFavorites),
+            WidgetState.syncKey(joyCruise, Prefs(), sampleFavorites),
+        )
     }
 }

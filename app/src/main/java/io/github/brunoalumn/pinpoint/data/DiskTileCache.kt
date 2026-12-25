@@ -56,7 +56,9 @@ class DiskTileCache(
         val bounded = newMaxBytes.coerceAtLeast(1L)
         val toDelete = ArrayList<File>()
         synchronized(this) {
+            val shrinking = bounded < limitBytes
             limitBytes = bounded
+            if (!shrinking && (!loaded || total <= limitBytes)) return
             ensureLoaded()
             evictToLimit(keepKey = null, out = toDelete)
         }

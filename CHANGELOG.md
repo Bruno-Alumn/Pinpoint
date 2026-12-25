@@ -2,6 +2,21 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.12.2
+
+Performance, battery efficiency, and edge-case reliability improvements across maps, offline downloads, elevation, widgets, and background mocking.
+
+### Battery & Performance
+- **Zero-cost widget sync when unused**: skipped background home-screen widget projection work and Binder IPC completely when no Pinpoint widget is pinned, while fixing Cruise Lock changes not updating pinned widgets live.
+- **Faster cold start for background triggers**: restored lazy disk tile-cache loading so routine alarms, widget actions, and Quick Settings taps no longer walk the tile cache directory on startup.
+- **Lower background CPU overhead**: moved foreground notification formatting off the main thread onto `Dispatchers.Default`, and eliminated redundant 25 m altitude lookup coroutines and early GPS wake pulses on GPX routes that already carry elevation.
+- **Snappier map panning, offline downloads & elevation profiles**: switched live tile fetching and offline downloads to cooperative socket cancellation so panning or cancelling aborts stale HTTP connections immediately; replaced 600-coroutine offline download fan-out with a fixed 4-worker pool and lightweight MVT protobuf validation; deduplicated and parallelized Terrarium tile fetches in `Elevation.enrichPath` (eliminating 48× redundant retries offline); and eliminated per-frame `Brush`/`Path` allocations during moving live-marker frames, profile scrubbing, and layer tile animations.
+
+### Reliability & Edge Cases
+- **Smarter offline download abort**: offline map downloads now detect connection drops mid-download after consecutive network failures instead of retrying hundreds of remaining tiles.
+- **Cache consistency**: clearing the Elevation or full map cache now also evicts in-memory decoded elevation tiles.
+- **Paused scrubber & multi-stop transit hardening**: scrubbing a paused route now publishes `0` speed cleanly instead of flashing a movement cone; multi-stop Transit now skips malformed itinerary timestamps safely and prefers transit rides over walk-only options; and storage corruption quarantine replaces any previous `.damaged` backup cleanly.
+
 ## 1.12.1
 
 UI/UX craft, fluid motion, visual polish, and foldable ergonomics across the app.

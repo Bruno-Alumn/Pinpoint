@@ -161,14 +161,27 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}" +
             departAt?.let { "&time=${Instant.ofEpochSecond(it / 1000)}" }.orEmpty()
 
-    private fun pickEarliestLeg(body: String, minStartEpochSec: Long?): Itinerary? =
-        JSON.decodeFromString<TransitAnswer>(body).itineraries
-            .filter { itinerary ->
-                itinerary.legs.isNotEmpty() &&
-                    itinerary.legs.all { it.mode in MODES } &&
-                    (minStartEpochSec == null || Instant.parse(itinerary.startTime).epochSecond >= minStartEpochSec - 60)
+    private fun pickEarliestLeg(body: String, minStartEpochSec: Long?): Itinerary? {
+        val candidates = JSON.decodeFromString<TransitAnswer>(body).itineraries.mapNotNull { itinerary ->
+            if (itinerary.legs.isEmpty() || !itinerary.legs.all { it.mode in MODES }) return@mapNotNull null
+            val startSec = try {
+                Instant.parse(itinerary.startTime).epochSecond
+            } catch (_: DateTimeException) {
+                return@mapNotNull null
             }
-            .minByOrNull { Instant.parse(it.endTime).epochSecond }
+            val endSec = try {
+                Instant.parse(itinerary.endTime).epochSecond
+            } catch (_: DateTimeException) {
+                return@mapNotNull null
+            }
+            if (minStartEpochSec != null && startSec < minStartEpochSec - 60) return@mapNotNull null
+            val hasRide = itinerary.legs.any { MODES[it.mode]?.isRide == true }
+            Triple(itinerary, endSec, hasRide)
+        }
+        // Prefer itineraries with an actual transit ride so walk-only options do not cause stitchTransit to drop the journey.
+        val preferred = candidates.filter { it.third }.ifEmpty { candidates }
+        return preferred.minByOrNull { it.second }?.first
+    }
 
     private fun profile(mode: DirectionsMode) = when (mode) {
         DirectionsMode.WALK -> TravelProfile.FOOT

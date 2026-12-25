@@ -12,16 +12,12 @@ import io.github.brunoalumn.pinpoint.net.HttpStatusException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -347,7 +343,7 @@ class OfflineTileDownloader(
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val concurrency: Int = 4,
     private val fetch: suspend (TileKey) -> ByteArray = { key ->
-        Http.getBlocking(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
+        Http.getCancellable(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
     },
     private val validate: (TileSource, ByteArray) -> Boolean = ::isValidTilePayload,
 ) {
@@ -409,26 +405,30 @@ class OfflineTileDownloader(
 
         return try {
             withContext(dispatcher) {
-                val permits = Semaphore(concurrency.coerceAtLeast(1))
+                val workerCount = min(concurrency.coerceAtLeast(1), tiles.size)
+                val cursor = AtomicInteger(0)
                 coroutineScope {
-                    tiles.map { tile ->
-                        async {
-                            permits.withPermit {
+                    repeat(workerCount) {
+                        launch {
+                            while (true) {
                                 coroutineContext.ensureActive()
-                                if (abortedOffline.get()) return@withPermit
+                                if (abortedOffline.get()) break
+                                val index = cursor.getAndIncrement()
+                                if (index >= tiles.size) break
+                                val tile = tiles[index]
                                 val age = disk.ageMs(tile.path)
                                 if (age != null && age < OfflineMapCache.FRESH_MS) {
                                     skipped.incrementAndGet()
                                     completed.incrementAndGet()
                                     maybeEmit()
-                                    return@withPermit
+                                    continue
                                 }
                                 var stored = false
                                 var notFound = false
                                 var networkError = false
                                 for (attempt in 0..1) {
                                     coroutineContext.ensureActive()
-                                    if (abortedOffline.get()) return@withPermit
+                                    if (abortedOffline.get()) break
                                     try {
                                         val bytes = fetch(tile)
                                         if (validate(tile.source, bytes)) {
@@ -453,11 +453,12 @@ class OfflineTileDownloader(
                                     }
                                     if (attempt == 0) delay(250L)
                                 }
+                                if (abortedOffline.get()) break
                                 if (notFound) {
                                     skipped.incrementAndGet()
                                 } else if (!stored) {
                                     failed.incrementAndGet()
-                                    if (networkError && downloaded.get() == 0 && consecutiveNetFailures.incrementAndGet() >= 6) {
+                                    if (networkError && consecutiveNetFailures.incrementAndGet() >= OFFLINE_ABORT_STREAK) {
                                         abortedOffline.set(true)
                                     }
                                 }
@@ -465,7 +466,7 @@ class OfflineTileDownloader(
                                 maybeEmit()
                             }
                         }
-                    }.awaitAll()
+                    }
                 }
             }
             snapshot(active = false).also(onProgress)
@@ -476,15 +477,12 @@ class OfflineTileDownloader(
     }
 
     companion object {
+        private const val OFFLINE_ABORT_STREAK = 6
+
         internal fun isValidTilePayload(source: TileSource, bytes: ByteArray): Boolean {
             if (bytes.isEmpty()) return false
             if (source.palette != null) {
-                return try {
-                    VectorTile.decode(bytes, Locale.getDefault().language)
-                    true
-                } catch (_: IllegalArgumentException) {
-                    false
-                }
+                return VectorTile.isValid(bytes)
             }
             // Raster tile: PNG, JPEG, or WebP magic signature.
             return isRasterImage(bytes)

@@ -1493,6 +1493,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             offlineJob?.cancel()
         }
         withContext(Dispatchers.IO) { graph.tileCache.clearPrefixes(bucket.prefixes) }
+        if (bucket == CacheBucket.ELEVATION) graph.elevation.clearMemory()
         if (bucket.layers.isNotEmpty()) {
             store.updatePrefs { prefs ->
                 prefs.copy(offlineRegions = prefs.offlineRegions.filterNot { it.layer in bucket.layers })
@@ -1506,6 +1507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun clearMapCache() {
         offlineJob?.cancel()
         withContext(Dispatchers.IO) { graph.tileCache.clear() }
+        graph.elevation.clearMemory()
         store.updatePrefs { it.copy(offlineRegions = emptyList()) }
         tiles.clearCache()
         cacheStats = CacheStats.EMPTY

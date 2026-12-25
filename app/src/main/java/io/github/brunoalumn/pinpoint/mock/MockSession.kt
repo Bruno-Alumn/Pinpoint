@@ -265,7 +265,7 @@ class MockSession {
                 name = status.route.name,
                 position = r.position,
                 bearing = r.bearing,
-                speedMps = r.speedMps,
+                speedMps = if (playing) r.speedMps else 0.0,
                 lingerAt = r.position.takeIf { r.finished && status.route.linger },
                 joystick = it.joystick.copy(cruise = false),
                 route = status.copy(
