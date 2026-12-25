@@ -139,7 +139,7 @@ fun PinpointUi(
                     when (screen) {
                         Screen.SEARCH -> SearchScreen(vm)
                         Screen.LIBRARY -> LibraryScreen(vm, settings.units)
-                        Screen.ROUTINE -> RoutineScreen(vm)
+                        Screen.ROUTINE -> RoutineScreen(vm, settings.units)
                         else -> SettingsScreen(vm, settings)
                     }
                 }

@@ -68,6 +68,25 @@ object Format {
         return String.format(Locale.ROOT, "%02d:%02d", normalized / 60, normalized % 60)
     }
 
+    /** Clock time at [epochMillis], with a "+Nd" suffix when it lands on a later calendar day than [referenceMillis]. */
+    fun clockTime(
+        epochMillis: Long,
+        referenceMillis: Long,
+        is24Hour: Boolean,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val ref = Instant.ofEpochMilli(referenceMillis).atZone(zone)
+        val at = Instant.ofEpochMilli(epochMillis).atZone(zone)
+        val time = if (is24Hour) {
+            CLOCK_24.format(at)
+        } else {
+            DateTimeFormatter.ofPattern("h:mm a", locale).format(at)
+        }
+        val dayDelta = ChronoUnit.DAYS.between(ref.toLocalDate(), at.toLocalDate())
+        return if (dayDelta > 0) "$time +${dayDelta}d" else time
+    }
+
     /** Clock time when a journey with [etaSeconds] left will arrive, e.g. "14:32" or "2:32 PM". */
     fun arrivalTime(
         etaSeconds: Double,
@@ -77,15 +96,7 @@ object Format {
         locale: Locale = Locale.getDefault(),
     ): String? {
         if (!etaSeconds.isFinite() || etaSeconds <= 0.0 || etaSeconds > MAX_ETA_SECONDS) return null
-        val start = Instant.ofEpochMilli(nowMillis).atZone(zone)
-        val eta = Instant.ofEpochMilli(nowMillis + (etaSeconds * 1000.0).roundToLong()).atZone(zone)
-        val time = if (is24Hour) {
-            CLOCK_24.format(eta)
-        } else {
-            DateTimeFormatter.ofPattern("h:mm a", locale).format(eta)
-        }
-        val dayDelta = ChronoUnit.DAYS.between(start.toLocalDate(), eta.toLocalDate())
-        return if (dayDelta > 0) "$time +${dayDelta}d" else time
+        return clockTime(nowMillis + (etaSeconds * 1000.0).roundToLong(), nowMillis, is24Hour, zone, locale)
     }
 
     /** Days of the week from 1 for Monday, such as "Weekdays" or "Mon, Wed". */

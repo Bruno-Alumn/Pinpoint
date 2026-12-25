@@ -2,6 +2,14 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.9.0
+
+Routine templates, one-tap duplication, and interactive dry-run timeline previews.
+
+- **Starter routine templates**: start faster with ready-made templates (*Workday commute*, *Workday + Gym*, *Weekend outing*, and *City walk loop*) right from **Library › Routines** or a blank Routine Editor. Templates automatically match your saved favorites and tags (such as `Home`, `Work`, `Food`, and `Errands`), highlight any remaining slots to pick, and fill repeated places like a return home in one tap.
+- **Duplicate routines**: copy any routine from its Library menu or directly inside the Routine Editor with automatic unique `(Copy)` naming, preserving steps while pausing any active schedule on the copy so alarms never collide.
+- **Dry-run timeline preview**: inspect an offline full-day timeline right inside the Routine Editor or from **Library › Routines › Preview timeline**—complete with arrival and departure clocks (12h/24h), estimated travel durations and distances (Metric/Imperial), stay and linger readouts, `Scheduled` vs `From now` switching, loop cycle totals, and Amber warnings whenever a step would arrive past its `Stay until` time.
+
 ## 1.8.0
 
 Interactive elevation and speed profile charts across Route Editor and Route Player.

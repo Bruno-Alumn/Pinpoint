@@ -511,6 +511,7 @@ object PinpointBackup {
             route = route,
             minutes = step.minutes.coerceIn(0, 24 * 60),
             until = step.until?.let { Math.floorMod(it, 24 * 60) },
+            hint = null,
         )
     }
 
