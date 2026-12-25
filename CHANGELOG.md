@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.6.0
+
+Multi-stop Directions across driving, walking, cycling, and public transport.
+
+- **Add intermediate stops**: tap **+ Add stop** in Directions to add up to 4 intermediate stops (6 waypoints total) by tapping the map, searching, or picking from Favorites, Recent, or your current location.
+- **Reorder, reverse & remove stops**: move any stop up or down, reverse the entire stop order in one tap, or remove a stop cleanly without losing the rest of your route.
+- **Multi-stop road & transit routing**: Drive, Walk, and Cycle routes thread continuously through every stop with realistic speeds and turns, while Transit chains timetables leg by leg with natural transfer waits.
+- **Numbered stop markers & adaptive layout**: origin ring, numbered Precision Teal intermediate stop badges, and destination marker appear on the map, with dynamic top-bar insets and smooth scrolling on phones and unfolded foldables.
+
 ## 1.5.0
 
 Favorite tags and instant filtering across Library and Search.

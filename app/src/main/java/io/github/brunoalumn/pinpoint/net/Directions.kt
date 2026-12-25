@@ -49,28 +49,46 @@ class Suggestion(
 }
 
 /**
- * Suggested routes between two places. Streets come from the same OSRM servers as road snapping,
+ * Suggested routes between two or more places. Streets come from the same OSRM servers as road snapping,
  * public transport from Transitous, which gathers the open timetables of agencies worldwide.
  */
 class Directions(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 20_000).decodeToString() }) {
 
     /** Best first, or empty when there is no way. Throws [IOException] when offline. */
-    suspend fun suggest(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long? = null): List<Suggestion> {
-        val url = when (mode) {
-            DirectionsMode.TRANSIT -> "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}" +
-                departAt?.let { "&time=${Instant.ofEpochSecond(it / 1000)}" }.orEmpty()
-            else -> "${RoutePlanner.server(profile(mode))}/${from.lng},${from.lat};${to.lng},${to.lat}" +
-                "?overview=full&geometries=geojson&alternatives=2&annotations=speed&steps=true"
+    suspend fun suggest(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long? = null): List<Suggestion> =
+        suggest(listOf(from, to), mode, departAt)
+
+    /** Best first across an ordered list of stops (origin, optional intermediate stops, destination). */
+    suspend fun suggest(waypoints: List<LatLng>, mode: DirectionsMode, departAt: Long? = null): List<Suggestion> {
+        if (waypoints.size < 2) return emptyList()
+        val stops = if (waypoints.size == 2) {
+            waypoints
+        } else {
+            val deduped = buildList {
+                for (p in waypoints) if (isEmpty() || Geo.distance(last(), p) >= 1.0) add(p)
+            }
+            if (deduped.size >= 2) deduped else listOf(waypoints.first(), waypoints.last())
         }
+        if (mode == DirectionsMode.TRANSIT) {
+            return if (stops.size == 2) {
+                suggestTransitPair(stops[0], stops[1], departAt)
+            } else {
+                suggestMultiStopTransit(stops, departAt)
+            }
+        }
+        val coords = stops.joinToString(";") { "${it.lng},${it.lat}" }
+        val alts = if (stops.size == 2) "&alternatives=2" else ""
+        val url = "${RoutePlanner.server(profile(mode))}/$coords" +
+            "?overview=full&geometries=geojson$alts&annotations=speed&steps=true"
         val body = try {
             fetch(url)
         } catch (e: HttpStatusException) {
-            // OSRM answers 400 when no road connects the two.
+            // OSRM answers 400 when no road connects the stops.
             if (e.code == 400) return emptyList() else throw e
         }
         return withContext(Dispatchers.Default) {
             try {
-                if (mode == DirectionsMode.TRANSIT) transit(body) else roads(body, mode)
+                roads(body, mode)
             } catch (e: SerializationException) {
                 throw IOException("Unexpected answer", e)
             } catch (e: DateTimeException) {
@@ -78,6 +96,79 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
             }
         }
     }
+
+    private suspend fun suggestTransitPair(from: LatLng, to: LatLng, departAt: Long?): List<Suggestion> {
+        val url = transitUrl(from, to, departAt)
+        val body = try {
+            fetch(url)
+        } catch (e: HttpStatusException) {
+            if (e.code == 400) return emptyList() else throw e
+        }
+        return withContext(Dispatchers.Default) {
+            try {
+                transit(body)
+            } catch (e: SerializationException) {
+                throw IOException("Unexpected answer", e)
+            } catch (e: DateTimeException) {
+                throw IOException("Unexpected answer", e)
+            }
+        }
+    }
+
+    /**
+     * Chains point-to-point Transitous queries across intermediate stops so each leg departs
+     * at or after the previous leg's arrival, then stitches them into one continuous timetable trip.
+     */
+    private suspend fun suggestMultiStopTransit(stops: List<LatLng>, departAt: Long?): List<Suggestion> {
+        val pairs = stops.zipWithNext().filter { (a, b) -> Geo.distance(a, b) >= 15.0 }
+        if (pairs.isEmpty()) return emptyList()
+        if (pairs.size == 1) return suggestTransitPair(pairs[0].first, pairs[0].second, departAt)
+
+        val chosen = ArrayList<Itinerary>(pairs.size)
+        var nextDepartMs = departAt
+        var minStartEpochSec: Long? = null
+        for ((from, to) in pairs) {
+            val body = try {
+                fetch(transitUrl(from, to, nextDepartMs))
+            } catch (e: HttpStatusException) {
+                if (e.code == 400) return emptyList() else throw e
+            }
+            val best = withContext(Dispatchers.Default) {
+                try {
+                    pickEarliestLeg(body, minStartEpochSec)
+                } catch (e: SerializationException) {
+                    throw IOException("Unexpected answer", e)
+                } catch (e: DateTimeException) {
+                    throw IOException("Unexpected answer", e)
+                }
+            } ?: return emptyList()
+            chosen += best
+            val endSec = Instant.parse(best.endTime).epochSecond
+            minStartEpochSec = endSec
+            nextDepartMs = endSec * 1000L
+        }
+
+        return withContext(Dispatchers.Default) {
+            try {
+                listOfNotNull(stitchTransit(chosen))
+            } catch (e: DateTimeException) {
+                throw IOException("Unexpected answer", e)
+            }
+        }
+    }
+
+    private fun transitUrl(from: LatLng, to: LatLng, departAt: Long?): String =
+        "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}" +
+            departAt?.let { "&time=${Instant.ofEpochSecond(it / 1000)}" }.orEmpty()
+
+    private fun pickEarliestLeg(body: String, minStartEpochSec: Long?): Itinerary? =
+        JSON.decodeFromString<TransitAnswer>(body).itineraries
+            .filter { itinerary ->
+                itinerary.legs.isNotEmpty() &&
+                    itinerary.legs.all { it.mode in MODES } &&
+                    (minStartEpochSec == null || Instant.parse(itinerary.startTime).epochSecond >= minStartEpochSec - 60)
+            }
+            .minByOrNull { Instant.parse(it.endTime).epochSecond }
 
     private fun profile(mode: DirectionsMode) = when (mode) {
         DirectionsMode.WALK -> TravelProfile.FOOT
@@ -98,7 +189,8 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
             val planned = TripBuilder().apply {
                 road(travel, points, route.legs.flatMap { it.annotation.speed }, junctions)
             }.build() ?: return@mapNotNull null
-            Suggestion(mode, planned, route.legs.firstOrNull()?.summary.orEmpty())
+            val summary = route.legs.map { it.summary }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" · ")
+            Suggestion(mode, planned, summary)
         }.sortedBy { it.seconds }
     }
 
@@ -109,42 +201,52 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         .distinctBy { s -> s.departs to s.planned.trip.legs.map { it.vehicle } }
         .take(4)
 
-    private fun journey(i: Itinerary): Suggestion? {
-        val start = Instant.parse(i.startTime)
+    private fun journey(i: Itinerary): Suggestion? = stitchTransit(listOf(i))
+
+    private fun stitchTransit(itineraries: List<Itinerary>): Suggestion? {
+        if (itineraries.isEmpty()) return null
+        val firstItinerary = itineraries.first()
+        val lastItinerary = itineraries.last()
+        val start = Instant.parse(firstItinerary.startTime)
         fun seconds(time: String) = (Instant.parse(time).epochSecond - start.epochSecond).toDouble()
         val builder = TripBuilder()
-        for (leg in i.legs) {
-            // A journey with a leg Pinpoint cannot travel, such as a flight, is left out.
-            val mode = MODES[leg.mode] ?: return null
-            val line = decode(leg.legGeometry.points, leg.legGeometry.precision).ifEmpty {
-                listOfNotNull(
-                    leg.from.point.takeIf { Geo.isValid(it.lat, it.lng) },
-                    leg.to.point.takeIf { Geo.isValid(it.lat, it.lng) },
+        for (itinerary in itineraries) {
+            for (leg in itinerary.legs) {
+                // A journey with a leg Pinpoint cannot travel, such as a flight, is left out.
+                val mode = MODES[leg.mode] ?: return null
+                val line = decode(leg.legGeometry.points, leg.legGeometry.precision).ifEmpty {
+                    listOfNotNull(
+                        leg.from.point.takeIf { Geo.isValid(it.lat, it.lng) },
+                        leg.to.point.takeIf { Geo.isValid(it.lat, it.lng) },
+                    )
+                }
+                if (line.size < 2) continue
+                val departs = seconds(leg.startTime)
+                val arrives = seconds(leg.endTime)
+                if (mode == TravelMode.WALK) {
+                    builder.walk(line, departs, arrives)
+                    continue
+                }
+                val calls = leg.intermediateStops.orEmpty().map {
+                    val arrival = seconds(it.arrival ?: it.departure ?: return null)
+                    Call(it.point.latLng, arrival, it.departure?.let(::seconds) ?: arrival)
+                }
+                val template = TripLeg(
+                    mode, 0, 0,
+                    line = leg.displayName ?: leg.routeShortName, towards = leg.headsign, board = leg.from.name, alight = leg.to.name,
+                    stops = calls.size + 1, color = leg.routeColor?.toIntOrNull(16), departs = clock(leg.startTime, leg.from.tz),
                 )
+                builder.ride(template, line, departs, arrives, calls)
             }
-            if (line.size < 2) continue
-            val departs = seconds(leg.startTime)
-            val arrives = seconds(leg.endTime)
-            if (mode == TravelMode.WALK) {
-                builder.walk(line, departs, arrives)
-                continue
-            }
-            val calls = leg.intermediateStops.orEmpty().map {
-                val arrival = seconds(it.arrival ?: it.departure ?: return null)
-                Call(it.point.latLng, arrival, it.departure?.let(::seconds) ?: arrival)
-            }
-            val template = TripLeg(
-                mode, 0, 0,
-                line = leg.displayName ?: leg.routeShortName, towards = leg.headsign, board = leg.from.name, alight = leg.to.name,
-                stops = calls.size + 1, color = leg.routeColor?.toIntOrNull(16), departs = clock(leg.startTime, leg.from.tz),
-            )
-            builder.ride(template, line, departs, arrives, calls)
         }
         val planned = builder.build() ?: return null
         if (planned.trip.legs.none { it.mode.isRide }) return null
+        val firstLeg = firstItinerary.legs.firstOrNull() ?: return null
+        val lastLeg = lastItinerary.legs.lastOrNull() ?: return null
         return Suggestion(
             DirectionsMode.TRANSIT, planned,
-            departs = clock(i.startTime, i.legs.first().from.tz), arrives = clock(i.endTime, i.legs.last().to.tz),
+            departs = clock(firstItinerary.startTime, firstLeg.from.tz),
+            arrives = clock(lastItinerary.endTime, lastLeg.to.tz),
             startsAt = start.toEpochMilli(),
         )
     }

@@ -43,7 +43,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 **Get there like a person would**
 
-- Suggested routes for driving, public transport, walking and cycling, with alternatives where they exist.
+- Suggested routes for driving, public transport, walking and cycling, with alternatives where they exist—and multi-stop support to add, reorder, or reverse intermediate stops along the way.
 - Drives follow the speed of each road, slow for corners and wait at some junctions.
 - Public transport follows real timetables: walk to the stop, wait, ride line by line, pause at every stop on the way.
 - **Linger** wanders around inside the building you picked, resting and moving, with the weaker signal a phone gets indoors.

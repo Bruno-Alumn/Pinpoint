@@ -245,16 +245,18 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
         // The map stays put when the keyboard of another screen opens on top of it.
         val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
         var panel by remember { mutableStateOf(0.dp) }
+        var topBarHeight by remember { mutableStateOf(TopBarHeight) }
         val panelWidth = if (wide) sidePaneWidth(maxWidth, hinge) - (if (hinge != null) start else 0.dp) else maxWidth - start - end - 24.dp
 
         // The crosshair glides with the panel instead of jumping when its height changes.
         val coverage = with(density) { (if (wide) bottom else panel + bottom + 12.dp).toPx() }
         val covered by animateFloatAsState(coverage, tween(220), label = "covered")
-        val settled by rememberUpdatedState(panel > 0.dp && covered == coverage)
+        val header = (if (vm.directionsOpen) topBarHeight.coerceAtLeast(directionsBarHeight(vm.waypoints.size)) else TopBarHeight) + 12.dp
+        val topTargetPx = with(density) { (if (wide) top else top + header).toPx() }
+        val topCovered by animateFloatAsState(topTargetPx, tween(220), label = "topCovered")
+        val settled by rememberUpdatedState(panel > 0.dp && covered == coverage && topCovered == topTargetPx)
         val left = with(density) { (if (wide) panelWidth + start + 24.dp else 0.dp).toPx() }
-        val header = (if (vm.directionsOpen) DirectionsBarHeight else TopBarHeight) + 12.dp
-        val topPx = with(density) { (if (wide) top else top + header).toPx() }
-        SideEffect { vm.map.insets(topPx, covered, left) }
+        SideEffect { vm.map.insets(topCovered, covered, left) }
         LaunchedEffect(vm.suggestion, vm.directionsOpen) {
             val shown = vm.suggestion?.takeIf { vm.directionsOpen } ?: return@LaunchedEffect
             // The list is about to change height. The room for the map is known once it settles.
@@ -282,7 +284,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                 path = path,
                 trip = if (vm.directionsOpen) vm.suggestion?.planned?.trip else if (activePath != null) chrome.routeTrip else vm.draft.trip,
                 alternatives = remember(options, vm.chosen) { options.filterIndexed { i, _ -> i != vm.chosen }.map { it.planned.path } },
-                ends = if (vm.directionsOpen) listOfNotNull(vm.ends.first?.at, vm.ends.second?.at) else emptyList(),
+                ends = if (vm.directionsOpen) DirectionsStops.mapMarkers(vm.waypoints) else emptyList(),
                 stops = if (vm.directionsOpen) emptyList() else if (activePath != null) chrome.routeStops.orEmpty() else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList(),
                 selectedStop = vm.selectedStop,
                 building = chrome.building,
@@ -305,6 +307,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
 
         val bar = Modifier.padding(start = start + 12.dp, end = end + 12.dp, top = top + 8.dp)
             .then(if (wide) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
+            .onSizeChanged { topBarHeight = with(density) { it.height.toDp() } }
         if (vm.directionsOpen) DirectionsBar(vm, bar) else TopMapBar(vm, bar)
 
         val showLivePill = chrome.active && vm.directionsOpen
@@ -391,7 +394,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                 .align(Alignment.BottomStart)
                 .padding(start = start + 12.dp, bottom = bottom + 12.dp)
                 .width(panelWidth)
-                .heightIn(max = maxHeight - top - bottom - if (wide) header + 24.dp else header + 116.dp)
+                .heightIn(max = (maxHeight - top - bottom - if (wide) header + 24.dp else header + 116.dp).coerceAtLeast(140.dp))
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {

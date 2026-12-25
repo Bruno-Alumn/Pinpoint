@@ -73,6 +73,13 @@ import kotlin.math.roundToInt
 @Immutable
 data class LiveMarker(val at: LatLng, val bearing: Double, val moving: Boolean, val paused: Boolean)
 
+@Immutable
+enum class DirectionMarkerKind { ORIGIN, STOP, DESTINATION }
+
+/** A directions endpoint or numbered intermediate stop on the map. */
+@Immutable
+data class DirectionMarker(val at: LatLng, val kind: DirectionMarkerKind, val stopNumber: Int = 0)
+
 /** What to draw on top of the tiles. */
 @Immutable
 data class MapMarkers(
@@ -85,8 +92,8 @@ data class MapMarkers(
     val trip: Trip? = null,
     /** Other ways to go, drawn faintly underneath. */
     val alternatives: List<List<RoutePoint>> = emptyList(),
-    /** Both ends of a suggested route. */
-    val ends: List<LatLng> = emptyList(),
+    /** Origin, numbered intermediate stops, and destination of a suggested route. */
+    val ends: List<DirectionMarker> = emptyList(),
     /** The outline of a building to highlight. */
     val building: List<LatLng> = emptyList(),
     /** Where the phone really is. */
@@ -225,7 +232,7 @@ fun MapView(
             drawBuilding(state, markers.building, style, paused = currentLive?.paused == true, scratch = scratch)
             for (line in lines) drawLine(state, line, style, scratch)
             markers.you?.let { drawYou(state, it, style, text, scratch) }
-            drawEnds(state, markers.ends, style)
+            drawEnds(state, markers.ends, style, text)
             drawStops(state, markers, style, text)
             currentLive?.let { drawLive(state, it, style, scratch) }
             scrubPreview()?.let { drawScrubPreview(state.toScreen(it), style, paused = currentLive?.paused == true, scratch = scratch) }
@@ -405,15 +412,29 @@ private fun DrawScope.drawBuilding(
     drawPath(path, color, style = scratch.buildingStroke)
 }
 
-/** Distinct origin (hollow Teal ring) vs destination (solid Teal badge) so route direction reads at a glance. */
-private fun DrawScope.drawEnds(state: MapState, ends: List<LatLng>, style: MapStyle) {
-    if (ends.isEmpty()) return
-    if (ends.size == 1) {
-        drawDestinationEnd(state.toScreen(ends[0]), style)
-        return
+/** Distinct origin (hollow Teal ring), numbered intermediate stops, and destination (solid Teal badge). */
+private fun DrawScope.drawEnds(state: MapState, ends: List<DirectionMarker>, style: MapStyle, text: TextMeasurer) {
+    for (marker in ends) {
+        val o = state.toScreen(marker.at)
+        if (o.x < -60 || o.y < -60 || o.x > size.width + 60 || o.y > size.height + 60) continue
+        when (marker.kind) {
+            DirectionMarkerKind.ORIGIN -> drawOriginEnd(o, style)
+            DirectionMarkerKind.STOP -> drawIntermediateEnd(o, marker.stopNumber, style, text)
+            DirectionMarkerKind.DESTINATION -> drawDestinationEnd(o, style)
+        }
     }
-    drawOriginEnd(state.toScreen(ends[0]), style)
-    drawDestinationEnd(state.toScreen(ends[1]), style)
+}
+
+private fun DrawScope.drawIntermediateEnd(o: Offset, number: Int, style: MapStyle, text: TextMeasurer) {
+    val r = 11.dp.toPx()
+    drawCircle(Color.Black.copy(alpha = 0.24f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, r, o)
+    drawCircle(style.stopFill, r - 2.dp.toPx(), o)
+    val label = text.measure(
+        number.toString(),
+        TextStyle(color = style.stopInk, fontSize = 11.sp, fontWeight = FontWeight.Bold).tabular,
+    )
+    drawText(label, topLeft = o - Offset(label.size.width / 2f, label.size.height / 2f))
 }
 
 private fun DrawScope.drawOriginEnd(o: Offset, style: MapStyle) {

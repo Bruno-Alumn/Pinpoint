@@ -103,17 +103,16 @@ internal fun resolveDirectionsEnds(
     currentEnds: Pair<Endpoint?, Endpoint?>,
     following: Boolean,
 ): Pair<Endpoint?, Endpoint?> {
-    val focusedLive = here != null && pin == null && following
-    if (tab == PanelTab.PIN && !focusedLive) {
-        val dest = pin?.let { Endpoint(it.name, it.at) } ?: Endpoint(favoriteAtCenter, mapCenter)
-        val origin = (here ?: currentEnds.first)?.takeIf { Geo.distance(it.at, dest.at) > 5.0 }
-        return origin to dest
-    }
-    if (here != null && (currentEnds.first == null || focusedLive)) {
-        val dest = currentEnds.second?.takeIf { Geo.distance(it.at, here.at) > 5.0 }
-        return here to dest
-    }
-    return currentEnds
+    val resolved = DirectionsStops.resolveOnOpen(
+        tab = tab,
+        pin = pin,
+        mapCenter = mapCenter,
+        favoriteAtCenter = favoriteAtCenter,
+        here = here,
+        current = listOf(currentEnds.first, currentEnds.second),
+        following = following,
+    )
+    return resolved.firstOrNull() to resolved.lastOrNull()
 }
 
 @Immutable
@@ -254,8 +253,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var directionsOpen by mutableStateOf(false)
         private set
-    /** Origin and destination. */
-    var ends by mutableStateOf<Pair<Endpoint?, Endpoint?>>(null to null)
+    /** Ordered directions waypoints: origin, optional intermediate stops, destination. */
+    var waypoints by mutableStateOf(DirectionsStops.default())
         private set
     var directionsMode by mutableStateOf(DirectionsMode.WALK)
         private set
@@ -280,7 +279,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var planJob: Job? = null
     private var searchJob: Job? = null
     private var nameJob: Job? = null
-    private var nameEndJob: Job? = null
     private var openJob: Job? = null
     private var directionsJob: Job? = null
     private var updateJob: Job? = null
@@ -288,7 +286,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var locateCancel: CancellationSignal? = null
     private var pendingInstallApk: File? = null
     private val updatePrefs by lazy { graph.getSharedPreferences("pinpoint_updates", android.content.Context.MODE_PRIVATE) }
-    private val answered = HashMap<DirectionsMode, List<Suggestion>>()
+    private val answered = object : LinkedHashMap<Pair<List<LatLng>, DirectionsMode>, List<Suggestion>>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Pair<List<LatLng>, DirectionsMode>, List<Suggestion>>) = size > 12
+    }
 
     val settings: Settings get() = store.prefs.value.settings
     fun updateSettings(change: (Settings) -> Settings) = store.updateSettings(change)
@@ -801,22 +801,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openDirections() {
         val mock = session.state.value
         val here = mock.position?.takeIf { mock.injecting }?.let { Endpoint(mock.name, it) }
-        val resolved = resolveDirectionsEnds(
+        val resolved = DirectionsStops.resolveOnOpen(
             tab = tab,
             pin = pin,
             mapCenter = map.center,
             favoriteAtCenter = store.favoriteAt(map.center)?.name,
             here = here,
-            currentEnds = ends,
+            current = waypoints,
             following = following,
         )
         choose(PanelTab.ROUTE)
         following = false
         directionsOpen = true
-        if (resolved != ends) {
-            placeEnds(resolved)
-            val dest = resolved.second
-            if (dest != null && dest.name == null) nameEnd(dest.at)
+        if (resolved != waypoints) {
+            placeWaypoints(resolved)
+            val dest = resolved.lastOrNull()
+            if (dest != null && dest.name == null) nameWaypoint(dest.at)
         }
     }
 
@@ -824,9 +824,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         directionsOpen = false
     }
 
-    fun pickEnd(origin: Boolean) {
-        pick(if (origin) "Choose where to start" else "Choose where to go") { setEnd(origin, it) }
+    fun pickWaypoint(index: Int) {
+        if (index !in waypoints.indices) return
+        pick(DirectionsStops.slotHint(index, waypoints.size)) { setWaypoint(index, it) }
     }
+
+    fun addDirectionsStop() {
+        val updated = DirectionsStops.addStop(waypoints)
+        if (updated != waypoints) placeWaypoints(updated)
+    }
+
+    fun removeDirectionsStop(index: Int) {
+        val updated = DirectionsStops.removeAt(waypoints, index)
+        if (updated != waypoints) placeWaypoints(updated)
+    }
+
+    fun moveDirectionsStop(fromIndex: Int, toIndex: Int) {
+        val updated = DirectionsStops.move(waypoints, fromIndex, toIndex)
+        if (updated != waypoints) placeWaypoints(updated)
+    }
+
+    fun reverseDirections() = placeWaypoints(DirectionsStops.reverse(waypoints))
 
     private fun pick(hint: String, onPick: (Endpoint) -> Unit) {
         picking = Picking(hint, screen, onPick)
@@ -841,7 +859,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startFrom(at: LatLng) {
-        if (directionsOpen) setEnd(origin = true, Endpoint(null, at))
+        if (directionsOpen) setWaypoint(0, Endpoint(null, at))
     }
 
     private val nextBackStep: MapBackStep?
@@ -862,36 +880,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** A tap on the map fills the first empty end, then moves the destination. */
-    fun tapEnd(at: LatLng) = setEnd(ends.first == null, Endpoint(store.favoriteAt(at)?.name, at))
-
-    fun swapEnds() = placeEnds(ends.second to ends.first)
-
-    private fun setEnd(origin: Boolean, end: Endpoint) {
-        directionsOpen = true
-        placeEnds(if (origin) end to ends.second else ends.first to end)
-        if (end.name == null) nameEnd(end.at)
+    /** A tap on the map fills the first empty waypoint slot, or moves the destination when all are filled. */
+    fun tapEnd(at: LatLng) {
+        val end = Endpoint(store.favoriteAt(at)?.name, at)
+        placeWaypoints(DirectionsStops.tapAt(waypoints, end))
+        if (end.name == null) nameWaypoint(at)
     }
 
-    private fun nameEnd(at: LatLng) {
-        nameEndJob?.cancel()
-        nameEndJob = viewModelScope.launch {
+    private fun setWaypoint(index: Int, end: Endpoint) {
+        directionsOpen = true
+        placeWaypoints(DirectionsStops.setAt(waypoints, index, end))
+        if (end.name == null) nameWaypoint(end.at)
+    }
+
+    private fun nameWaypoint(at: LatLng) {
+        viewModelScope.launch {
             delay(200)
             val found = graph.geocoder.nameOf(at) ?: return@launch
-            val (from, to) = ends
-            ends = from?.named(at, found) to to?.named(at, found)
+            waypoints = DirectionsStops.nameMatching(waypoints, at, found)
         }
     }
 
-    private fun Endpoint.named(at: LatLng, name: String) = if (this.at == at && this.name == null) copy(name = name) else this
-
-    private fun placeEnds(new: Pair<Endpoint?, Endpoint?>) {
-        val (from, to) = new
-        val fresh = (ends.first == null || ends.second == null) && from != null && to != null
-        ends = new
-        answered.clear()
-        if (fresh) directionsMode = if (Geo.distance(from.at, to.at) < 2_000) DirectionsMode.WALK else DirectionsMode.DRIVE
-        if (from == null || to == null) (from ?: to)?.let { map.flyTo(it.at, map.zoom.coerceAtLeast(14.0)) }
+    private fun placeWaypoints(new: List<Endpoint?>) {
+        val normalized = DirectionsStops.normalize(new)
+        val wasReady = DirectionsStops.readyCoords(waypoints) != null
+        val nowReady = DirectionsStops.readyCoords(normalized) != null
+        waypoints = normalized
+        if (!wasReady && nowReady) {
+            directionsMode = if (DirectionsStops.totalDirectMeters(normalized) < 2_000) DirectionsMode.WALK else DirectionsMode.DRIVE
+        }
+        val filled = normalized.filterNotNull()
+        if (!nowReady && filled.size == 1) {
+            map.flyTo(filled[0].at, map.zoom.coerceAtLeast(14.0))
+        }
         findDirections()
     }
 
@@ -904,19 +925,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         directionsJob?.cancel()
         chosen = 0
         val mode = directionsMode
-        val from = ends.first?.at
-        val to = ends.second?.at
-        if (from == null || to == null) {
+        val coords = DirectionsStops.readyCoords(waypoints)
+        if (coords == null) {
             directions = DirectionsState.Idle
             return
         }
-        answered[mode]?.let { return showDirections(it) }
+        val cacheKey = coords to mode
+        if (mode != DirectionsMode.TRANSIT) {
+            answered[cacheKey]?.let { return showDirections(it) }
+        }
         directions = DirectionsState.Loading
         directionsJob = viewModelScope.launch {
             try {
-                val found = graph.directions.suggest(from, to, mode)
+                val found = graph.directions.suggest(coords, mode)
                 // Departures go stale, so public transport is asked for afresh each time.
-                if (mode != DirectionsMode.TRANSIT) answered[mode] = found
+                if (mode != DirectionsMode.TRANSIT) answered[cacheKey] = found
                 showDirections(found)
             } catch (_: IOException) {
                 directions = DirectionsState.Offline
@@ -937,8 +960,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Loads the chosen suggestion as the current route, and sets off if [play]. */
     fun useSuggestion(play: Boolean) {
         val s = suggestion ?: return
-        val name = "${ends.first?.name ?: UNNAMED} to ${ends.second?.name ?: UNNAMED}"
-        openRoute(s.toRoute(name, ends.second?.name, draft.linger), play)
+        val name = DirectionsStops.routeName(waypoints, UNNAMED)
+        openRoute(s.toRoute(name, waypoints.lastOrNull()?.name, draft.linger), play)
     }
 
     // Routines
