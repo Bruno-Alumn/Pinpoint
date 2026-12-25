@@ -92,6 +92,7 @@ class PinpointBackupTest {
                 JoystickSpeedPreset("hatch", "Hatch", 9.5),
                 JoystickSpeedPreset("highway", "Highway", 110.0),
             ),
+            showFavoritesOnMap = false,
         )
 
         val doc = PinpointBackup.create(library, settings, appVersion = "1.7.0", exportedAt = 1_766_620_800_000L)

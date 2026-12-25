@@ -129,6 +129,8 @@ data class Settings(
     val mapCacheLimitMb: Int = 100,
     /** Custom quick-access speed presets shown on the floating joystick. */
     val joystickPresets: List<JoystickSpeedPreset> = JoystickSpeedPresets.DEFAULTS,
+    /** Show saved favorite places as tappable star pins on the map. */
+    val showFavoritesOnMap: Boolean = true,
 )
 
 /** How deeply to pre-cache tiles for a visible map area. */
