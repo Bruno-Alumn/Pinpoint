@@ -78,4 +78,24 @@ class MapStateTest {
         assertEquals(-0.2, MapState.wrap(0.8), 1e-9)
         assertEquals(0.2, MapState.wrap(-0.8), 1e-9)
     }
+
+    @Test
+    fun visibleBoundsReturnsNullBeforeLayoutAndRespectsInsetsAfterLayout() {
+        val state = MapState(CameraPosition(madrid, 14.0))
+        assertEquals(null, state.visibleBounds())
+
+        state.layout(IntSize(1080, 2400), density = 3f)
+        state.insets(top = 200f, bottom = 700f, left = 0f)
+        val phoneBounds = state.visibleBounds()
+        assertTrue(phoneBounds != null)
+        assertTrue(phoneBounds!!.rightX > phoneBounds.leftX)
+        assertTrue(phoneBounds.bottomY > phoneBounds.topY)
+        assertEquals(madrid.lat, phoneBounds.center.lat, 1e-5)
+        assertEquals(madrid.lng, phoneBounds.center.lng, 1e-5)
+
+        // Wide pane narrows visible width, shrinking leftX..rightX span.
+        state.insets(top = 100f, bottom = 100f, left = 450f)
+        val wideBounds = state.visibleBounds()!!
+        assertTrue((wideBounds.rightX - wideBounds.leftX) < (phoneBounds.rightX - phoneBounds.leftX))
+    }
 }

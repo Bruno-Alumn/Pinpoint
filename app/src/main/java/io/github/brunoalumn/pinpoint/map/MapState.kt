@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.IntSize
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Mercator
 import io.github.brunoalumn.pinpoint.data.CameraPosition
+import io.github.brunoalumn.pinpoint.data.OfflineBounds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -96,6 +97,32 @@ class MapState(initial: CameraPosition) {
     }
 
     fun metersPerPixel(): Double = Mercator.metersPerPixel(center.lat, worldPx)
+
+    /**
+     * Bounds of the visible unoccluded map viewport in Mercator unit-square coordinates,
+     * or null when the map has not been laid out yet.
+     */
+    fun visibleBounds(): OfflineBounds? {
+        if (size.width <= 0 || size.height <= 0) return null
+        val w = worldPx
+        if (!w.isFinite() || w <= 0.0) return null
+        val visibleWidth = max(size.width - insetLeft, size.width * 0.25f).coerceAtLeast(1f)
+        val visibleHeight = max(size.height - insetTop - insetBottom, size.height * 0.25f).coerceAtLeast(1f)
+        val halfW = (visibleWidth / 2.0) / w
+        val halfH = (visibleHeight / 2.0) / w
+        val leftX = cx - halfW
+        val rightX = cx + halfW
+        val topY = (cy - halfH).coerceIn(0.0, 1.0)
+        val bottomY = (cy + halfH).coerceIn(topY, 1.0)
+        return OfflineBounds(
+            leftX = leftX,
+            topY = topY,
+            rightX = rightX,
+            bottomY = bottomY,
+            center = center,
+            zoom = zoom,
+        )
+    }
 
     fun panBy(delta: Offset) {
         if (!delta.x.isFinite() || !delta.y.isFinite()) return

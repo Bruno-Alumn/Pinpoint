@@ -27,10 +27,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,9 +55,7 @@ import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 private const val SOURCE_URL = "https://github.com/Bruno-Alumn/Pinpoint"
@@ -72,6 +68,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
     val scope = rememberCoroutineScope()
     val allowed by vm.access.allowed.collectAsStateWithLifecycle()
     val library by vm.store.library.collectAsStateWithLifecycle()
+    val prefs by vm.store.prefs.collectAsStateWithLifecycle()
     val set = vm::updateSettings
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var pendingExportSelection by rememberSaveable(
@@ -210,12 +207,14 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 }
             }
 
-            Group("Storage") {
-                var bytes by remember { mutableLongStateOf(0L) }
-                LaunchedEffect(Unit) { bytes = withContext(Dispatchers.IO) { vm.mapCacheBytes() } }
-                TextRow("Map cache", "${Format.bytes(bytes)} of 30 MB") {
-                    AccentTextButton("Clear", { scope.launch { vm.clearMapCache(); bytes = 0 } }, bytes > 0)
-                }
+            Group("Storage & Offline Maps") {
+                StorageAndOfflineContent(
+                    vm = vm,
+                    settings = settings,
+                    regions = prefs.offlineRegions,
+                    onClearBucket = { bucket -> scope.launch { vm.clearCacheBucket(bucket) } },
+                    onClearAll = { scope.launch { vm.clearMapCache() } },
+                )
             }
 
             Group("About") {

@@ -9,6 +9,7 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Trip
+import io.github.brunoalumn.pinpoint.map.OfflineMapCache
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -520,6 +521,7 @@ object PinpointBackup {
         altitudeM = LocationFuzz.clampAltitude(settings.altitudeM),
         stillIntervalMs = STILL_INTERVALS_MS.minBy { abs(it - settings.stillIntervalMs) },
         movingIntervalMs = MOVING_INTERVALS_MS.minBy { abs(it - settings.movingIntervalMs) },
+        mapCacheLimitMb = OfflineMapCache.CACHE_LIMIT_OPTIONS_MB.minBy { abs(it - OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)) },
     )
 
     private fun deduplicateFavorites(places: List<Place>): List<Place> {

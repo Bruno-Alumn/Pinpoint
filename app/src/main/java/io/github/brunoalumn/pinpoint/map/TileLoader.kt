@@ -85,6 +85,13 @@ class TileLoader(private val disk: DiskTileCache) {
         return null
     }
 
+    /** Refreshes map state after offline tiles are written directly to disk. */
+    fun onDiskUpdated() {
+        missing.clear()
+        offline = false
+        arrivals++
+    }
+
     /** Clears in-memory tiles, decoded shapes, missing markers and in-flight work. */
     fun clearCache() {
         val toCancel = ArrayList<Job>(jobs.size + flights.size + refreshes.size).apply {

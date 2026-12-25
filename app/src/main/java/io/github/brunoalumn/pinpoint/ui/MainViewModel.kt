@@ -44,15 +44,24 @@ import io.github.brunoalumn.pinpoint.data.BackupDocument
 import io.github.brunoalumn.pinpoint.data.BackupException
 import io.github.brunoalumn.pinpoint.data.BackupMode
 import io.github.brunoalumn.pinpoint.data.BackupSelection
+import io.github.brunoalumn.pinpoint.data.CacheStats
 import io.github.brunoalumn.pinpoint.data.CameraPosition
 import io.github.brunoalumn.pinpoint.data.HistoryEntry
+import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.OfflineDetail
+import io.github.brunoalumn.pinpoint.data.OfflineRegion
 import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.PinpointBackup
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.TravelProfile
+import io.github.brunoalumn.pinpoint.map.CacheBucket
 import io.github.brunoalumn.pinpoint.map.MapState
+import io.github.brunoalumn.pinpoint.map.OfflineDownloadProgress
+import io.github.brunoalumn.pinpoint.map.OfflineMapCache
+import io.github.brunoalumn.pinpoint.map.OfflineRegionPlan
+import io.github.brunoalumn.pinpoint.map.OfflineRegionPlanner
 import io.github.brunoalumn.pinpoint.net.AppUpdater
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.ReleaseUpdate
@@ -302,6 +311,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var backupBusy by mutableStateOf(false)
         private set
 
+    /** Controls the Map Layers & Offline Download bottom sheet (also reachable from Settings). */
+    var layersSheetOpen by mutableStateOf(false)
+    var offlineDetail by mutableStateOf(OfflineDetail.STREETS)
+    var offlineDownload by mutableStateOf<OfflineDownloadProgress?>(null)
+        private set
+    var cacheStats by mutableStateOf(CacheStats.EMPTY)
+        private set
+
     val notices = Channel<Notice>(Channel.BUFFERED)
 
     private var planJob: Job? = null
@@ -311,6 +328,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var openJob: Job? = null
     private var directionsJob: Job? = null
     private var updateJob: Job? = null
+    private var offlineJob: Job? = null
     private var locateJob: Job? = null
     private var locateCancel: CancellationSignal? = null
     private var pendingInstallApk: File? = null
@@ -1314,9 +1332,177 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun mapCacheBytes(): Long = graph.tileCache.sizeBytes
 
-    suspend fun clearMapCache() {
-        withContext(Dispatchers.IO) { graph.tileCache.clear() }
+    fun refreshCacheStats() {
+        viewModelScope.launch {
+            cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+        }
+    }
+
+    fun updateMapCacheLimit(limitMb: Int) {
+        val clamped = OfflineMapCache.clampCacheLimitMb(limitMb)
+        updateSettings { it.copy(mapCacheLimitMb = clamped) }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { graph.tileCache.setMaxBytes(OfflineMapCache.limitBytes(clamped)) }
+            cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+        }
+    }
+
+    /** Jumps to the map and opens the Layers & Offline download sheet. */
+    fun openOfflineDownload() {
+        screen = Screen.MAP
+        layersSheetOpen = true
+        refreshCacheStats()
+    }
+
+    suspend fun planOfflineArea(layer: MapLayer, detail: OfflineDetail): OfflineRegionPlan? {
+        val bounds = map.visibleBounds() ?: return null
+        return withContext(Dispatchers.IO) {
+            OfflineRegionPlanner.plan(bounds, layer, detail, graph.tileCache)
+        }
+    }
+
+    fun startOfflineDownload(layer: MapLayer, detail: OfflineDetail) {
+        if (offlineJob?.isActive == true) return
+        val bounds = map.visibleBounds() ?: return
+        offlineJob = viewModelScope.launch {
+            val plan = withContext(Dispatchers.IO) {
+                OfflineRegionPlanner.plan(bounds, layer, detail, graph.tileCache)
+            }
+            if (plan.exceedsLimit) {
+                say("Zoom in closer or choose Overview (${plan.totalTiles} tiles)")
+                return@launch
+            }
+            if (plan.tiles.isEmpty()) return@launch
+            val fallbackName = Format.coordinates(bounds.center, digits = 3)
+            val initialName = store.favoriteAt(bounds.center)?.name ?: fallbackName
+            val resolvedNameJob = viewModelScope.launch {
+                val geoName = try {
+                    graph.geocoder.nameOf(bounds.center)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!geoName.isNullOrBlank()) {
+                    offlineDownload = offlineDownload?.copy(regionName = geoName)
+                }
+            }
+            try {
+                val result = graph.offlineDownloader.download(plan, initialName) { progress ->
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        val liveName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: progress.regionName
+                        offlineDownload = progress.copy(regionName = liveName)
+                    }
+                }
+                resolvedNameJob.join()
+                val finalName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: initialName
+                tiles.onDiskUpdated()
+                val (updatedStats, regionBytes) = withContext(Dispatchers.IO) {
+                    graph.tileCache.stats() to graph.tileCache.bytesOf(plan.tiles.map { it.path })
+                }
+                cacheStats = updatedStats
+                if (result.offlineAbort) {
+                    say("Offline — could not download tiles")
+                } else if (result.downloaded > 0 || result.skipped > 0) {
+                    val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
+                    recordOfflineRegion(
+                        OfflineRegion(
+                            id = java.util.UUID.randomUUID().toString(),
+                            name = finalName,
+                            layer = layer,
+                            detail = detail,
+                            bounds = bounds,
+                            minZoom = plan.minZoom,
+                            maxZoom = plan.maxZoom,
+                            tileCount = plan.totalTiles,
+                            bytes = savedBytes,
+                            savedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    when {
+                        result.downloaded == 0 && result.failed == 0 ->
+                            say("$finalName is already saved offline")
+                        result.failed > 0 ->
+                            say("Saved ${result.downloaded} tiles for $finalName (${result.failed} skipped)")
+                        else ->
+                            say("Saved $finalName offline (${Format.bytes(result.bytesDownloaded)})")
+                    }
+                } else {
+                    say("No tiles could be downloaded")
+                }
+            } catch (_: CancellationException) {
+                tiles.onDiskUpdated()
+                refreshCacheStats()
+                say("Offline download cancelled")
+            } finally {
+                resolvedNameJob.cancel()
+                offlineDownload = null
+            }
+        }
+    }
+
+    fun cancelOfflineDownload() {
+        offlineJob?.cancel()
+    }
+
+    private fun recordOfflineRegion(region: OfflineRegion) {
+        val bucket = OfflineMapCache.bucketFor(region.layer)
+        store.updatePrefs { prefs ->
+            // Replace any earlier saved region covering almost the same spot & layer bucket.
+            val kept = prefs.offlineRegions.filterNot { existing ->
+                OfflineMapCache.bucketFor(existing.layer) == bucket &&
+                    Geo.distance(existing.bounds.center, region.bounds.center) < 350.0 &&
+                    kotlin.math.abs(existing.bounds.zoom - region.bounds.zoom) < 1.2
+            }
+            prefs.copy(offlineRegions = (listOf(region) + kept).take(OfflineMapCache.MAX_SAVED_REGIONS))
+        }
+    }
+
+    fun focusOfflineRegion(region: OfflineRegion) {
+        screen = Screen.MAP
+        directionsOpen = false
+        following = false
+        if (region.layer == MapLayer.SATELLITE || region.layer == MapLayer.TERRAIN) {
+            updateSettings { it.copy(layer = region.layer) }
+        }
+        map.flyTo(region.bounds.center, region.bounds.zoom)
+    }
+
+    fun deleteOfflineRegion(id: String) {
+        val regions = store.prefs.value.offlineRegions
+        val target = regions.firstOrNull { it.id == id } ?: return
+        val remaining = regions.filterNot { it.id == id }
+        store.updatePrefs { it.copy(offlineRegions = remaining) }
+        viewModelScope.launch {
+            val removed = withContext(Dispatchers.IO) {
+                val unique = OfflineRegionPlanner.uniqueTilePaths(target, remaining)
+                graph.tileCache.remove(unique)
+            }
+            tiles.clearCache()
+            cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+            say(if (removed > 0) "Removed ${target.name} ($removed tiles freed)" else "Removed ${target.name}")
+        }
+    }
+
+    suspend fun clearCacheBucket(bucket: CacheBucket) {
+        if (offlineJob?.isActive == true && offlineDownload?.let { OfflineMapCache.bucketFor(it.layer) == bucket } == true) {
+            offlineJob?.cancel()
+        }
+        withContext(Dispatchers.IO) { graph.tileCache.clearPrefixes(bucket.prefixes) }
+        if (bucket.layers.isNotEmpty()) {
+            store.updatePrefs { prefs ->
+                prefs.copy(offlineRegions = prefs.offlineRegions.filterNot { it.layer in bucket.layers })
+            }
+        }
         tiles.clearCache()
+        cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+        say("${bucket.label} cache cleared")
+    }
+
+    suspend fun clearMapCache() {
+        offlineJob?.cancel()
+        withContext(Dispatchers.IO) { graph.tileCache.clear() }
+        store.updatePrefs { it.copy(offlineRegions = emptyList()) }
+        tiles.clearCache()
+        cacheStats = CacheStats.EMPTY
         say("Map cache cleared")
     }
 

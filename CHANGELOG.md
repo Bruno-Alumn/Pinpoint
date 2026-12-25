@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.10.0
+
+Offline map region pre-caching, live download progress, and configurable cache management.
+
+- **Download visible map area**: open the **Map layers** sheet (or **Settings › Storage & Offline Maps**) to pre-cache the current map view with a choice of **Overview**, **Streets**, or **Maximum** detail, live tile count and size estimates, and an inline progress card with one-tap cancellation.
+- **Shared Light & Dark vector tiles**: pre-caching Light or Dark maps stores shared vector tiles that work offline across both themes at crisp sharpness, while Satellite and Terrain download their respective imagery, label, and topographic tiles.
+- **Live floating download pill**: closing the Layers sheet while an offline download runs keeps it moving in the background with a compact progress pill on the map to reopen details or cancel.
+- **Cache size & saved areas management**: view per-layer storage usage (Vector map, Satellite, Terrain, Elevation), choose a cache limit (**50 MB**, **100 MB**, **250 MB**, or **500 MB**), clear individual layers or the full cache, and jump to or remove saved offline areas (automatically freeing tiles unique to that area).
+
 ## 1.9.0
 
 Routine templates, one-tap duplication, and interactive dry-run timeline previews.
