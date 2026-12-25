@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.13.0
+
+Interactive saved favorite pins directly on the map, with smart proximity clustering, zoom-aware labels, and map tag filtering.
+
+- **Tappable favorites on the map**: saved places now appear directly on the map as crisp warm-gold star badges across Light, Dark, Satellite, and Terrain layers—stepping aside automatically whenever an active pin, route stop, or Directions marker sits on the same spot.
+- **Smart clustering & zoom-aware name pills**: nearby favorites group cleanly into compact `★ N` cluster pills at wide zooms (tapping a cluster glides straight in to expand it), while street and neighborhood views reveal collision-avoided name pills without cluttering the map.
+- **One-tap actions in every mode**: tap a favorite star in **Pin** mode to select it with its name and tags ready to teleport or linger; tap it in **Route** editor to append a named stop; or tap it in **Directions** to set an origin, stop, or destination with zero geocoding delay.
+- **Map layers visibility & tag filtering**: toggle **Favorites on map** (persisted and included in JSON backups) or filter visible map pins by favorite tag right inside the **Map layers** sheet, with a one-tap dismissible filter pill on the map whenever a tag filter is active.
+
 ## 1.12.2
 
 Performance, battery efficiency, and edge-case reliability improvements across maps, offline downloads, elevation, widgets, and background mocking.

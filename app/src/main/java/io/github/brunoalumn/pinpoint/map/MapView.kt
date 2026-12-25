@@ -55,6 +55,7 @@ import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
 import io.github.brunoalumn.pinpoint.ui.theme.pinpointExtraColors
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
@@ -98,6 +99,8 @@ data class MapMarkers(
     val building: List<LatLng> = emptyList(),
     /** Where the phone really is. */
     val you: RealMarker? = null,
+    /** Saved favorite places rendered as tappable star markers on the map. */
+    val favorites: List<Place> = emptyList(),
 )
 
 /** The real position. It is not [live] while a mock position hides it, and then shows the last one known. */
@@ -130,6 +133,7 @@ private class MapStyle(layer: MapLayer) {
     val simulated: Color = extra.simulated
     val paused: Color = extra.paused
     val real: Color = extra.real
+    val favoriteFill: Color = if (onDark) Color(0xFFD69116) else Color(0xFFC27B00)
     val pillFill: Color = scheme.surfaceContainer.copy(alpha = if (satellite) 0.96f else 0.94f)
     val pillBorder: Color = scheme.outlineVariant
     val pillInk: Color = scheme.onSurface
@@ -214,7 +218,15 @@ fun MapView(
     val style = remember(layer) { MapStyle(layer) }
     val scratch = remember(density, style) { MarkerScratch(density, style) }
     val lines = remember(markers.path, markers.trip, markers.alternatives, style) { strokes(markers, style) }
-    val text = rememberTextMeasurer(cacheSize = 32)
+    val projectedFavorites = remember(markers.favorites) { FavoriteClusters.project(markers.favorites) }
+    val excludedFavoriteCoords = remember(markers.pin, markers.ends, markers.stops) {
+        buildList(markers.ends.size + markers.stops.size + 1) {
+            markers.pin?.let(::add)
+            for (end in markers.ends) add(end.at)
+            for (stop in markers.stops) add(stop.latLng)
+        }
+    }
+    val text = rememberTextMeasurer(cacheSize = 64)
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
     val srcRect = remember { Rect() }
     val dstRect = remember { Rect() }
@@ -267,6 +279,18 @@ fun MapView(
             val currentLive = live()
             drawBuilding(state, markers.building, style, paused = currentLive?.paused == true, scratch = scratch)
             for (line in lines) drawLine(state, line, style, scratch)
+            if (projectedFavorites.isNotEmpty()) {
+                val vp = FavoriteClusters.viewportOf(state, density)
+                if (vp != null) {
+                    val items = FavoriteClusters.layout(
+                        projected = projectedFavorites,
+                        viewport = vp,
+                        excluded = excludedFavoriteCoords,
+                        labelSuppressedAt = currentLive?.at,
+                    )
+                    drawFavorites(items, style, text, scratch)
+                }
+            }
             markers.you?.let { drawYou(state, it, style, text, scratch) }
             drawEnds(state, markers.ends, style, text)
             drawStops(state, markers, style, text)
@@ -584,6 +608,112 @@ private fun DrawScope.drawScrubPreview(o: Offset, style: MapStyle, paused: Boole
     drawCircle(Color.White, 10.5.dp.toPx(), o)
     drawCircle(accent, 8.dp.toPx(), o, style = scratch.scrubRing)
     drawCircle(accent, 3.25.dp.toPx(), o)
+}
+
+/** Five-point star centered at (0, 0) with unit outer radius, pre-built to avoid per-frame Path allocations. */
+private val StarShape = Path().apply {
+    val outer = 1f
+    val inner = 0.42f
+    for (i in 0 until 10) {
+        val angle = Math.toRadians(-90.0 + i * 36.0)
+        val r = if (i % 2 == 0) outer else inner
+        val px = (kotlin.math.cos(angle) * r).toFloat()
+        val py = (kotlin.math.sin(angle) * r).toFloat()
+        if (i == 0) moveTo(px, py) else lineTo(px, py)
+    }
+    close()
+}
+
+private fun DrawScope.drawFavorites(
+    items: List<FavoriteMapItem>,
+    style: MapStyle,
+    text: TextMeasurer,
+    scratch: MarkerScratch,
+) {
+    for (item in items) {
+        when (item) {
+            is FavoriteMapItem.Single -> drawFavoriteSingle(item, style, text, scratch)
+            is FavoriteMapItem.Cluster -> drawFavoriteCluster(item, style, text)
+        }
+    }
+}
+
+private fun DrawScope.drawFavoriteSingle(
+    item: FavoriteMapItem.Single,
+    style: MapStyle,
+    text: TextMeasurer,
+    scratch: MarkerScratch,
+) {
+    val o = Offset(item.x, item.y)
+    drawCircle(Color.Black.copy(alpha = 0.24f), 11.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+    drawCircle(Color.White, 10.5.dp.toPx(), o)
+    drawCircle(style.favoriteFill, 8.5.dp.toPx(), o)
+    val starScale = 5.4.dp.toPx()
+    translate(o.x, o.y) {
+        scale(starScale, Offset.Zero) {
+            drawPath(StarShape, Color.White)
+        }
+    }
+    if (item.showLabel) {
+        val label = text.measure(item.label, TextStyle(style.pillInk, 11.sp, FontWeight.Medium))
+        val padX = 7.dp.toPx()
+        val padY = 2.5.dp.toPx()
+        val boxW = label.size.width + padX * 2
+        val boxH = label.size.height + padY * 2
+        val corner = Offset(o.x - boxW / 2f, o.y + 13.dp.toPx())
+        val radius = CornerRadius(boxH / 2f)
+        drawRoundRect(style.pillFill, corner, Size(boxW, boxH), radius)
+        drawRoundRect(style.pillBorder, corner, Size(boxW, boxH), radius, style = scratch.thinStroke)
+        drawText(label, topLeft = corner + Offset(padX, padY))
+    }
+}
+
+private fun DrawScope.drawFavoriteCluster(
+    item: FavoriteMapItem.Cluster,
+    style: MapStyle,
+    text: TextMeasurer,
+) {
+    val o = Offset(item.x, item.y)
+    val countText = if (item.places.size > 99) "99+" else item.places.size.toString()
+    val measured = text.measure(
+        countText,
+        TextStyle(color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold).tabular,
+    )
+    val h = 23.dp.toPx()
+    val starR = 4.6.dp.toPx()
+    val padX = 8.dp.toPx()
+    val gap = 4.dp.toPx()
+    val w = (padX * 2 + starR * 2 + gap + measured.size.width).coerceAtLeast(36.dp.toPx())
+    val outerCorner = Offset(o.x - w / 2f, o.y - h / 2f)
+    val outerSize = Size(w, h)
+    val outerRadius = CornerRadius(h / 2f)
+    val shadowPad = 1.dp.toPx()
+    drawRoundRect(
+        Color.Black.copy(alpha = 0.26f),
+        outerCorner + Offset(-shadowPad, shadowPad),
+        Size(w + shadowPad * 2, h + shadowPad * 2),
+        CornerRadius((h + shadowPad * 2) / 2f),
+    )
+    drawRoundRect(Color.White, outerCorner, outerSize, outerRadius)
+    val border = 2.dp.toPx()
+    val innerSize = Size(w - border * 2, h - border * 2)
+    drawRoundRect(
+        style.favoriteFill,
+        outerCorner + Offset(border, border),
+        innerSize,
+        CornerRadius(innerSize.height / 2f),
+    )
+    val contentW = starR * 2 + gap + measured.size.width
+    val contentStartX = o.x - contentW / 2f
+    translate(contentStartX + starR, o.y) {
+        scale(starR, Offset.Zero) {
+            drawPath(StarShape, Color.White)
+        }
+    }
+    drawText(
+        measured,
+        topLeft = Offset(contentStartX + starR * 2 + gap, o.y - measured.size.height / 2f),
+    )
 }
 
 /** Precision Reticle Pin matching ic_launcher_foreground.xml: 32 wide, tip at (36, 56). */

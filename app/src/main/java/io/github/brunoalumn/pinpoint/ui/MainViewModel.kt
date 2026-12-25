@@ -313,6 +313,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Controls the Map Layers & Offline Download bottom sheet (also reachable from Settings). */
     var layersSheetOpen by mutableStateOf(false)
+    /** Optional tag filter restricting which saved favorite pins appear on the map (null = all). */
+    var mapFavoriteTag by mutableStateOf<String?>(null)
     var offlineDetail by mutableStateOf(OfflineDetail.STREETS)
     var offlineDownload by mutableStateOf<OfflineDownloadProgress?>(null)
         private set
@@ -447,6 +449,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dropPinAt(at: LatLng) = dropPin(at, null)
+
+    /** Selects a saved favorite tapped directly on the map without moving the camera unexpectedly. */
+    fun selectFavoriteOnMap(place: Place) {
+        following = false
+        dropPin(place.at, place.name)
+    }
+
+    /** Smoothly zooms into a tapped favorite cluster so individual places separate cleanly. */
+    fun expandFavoriteCluster(places: List<Place>) {
+        if (places.isEmpty()) return
+        following = false
+        if (map.zoom >= 16.5) {
+            val first = places[0].at
+            val refX = io.github.brunoalumn.pinpoint.core.Mercator.x(first.lng)
+            var sumDx = 0.0
+            var sumY = 0.0
+            for (p in places) {
+                sumDx += io.github.brunoalumn.pinpoint.map.MapState.wrap(
+                    io.github.brunoalumn.pinpoint.core.Mercator.x(p.at.lng) - refX,
+                )
+                sumY += io.github.brunoalumn.pinpoint.core.Mercator.y(p.at.lat)
+            }
+            val center = io.github.brunoalumn.pinpoint.core.Mercator.toLatLng(
+                refX + sumDx / places.size,
+                (sumY / places.size).coerceIn(0.0, 1.0),
+            )
+            map.flyTo(center, (map.zoom + 1.8).coerceAtMost(18.5))
+        } else {
+            map.fit(places.map { it.at })
+        }
+    }
 
     private fun dropPin(at: LatLng, name: String?) {
         pin = Pin(at, name ?: store.favoriteAt(at)?.name)
@@ -659,10 +692,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val routeActive: Boolean get() = session.state.value.route != null
 
-    fun addStop(at: LatLng) {
+    fun addStop(at: LatLng, name: String? = null) {
         if (routeActive) return
         selectedStop = null
-        editDraft { it.copy(stops = it.stops + at.toRoutePoint()) }
+        editDraft { it.copy(stops = it.stops + at.toRoutePoint(name)) }
     }
 
     /** Adds where you are now as the next stop, and brings it into view. */
@@ -1015,8 +1048,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** A tap on the map fills the first empty waypoint slot, or moves the destination when all are filled. */
-    fun tapEnd(at: LatLng) {
-        val end = Endpoint(store.favoriteAt(at)?.name, at)
+    fun tapEnd(at: LatLng, name: String? = null) {
+        val end = Endpoint(name ?: store.favoriteAt(at)?.name, at)
         placeWaypoints(DirectionsStops.tapAt(waypoints, end))
         if (end.name == null) nameWaypoint(at)
     }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,17 +36,20 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -104,9 +108,14 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Trip
+import io.github.brunoalumn.pinpoint.data.FavoriteTagFilter
+import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.map.FavoriteClusters
+import io.github.brunoalumn.pinpoint.map.FavoriteMapItem
 import io.github.brunoalumn.pinpoint.map.LiveMarker
 import io.github.brunoalumn.pinpoint.map.MapGestureListener
 import io.github.brunoalumn.pinpoint.map.MapMarkers
@@ -220,23 +229,82 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         }
     }
 
+    val favorites by remember(vm) {
+        vm.store.library.map { it.favorites }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(vm) { vm.store.library.value.favorites })
+    val reconciledMapTag = remember(favorites, vm.mapFavoriteTag) {
+        val current = vm.mapFavoriteTag ?: return@remember null
+        val reconciled = LibraryFilter.reconcileFilter(favorites, FavoriteTagFilter.Tag(current))
+        (reconciled as? FavoriteTagFilter.Tag)?.name
+    }
+    LaunchedEffect(reconciledMapTag) {
+        if (vm.mapFavoriteTag != reconciledMapTag) vm.mapFavoriteTag = reconciledMapTag
+    }
+    val shownFavorites = remember(favorites, settings.showFavoritesOnMap, reconciledMapTag) {
+        if (!settings.showFavoritesOnMap) emptyList()
+        else if (reconciledMapTag == null) favorites
+        else LibraryFilter.filterFavorites(favorites, "", FavoriteTagFilter.Tag(reconciledMapTag))
+    }
+    val projectedFavorites = remember(shownFavorites) { FavoriteClusters.project(shownFavorites) }
+    val directionEnds = if (vm.directionsOpen) DirectionsStops.mapMarkers(vm.waypoints) else emptyList()
+    val shownStops = if (vm.directionsOpen) emptyList()
+        else if (chrome.routePath != null) chrome.routeStops.orEmpty()
+        else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList()
+    val activePin = vm.pin?.at?.takeIf { vm.tab == PanelTab.PIN }
+    val excludedFavoriteCoords = remember(activePin, directionEnds, shownStops) {
+        buildList(directionEnds.size + shownStops.size + 1) {
+            activePin?.let(::add)
+            for (e in directionEnds) add(e.at)
+            for (s in shownStops) add(s.latLng)
+        }
+    }
+    val latestProjected = rememberUpdatedState(projectedFavorites)
+    val latestExcluded = rememberUpdatedState(excludedFavoriteCoords)
+
     val stopReach = with(density) { 24.dp.toPx() }
-    val listener = remember(vm) {
+    val listener = remember(vm, density) {
         object : MapGestureListener {
             private fun stopAt(at: Offset): Int? = vm.draft.stops.indices
                 .map { it to (vm.map.toScreen(vm.draft.stops[it].latLng) - at).getDistance() }
                 .filter { it.second < stopReach }.minByOrNull { it.second }?.first
 
+            private fun favoriteAt(at: Offset): FavoriteMapItem? {
+                val projected = latestProjected.value
+                if (projected.isEmpty()) return null
+                val vp = FavoriteClusters.viewportOf(vm.map, density.density) ?: return null
+                val items = FavoriteClusters.layout(projected, vp, latestExcluded.value)
+                return FavoriteClusters.hitTest(items, at.x, at.y, stopReach)
+            }
+
+            private fun handleFavorite(item: FavoriteMapItem, onSingle: (Place) -> Unit) {
+                when (item) {
+                    is FavoriteMapItem.Single -> onSingle(item.place)
+                    is FavoriteMapItem.Cluster -> {
+                        if (FavoriteClusters.isInseparable(item.places)) onSingle(item.places.first())
+                        else vm.expandFavoriteCluster(item.places)
+                    }
+                }
+            }
+
             private val editing get() = !vm.directionsOpen && vm.tab == PanelTab.ROUTE && vm.session.state.value.route == null
 
             override fun onTap(at: Offset) {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                if (vm.directionsOpen) return vm.tapEnd(vm.map.toLatLng(at))
+                if (vm.directionsOpen) {
+                    favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.tapEnd(place.at, place.name) } }
+                    return vm.tapEnd(vm.map.toLatLng(at))
+                }
                 val hit = if (editing) stopAt(at) else null
                 when {
                     hit != null -> vm.selectStop(hit)
-                    editing -> vm.addStop(vm.map.toLatLng(at))
-                    vm.tab == PanelTab.PIN -> vm.dropPinAt(vm.map.toLatLng(at))
+                    editing -> {
+                        favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.addStop(place.at, place.name) } }
+                        vm.addStop(vm.map.toLatLng(at))
+                    }
+                    vm.tab == PanelTab.PIN -> {
+                        favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.selectFavoriteOnMap(place) } }
+                        vm.dropPinAt(vm.map.toLatLng(at))
+                    }
                 }
             }
 
@@ -303,13 +371,14 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 path = path,
                 trip = if (vm.directionsOpen) vm.suggestion?.planned?.trip else if (activePath != null) chrome.routeTrip else vm.draft.trip,
                 alternatives = remember(options, vm.chosen) { options.filterIndexed { i, _ -> i != vm.chosen }.map { it.planned.path } },
-                ends = if (vm.directionsOpen) DirectionsStops.mapMarkers(vm.waypoints) else emptyList(),
-                stops = if (vm.directionsOpen) emptyList() else if (activePath != null) chrome.routeStops.orEmpty() else if (vm.tab == PanelTab.ROUTE) vm.draft.stops else emptyList(),
+                ends = directionEnds,
+                stops = shownStops,
                 selectedStop = vm.selectedStop,
                 building = chrome.building,
-                pin = vm.pin?.at?.takeIf { vm.tab == PanelTab.PIN },
+                pin = activePin,
                 crosshair = vm.tab == PanelTab.PIN && vm.pin == null && !vm.following,
                 you = real?.let { RealMarker(it.at, it.accuracyM, live = !chrome.injecting) },
+                favorites = shownFavorites,
             ),
             live = { live.value },
             scrubPreview = { vm.scrubPreview },
@@ -360,6 +429,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                     )
                 }
             }
+            val activeMapTag = reconciledMapTag?.takeIf { settings.showFavoritesOnMap }
+            AnimatedVisibility(activeMapTag != null, enter = PinpointMotion.pillEnter, exit = PinpointMotion.pillExit) {
+                activeMapTag?.let { tag ->
+                    FavoriteTagFilterPill(
+                        tag = tag,
+                        count = shownFavorites.size,
+                        onClear = { vm.mapFavoriteTag = null },
+                    )
+                }
+            }
             AnimatedVisibility(vm.tiles.offline, enter = PinpointMotion.pillEnter, exit = PinpointMotion.pillExit) {
                 Panel(shape = CircleShape) {
                     Text(
@@ -383,7 +462,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                     Icons.Rounded.Layers,
                     "Map layers & offline map",
                     { vm.layersSheetOpen = true },
-                    on = vm.offlineDownload?.active == true,
+                    on = vm.offlineDownload?.active == true || (settings.showFavoritesOnMap && reconciledMapTag != null),
                     activeTint = MaterialTheme.colorScheme.primary,
                 )
                 HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
@@ -451,8 +530,12 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         selected = settings.layer,
         activeLayer = layer,
         settings = settings,
+        favorites = favorites,
+        activeTag = reconciledMapTag,
         onDismiss = { vm.layersSheetOpen = false },
         onSelect = { choice -> vm.updateSettings { it.copy(layer = choice) } },
+        onToggleFavorites = { on -> vm.updateSettings { it.copy(showFavoritesOnMap = on) } },
+        onSelectTag = { tag -> vm.mapFavoriteTag = tag },
         onManageCache = {
             vm.layersSheetOpen = false
             vm.screen = Screen.SETTINGS
@@ -602,6 +685,32 @@ private fun TopIconPill(icon: ImageVector, label: String, onClick: () -> Unit) =
     }
 }
 
+@Composable
+private fun FavoriteTagFilterPill(tag: String, count: Int, onClear: () -> Unit) = Panel(shape = CircleShape) {
+    Row(
+        Modifier
+            .clickable(role = Role.Button, onClickLabel = "Clear favorite tag filter", onClick = onClear)
+            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(Icons.Rounded.Star, null, Modifier.size(14.dp), tint = MaterialTheme.extra.star)
+        Text(
+            "$tag · $count",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Icon(
+            Icons.Rounded.Close,
+            "Clear tag filter",
+            Modifier.size(15.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LayerSheet(
@@ -609,11 +718,20 @@ private fun LayerSheet(
     selected: MapLayer?,
     activeLayer: MapLayer,
     settings: Settings,
+    favorites: List<Place>,
+    activeTag: String?,
     onDismiss: () -> Unit,
     onSelect: (MapLayer?) -> Unit,
+    onToggleFavorites: (Boolean) -> Unit,
+    onSelectTag: (String?) -> Unit,
     onManageCache: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val tagSummaries = remember(favorites) { LibraryFilter.collectTags(favorites) }
+    val filteredCount = remember(favorites, activeTag) {
+        if (activeTag == null) favorites.size
+        else LibraryFilter.filterFavorites(favorites, "", FavoriteTagFilter.Tag(activeTag)).size
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -633,12 +751,60 @@ private fun LayerSheet(
             }
             Text(
                 "Auto follows your light or dark theme.",
-                Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             HorizontalDivider(
-                Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp),
+                Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            val favDetail = when {
+                favorites.isEmpty() -> "Save places to see tappable stars on the map"
+                !settings.showFavoritesOnMap -> "Hidden · ${favorites.size} saved"
+                activeTag != null -> "Showing $filteredCount tagged $activeTag"
+                else -> "Showing ${favorites.size} saved ${if (favorites.size == 1) "place" else "places"}"
+            }
+            PinpointSwitchRow(
+                title = "Favorites on map",
+                checked = settings.showFavoritesOnMap,
+                onCheckedChange = onToggleFavorites,
+                detail = favDetail,
+                horizontalPadding = 20.dp,
+            )
+            AnimatedVisibility(
+                visible = settings.showFavoritesOnMap && tagSummaries.isNotEmpty(),
+                enter = PinpointMotion.expandEnter,
+                exit = PinpointMotion.expandExit,
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .selectableGroup()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    PinpointChip(
+                        label = "All · ${favorites.size}",
+                        selected = activeTag == null,
+                        onClick = { onSelectTag(null) },
+                        role = Role.RadioButton,
+                    )
+                    for (summary in tagSummaries) {
+                        val on = activeTag?.equals(summary.tag, ignoreCase = true) == true
+                        PinpointChip(
+                            label = "${summary.tag} · ${summary.count}",
+                            selected = on,
+                            onClick = { onSelectTag(if (on) null else summary.tag) },
+                            role = Role.RadioButton,
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(
+                Modifier.padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 16.dp),
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
             OfflineAreaSheetSection(
