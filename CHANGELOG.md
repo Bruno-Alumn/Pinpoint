@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.8.0
+
+Interactive elevation and speed profile charts across Route Editor and Route Player.
+
+- **Elevation & speed profile charts**: inspect climb, descent, altitude range, average/peak speed, and stops on a clean interactive chart right inside the Route Editor and Route Player.
+- **Drag or tap to inspect & scrub**: drag along the chart in the Route Editor to inspect elevation, speed, distance, and highlight the exact point on the map; drag or tap in the Route Player to scrub playback live alongside the map target ring (including Loop and Ping-pong routes).
+- **Automatic GPX & terrain elevation**: imported GPX tracks with recorded elevation open their elevation chart immediately, while hand-drawn and Directions routes fetch cached terrain elevation on demand with graceful offline fallback to the speed profile.
+- **Realistic speed visualization**: realistic driving, cycling, walking, and transit trips display speed curves with corner slowdowns and stop markers along the baseline, adapting automatically to Metric or Imperial units and light/dark themes.
+
 ## 1.7.0
 
 Full Pinpoint backup and restore to portable JSON files.

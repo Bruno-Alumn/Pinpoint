@@ -294,6 +294,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             ),
             live = { live.value },
             scrubPreview = { vm.scrubPreview },
+            scrubPlanning = { chrome.routePath == null },
             listener = listener,
             // A layer of its own, so the glass reuses the drawn map instead of drawing it again.
             modifier = Modifier.fillMaxSize().layerBackdrop(glass).graphicsLayer(),

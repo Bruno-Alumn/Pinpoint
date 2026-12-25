@@ -18,7 +18,25 @@ class MapNavigationLogicTest {
     fun backStepCollapsesRouteOptionsFirstThenStepsOutInOrder() {
         assertEquals(
             MapBackStep.CLOSE_ROUTE_OPTIONS,
-            nextMapBackStep(routeOptionsOpen = true, directionsOpen = true, hasSelectedStop = true, tab = PanelTab.ROUTE, hasPin = true),
+            nextMapBackStep(
+                routeOptionsOpen = true,
+                directionsOpen = true,
+                hasSelectedStop = true,
+                tab = PanelTab.ROUTE,
+                hasPin = true,
+                routeProfileOpen = true,
+            ),
+        )
+        assertEquals(
+            MapBackStep.CLOSE_ROUTE_PROFILE,
+            nextMapBackStep(
+                routeOptionsOpen = false,
+                directionsOpen = true,
+                hasSelectedStop = true,
+                tab = PanelTab.ROUTE,
+                hasPin = true,
+                routeProfileOpen = true,
+            ),
         )
         assertEquals(
             MapBackStep.CLOSE_DIRECTIONS,
