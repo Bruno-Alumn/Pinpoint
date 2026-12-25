@@ -40,6 +40,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 - See your real location as a blue dot, unmistakably separated from the orange mock signal and teal planning routes.
 - Switch between a clean light or dark map, satellite and terrain. Tiles you have seen stay available offline.
 - Organize favorites with tags, filter Library tabs instantly (by name, tag, or coordinates), search saved places offline, and toggle the last place from a Quick Settings tile.
+- Back up and restore your favorites, saved routes, routines, and settings as a portable JSON file in **Settings › Backup**, with safe merge or replace preview and one-tap undo.
 
 **Get there like a person would**
 

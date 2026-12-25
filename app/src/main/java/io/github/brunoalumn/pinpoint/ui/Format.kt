@@ -103,6 +103,16 @@ object Format {
 
     fun bytes(b: Long): String = String.format(Locale.getDefault(), "%.1f MB", b.coerceAtLeast(0L) / 1024.0 / 1024.0)
 
+    fun backupDate(
+        epochMillis: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        locale: Locale = Locale.getDefault(),
+    ): String? {
+        if (epochMillis <= 0L) return null
+        val zoned = Instant.ofEpochMilli(epochMillis).atZone(zone)
+        return DateTimeFormatter.ofPattern("MMM d, yyyy", locale).format(zoned)
+    }
+
     private fun scaled(v: Double) = when {
         v < 10 -> String.format(Locale.getDefault(), "%.2f", v)
         v < 100 -> String.format(Locale.getDefault(), "%.1f", v)

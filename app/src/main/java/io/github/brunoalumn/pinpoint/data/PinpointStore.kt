@@ -145,6 +145,33 @@ class PinpointStore(
         lib.copy(history = (lib.history + entries).distinctBy { it.id }.sortedByDescending { it.usedAt }.take(MAX_HISTORY))
     }
 
+    // Backup
+
+    /**
+     * Applies a backup document across library and settings, returning the computed plan
+     * alongside a snapshot of the previous state for one-tap undo.
+     */
+    fun applyBackup(
+        backup: BackupDocument,
+        selection: BackupSelection,
+        mode: BackupMode,
+    ): Pair<BackupPlan, BackupSnapshot> {
+        val (plan, snapshot) = libraryFile.updateReturning { prevLibrary ->
+            val prevSettings = prefs.value.settings
+            val computed = PinpointBackup.plan(prevLibrary, prevSettings, backup, selection, mode, newId)
+            computed.library to (computed to BackupSnapshot(prevLibrary, prevSettings))
+        }
+        if (plan.settings != snapshot.settings) {
+            prefsFile.update { it.copy(settings = plan.settings) }
+        }
+        return plan to snapshot
+    }
+
+    fun restoreSnapshot(snapshot: BackupSnapshot) {
+        libraryFile.update { snapshot.library }
+        prefsFile.update { it.copy(settings = snapshot.settings) }
+    }
+
     // Preferences
 
     fun updatePrefs(change: (Prefs) -> Prefs) = prefsFile.update(change)

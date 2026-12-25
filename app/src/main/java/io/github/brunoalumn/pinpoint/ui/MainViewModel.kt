@@ -19,6 +19,7 @@ import androidx.core.location.LocationCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.brunoalumn.pinpoint.BuildConfig
 import io.github.brunoalumn.pinpoint.app
 import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.auto.Step
@@ -35,9 +36,14 @@ import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Timeline
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
+import io.github.brunoalumn.pinpoint.data.BackupDocument
+import io.github.brunoalumn.pinpoint.data.BackupException
+import io.github.brunoalumn.pinpoint.data.BackupMode
+import io.github.brunoalumn.pinpoint.data.BackupSelection
 import io.github.brunoalumn.pinpoint.data.CameraPosition
 import io.github.brunoalumn.pinpoint.data.HistoryEntry
 import io.github.brunoalumn.pinpoint.data.Pace
+import io.github.brunoalumn.pinpoint.data.PinpointBackup
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
@@ -274,6 +280,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
 
+    /** Parsed backup waiting for confirmation in the Restore dialog. */
+    var pendingBackup by mutableStateOf<BackupDocument?>(null)
+        private set
+    var backupBusy by mutableStateOf(false)
+        private set
+
     val notices = Channel<Notice>(Channel.BUFFERED)
 
     private var planJob: Job? = null
@@ -335,7 +347,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onIntent(intent: Intent) {
         val file = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
         if (file != null) {
-            importGpx(file)
+            val isJson = intent.type?.contains("json", ignoreCase = true) == true ||
+                file.toString().endsWith(".json", ignoreCase = true)
+            if (isJson) loadBackup(file) else importGpx(file)
             return
         }
         val text = when (intent.action) {
@@ -1059,6 +1073,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             say("The file could not be saved")
         } catch (_: SecurityException) {
             say("The file could not be saved")
+        }
+    }
+
+    // Backup & Restore
+
+    fun exportBackup(uri: Uri, selection: BackupSelection) = viewModelScope.launch {
+        if (backupBusy) return@launch
+        backupBusy = true
+        try {
+            val doc = PinpointBackup.create(
+                library = store.library.value,
+                settings = settings,
+                appVersion = BuildConfig.VERSION_NAME,
+                selection = selection,
+            )
+            val encoded = PinpointBackup.encode(doc)
+            withContext(Dispatchers.IO) {
+                graph.contentResolver.openOutputStream(uri, "wt")?.use {
+                    it.write(encoded.toByteArray(Charsets.UTF_8))
+                } ?: throw IOException()
+            }
+            say("Backup exported (${PinpointBackup.documentSummary(doc)})")
+        } catch (_: IOException) {
+            say("The backup file could not be saved")
+        } catch (_: SecurityException) {
+            say("The backup file could not be saved")
+        } finally {
+            backupBusy = false
+        }
+    }
+
+    fun loadBackup(uri: Uri) = viewModelScope.launch {
+        if (backupBusy) return@launch
+        backupBusy = true
+        try {
+            val doc = withContext(Dispatchers.IO) {
+                graph.contentResolver.openInputStream(uri)?.use(PinpointBackup::parse) ?: throw IOException()
+            }
+            pendingBackup = doc
+        } catch (e: BackupException) {
+            say(e.message ?: "This file is not a valid Pinpoint backup")
+        } catch (_: IOException) {
+            say("This file could not be read")
+        } catch (_: SecurityException) {
+            say("This file could not be read")
+        } finally {
+            backupBusy = false
+        }
+    }
+
+    fun dismissPendingBackup() {
+        pendingBackup = null
+    }
+
+    fun applyPendingBackup(selection: BackupSelection, mode: BackupMode) {
+        val doc = pendingBackup ?: return
+        pendingBackup = null
+        val (plan, snapshot) = store.applyBackup(doc, selection, mode)
+        val activeRoutineId = runner.status.value?.routine?.id
+        if (activeRoutineId != null && plan.library.routines.none { it.id == activeRoutineId }) {
+            runner.cancel()
+        }
+        if (plan.hasChanges) {
+            say(plan.appliedNotice(), "Undo") {
+                store.restoreSnapshot(snapshot)
+                say("Restore undone")
+            }
+        } else {
+            say(plan.appliedNotice())
         }
     }
 
