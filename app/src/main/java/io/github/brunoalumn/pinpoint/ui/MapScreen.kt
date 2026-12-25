@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -49,6 +50,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
@@ -175,7 +177,6 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     val chrome by remember(vm) {
         vm.session.state.map(MapChromeState::from).distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialMapChrome(vm) })
-    var layersOpen by remember { mutableStateOf(false) }
 
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     LaunchedEffect(chrome.active) {
@@ -324,6 +325,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             AnimatedVisibility(showLivePill) {
                 LiveDirectionsPill(vm, settings.units)
             }
+            val activeDownload = vm.offlineDownload?.takeIf { it.active && !vm.layersSheetOpen }
+            AnimatedVisibility(activeDownload != null) {
+                activeDownload?.let { progress ->
+                    OfflineDownloadPill(
+                        progress = progress,
+                        onClick = { vm.layersSheetOpen = true },
+                        onCancel = vm::cancelOfflineDownload,
+                    )
+                }
+            }
             AnimatedVisibility(vm.tiles.offline) {
                 Panel(shape = CircleShape) {
                     Text(
@@ -343,7 +354,13 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             shape = RoundedCornerShape(24.dp),
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                MapButton(Icons.Rounded.Layers, "Map layers", { layersOpen = true })
+                MapButton(
+                    Icons.Rounded.Layers,
+                    "Map layers & offline map",
+                    { vm.layersSheetOpen = true },
+                    on = vm.offlineDownload?.active == true,
+                    activeTint = MaterialTheme.colorScheme.primary,
+                )
                 HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 MapButton(
                     Icons.Rounded.SportsEsports,
@@ -403,9 +420,18 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
         }
     } }
 
-    if (layersOpen) LayerSheet(settings.layer, onDismiss = { layersOpen = false }) { choice ->
-        vm.updateSettings { it.copy(layer = choice) }
-    }
+    if (vm.layersSheetOpen) LayerSheet(
+        vm = vm,
+        selected = settings.layer,
+        activeLayer = layer,
+        settings = settings,
+        onDismiss = { vm.layersSheetOpen = false },
+        onSelect = { choice -> vm.updateSettings { it.copy(layer = choice) } },
+        onManageCache = {
+            vm.layersSheetOpen = false
+            vm.screen = Screen.SETTINGS
+        },
+    )
     if (vm.askOverlay) AlertDialog(
         onDismissRequest = { vm.askOverlay = false },
         shape = MaterialTheme.shapes.large,
@@ -537,28 +563,50 @@ private fun TopIconPill(icon: ImageVector, label: String, onClick: () -> Unit) =
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LayerSheet(selected: MapLayer?, onDismiss: () -> Unit, onSelect: (MapLayer?) -> Unit) {
+private fun LayerSheet(
+    vm: MainViewModel,
+    selected: MapLayer?,
+    activeLayer: MapLayer,
+    settings: Settings,
+    onDismiss: () -> Unit,
+    onSelect: (MapLayer?) -> Unit,
+    onManageCache: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         sheetMaxWidth = 520.dp,
         shape = MaterialTheme.shapes.extraLarge,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
-            MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
+        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
+            Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
+                MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
+            }
+            Text(
+                "Auto follows your light or dark theme.",
+                Modifier.padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            HorizontalDivider(
+                Modifier.padding(horizontal = 20.dp).padding(bottom = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+            OfflineAreaSheetSection(
+                vm = vm,
+                activeLayer = activeLayer,
+                settings = settings,
+                onManageCache = onManageCache,
+            )
         }
-        Text(
-            "Auto follows your light or dark theme.",
-            Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 

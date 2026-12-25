@@ -7,6 +7,8 @@ import io.github.brunoalumn.pinpoint.auto.RoutineRunner
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.RealLocation
+import io.github.brunoalumn.pinpoint.map.OfflineMapCache
+import io.github.brunoalumn.pinpoint.map.OfflineTileDownloader
 import io.github.brunoalumn.pinpoint.map.TileLoader
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockController
@@ -42,8 +44,11 @@ class PinpointApp : Application() {
     val controller by lazy { MockController(this, session, store, access) { runner.cancel() } }
     val automation by lazy { Automation(this) }
     val runner by lazy { RoutineRunner(automation, scope) }
-    val tileCache by lazy { DiskTileCache(File(cacheDir, "tiles")) }
+    val tileCache by lazy {
+        DiskTileCache(File(cacheDir, "tiles"), maxBytes = OfflineMapCache.limitBytes(store.prefs.value.settings.mapCacheLimitMb))
+    }
     val tiles by lazy { TileLoader(tileCache) }
+    val offlineDownloader by lazy { OfflineTileDownloader(tileCache) }
     val elevation by lazy { Elevation(this, tileCache) }
     val geocoder by lazy { Geocoder() }
     val planner by lazy { RoutePlanner() }
@@ -58,6 +63,11 @@ class PinpointApp : Application() {
         }
         scope.launch {
             store.library.map { it.routines }.distinctUntilChanged().collect(automation::schedule)
+        }
+        scope.launch(Dispatchers.IO) {
+            store.prefs.map { it.settings.mapCacheLimitMb }.distinctUntilChanged().collect { limitMb ->
+                tileCache.setMaxBytes(OfflineMapCache.limitBytes(limitMb))
+            }
         }
     }
 }

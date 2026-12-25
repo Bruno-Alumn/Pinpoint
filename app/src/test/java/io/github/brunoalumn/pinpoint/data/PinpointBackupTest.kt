@@ -86,6 +86,7 @@ class PinpointBackupTest {
             movingIntervalMs = 200L,
             commands = true,
             autoCheckUpdates = false,
+            mapCacheLimitMb = 250,
         )
 
         val doc = PinpointBackup.create(library, settings, appVersion = "1.7.0", exportedAt = 1_766_620_800_000L)

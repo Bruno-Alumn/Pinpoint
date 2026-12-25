@@ -116,6 +116,48 @@ data class Settings(
     val commands: Boolean = false,
     /** Check GitHub Releases quietly once a day. */
     val autoCheckUpdates: Boolean = true,
+    /** Maximum disk space reserved for cached map and elevation tiles, in megabytes. */
+    val mapCacheLimitMb: Int = 100,
+)
+
+/** How deeply to pre-cache tiles for a visible map area. */
+@Immutable
+@Serializable
+enum class OfflineDetail(val label: String) {
+    OVERVIEW("Overview"),
+    STREETS("Streets"),
+    MAX("Maximum"),
+}
+
+/**
+ * Visible map viewport in unit-square Web Mercator coordinates ([0, 1] vertically;
+ * horizontally unwrapped so [rightX] >= [leftX] even across the antimeridian).
+ */
+@Immutable
+@Serializable
+data class OfflineBounds(
+    val leftX: Double,
+    val topY: Double,
+    val rightX: Double,
+    val bottomY: Double,
+    val center: LatLng,
+    val zoom: Double,
+)
+
+/** Metadata for a map area the user pre-cached for offline viewing. */
+@Immutable
+@Serializable
+data class OfflineRegion(
+    val id: String,
+    val name: String,
+    val layer: MapLayer,
+    val detail: OfflineDetail,
+    val bounds: OfflineBounds,
+    val minZoom: Int,
+    val maxZoom: Int,
+    val tileCount: Int,
+    val bytes: Long,
+    val savedAt: Long,
 )
 
 @Immutable
@@ -144,4 +186,5 @@ data class Prefs(
     /** Whether the location permission has been asked for once. After that only a tap on "My location" asks. */
     val askedLocation: Boolean = false,
     val joystick: JoystickPrefs = JoystickPrefs(),
+    val offlineRegions: List<OfflineRegion> = emptyList(),
 )

@@ -1,0 +1,324 @@
+package io.github.brunoalumn.pinpoint.map
+
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.Mercator
+import io.github.brunoalumn.pinpoint.data.DiskTileCache
+import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.OfflineBounds
+import io.github.brunoalumn.pinpoint.data.OfflineDetail
+import io.github.brunoalumn.pinpoint.data.OfflineRegion
+import io.github.brunoalumn.pinpoint.net.HttpStatusException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class OfflineMapCacheTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val madrid = LatLng(40.4168, -3.7038)
+
+    private fun boundsAround(center: LatLng, zoom: Double, halfSpan: Double = 0.0005): OfflineBounds {
+        val cx = Mercator.x(center.lng)
+        val cy = Mercator.y(center.lat)
+        return OfflineBounds(
+            leftX = cx - halfSpan,
+            topY = (cy - halfSpan).coerceIn(0.0, 1.0),
+            rightX = cx + halfSpan,
+            bottomY = (cy + halfSpan).coerceIn(0.0, 1.0),
+            center = center,
+            zoom = zoom,
+        )
+    }
+
+    private fun pngHeaderBytes(size: Int = 64): ByteArray = ByteArray(size).also {
+        it[0] = 0x89.toByte()
+        it[1] = 0x50
+        it[2] = 0x4E
+        it[3] = 0x47
+    }
+
+    @Test
+    fun lightAndDarkLayersShareVectorTilePathsAndDeduplicateDeepLevels() {
+        val bounds = boundsAround(madrid, zoom = 16.0, halfSpan = 0.0001)
+        val light = OfflineRegionPlanner.plan(bounds, MapLayer.STANDARD, OfflineDetail.MAX)
+        val dark = OfflineRegionPlanner.plan(bounds, MapLayer.DARK, OfflineDetail.MAX)
+
+        assertFalse(light.exceedsLimit)
+        assertTrue(light.coversBothLightAndDark)
+        assertTrue(dark.coversBothLightAndDark)
+        assertEquals(light.tiles.map { it.path }, dark.tiles.map { it.path })
+        assertTrue(light.tiles.all { it.z <= TileSource.CLEAN_LIGHT.deepest })
+        assertTrue(light.tiles.all { it.path.startsWith("clean/") })
+        assertEquals(light.tiles.size, light.tiles.map { it.path }.distinct().size)
+    }
+
+    @Test
+    fun satelliteIncludesImageryAndLabelsWhileTerrainUsesTopo() {
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
+        val sat = OfflineRegionPlanner.plan(bounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW)
+        val topo = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
+
+        assertFalse(sat.exceedsLimit)
+        assertTrue(sat.tiles.any { it.source == TileSource.IMAGERY })
+        assertTrue(sat.tiles.any { it.source == TileSource.IMAGERY_LABELS })
+        assertFalse(sat.coversBothLightAndDark)
+
+        assertFalse(topo.exceedsLimit)
+        assertTrue(topo.tiles.all { it.source == TileSource.TOPO })
+        assertTrue(topo.tiles.all { it.path.startsWith("topo/") })
+    }
+
+    @Test
+    fun planAccountsForFreshCachedTilesAndReDownloadsStaleTiles() {
+        val now = AtomicLong(1_000_000L)
+        val cache = DiskTileCache(folder.newFolder("cache"), maxBytes = 10L * 1024 * 1024, clock = now::get)
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
+
+        val initial = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertEquals(0, initial.alreadyCached)
+        assertEquals(initial.totalTiles, initial.toDownload)
+        assertTrue(initial.estimatedDownloadBytes > 0L)
+
+        // Cache half the tiles as fresh.
+        val cachedHalf = initial.tiles.take(initial.tiles.size / 2)
+        for (tile in cachedHalf) cache.put(tile.path, pngHeaderBytes(128))
+
+        val mid = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertEquals(cachedHalf.size, mid.alreadyCached)
+        assertEquals(initial.totalTiles - cachedHalf.size, mid.toDownload)
+        assertTrue(mid.estimatedDownloadBytes < initial.estimatedDownloadBytes)
+
+        // Advance clock past FRESH_MS: previously cached tiles now need refresh.
+        now.addAndGet(OfflineMapCache.FRESH_MS + 1_000L)
+        val stale = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertEquals(0, stale.alreadyCached)
+        assertEquals(initial.totalTiles, stale.toDownload)
+    }
+
+    @Test
+    fun hugeZoomedOutAreaExceedsLimitWithoutMaterializingTiles() {
+        val wide = OfflineBounds(
+            leftX = 0.1,
+            topY = 0.2,
+            rightX = 0.8,
+            bottomY = 0.7,
+            center = LatLng(10.0, 0.0),
+            zoom = 4.0,
+        )
+        val plan = OfflineRegionPlanner.plan(wide, MapLayer.STANDARD, OfflineDetail.STREETS)
+        assertTrue(plan.exceedsLimit)
+        assertTrue(plan.totalTiles > plan.maxAllowedTiles)
+        assertTrue(plan.tiles.isEmpty())
+    }
+
+    @Test
+    fun antimeridianBoundsWrapTileXIntoValidRange() {
+        val bounds = OfflineBounds(
+            leftX = 0.9998,
+            topY = 0.45,
+            rightX = 1.0002,
+            bottomY = 0.4504,
+            center = LatLng(17.0, 179.99),
+            zoom = 13.0,
+        )
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
+        assertFalse(plan.exceedsLimit)
+        assertTrue(plan.tiles.isNotEmpty())
+        for (tile in plan.tiles) {
+            val n = 1 shl tile.z
+            assertTrue("x=${tile.x} out of 0 until $n", tile.x in 0 until n)
+            assertTrue("y=${tile.y} out of 0 until $n", tile.y in 0 until n)
+        }
+    }
+
+    @Test
+    fun uniqueTilePathsPreservesSharedTilesWithOverlappingRegion() {
+        val b1 = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
+        val b2 = boundsAround(LatLng(40.422, -3.7038), zoom = 14.0, halfSpan = 0.0001)
+        val p1 = OfflineRegionPlanner.plan(b1, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
+        val p2 = OfflineRegionPlanner.plan(b2, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
+
+        val r1 = OfflineRegion("r1", "A", MapLayer.TERRAIN, OfflineDetail.OVERVIEW, b1, p1.minZoom, p1.maxZoom, p1.totalTiles, 100L, 1L)
+        val r2 = OfflineRegion("r2", "B", MapLayer.TERRAIN, OfflineDetail.OVERVIEW, b2, p2.minZoom, p2.maxZoom, p2.totalTiles, 100L, 2L)
+
+        val paths1 = p1.tiles.map { it.path }.toSet()
+        val paths2 = p2.tiles.map { it.path }.toSet()
+        val unique = OfflineRegionPlanner.uniqueTilePaths(r1, listOf(r2))
+
+        assertEquals(paths1 - paths2, unique)
+        // Deleting r1 when identical r1Copy exists deletes zero tiles.
+        val r1Copy = r1.copy(id = "r1-copy")
+        assertTrue(OfflineRegionPlanner.uniqueTilePaths(r1, listOf(r1Copy)).isEmpty())
+    }
+
+    @Test
+    fun downloaderStoresTilesSkipsCachedHandles404AndRetriesTransientIoError() = runTest {
+        val cache = DiskTileCache(folder.newFolder("dl"), maxBytes = 10L * 1024 * 1024)
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertTrue(plan.tiles.size >= 3)
+
+        // Pre-populate tile[0] so it is skipped.
+        cache.put(plan.tiles[0].path, pngHeaderBytes(80))
+        val attemptsForRetryTile = AtomicInteger(0)
+        val retryTarget = plan.tiles[1].path
+        val notFoundTarget = plan.tiles[2].path
+
+        val downloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.Unconfined,
+            concurrency = 2,
+            fetch = { key ->
+                when (key.path) {
+                    notFoundTarget -> throw HttpStatusException(404)
+                    retryTarget -> {
+                        if (attemptsForRetryTile.getAndIncrement() == 0) throw IOException("transient")
+                        pngHeaderBytes(120)
+                    }
+                    else -> pngHeaderBytes(100)
+                }
+            },
+        )
+
+        val updates = ArrayList<OfflineDownloadProgress>()
+        val final = downloader.download(plan, "Madrid") { updates += it }
+
+        assertFalse(final.active)
+        assertFalse(final.offlineAbort)
+        assertEquals(plan.tiles.size, final.completed)
+        assertEquals(0, final.failed)
+        // tile[0] cached + tile[2] 404 => 2 skipped
+        assertEquals(2, final.skipped)
+        assertEquals(plan.tiles.size - 2, final.downloaded)
+        assertEquals(2, attemptsForRetryTile.get())
+        assertTrue(cache.contains(retryTarget))
+        assertFalse(cache.contains(notFoundTarget))
+        assertTrue(updates.isNotEmpty())
+        assertTrue(final.bytesDownloaded > 0L)
+    }
+
+    @Test
+    fun downloaderAbortsEarlyWhenOfflineAndRejectsCorruptPayloads() = runTest {
+        val cache = DiskTileCache(folder.newFolder("offline"), maxBytes = 10L * 1024 * 1024)
+        val bounds = boundsAround(madrid, zoom = 12.0, halfSpan = 0.0004)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertFalse(plan.exceedsLimit)
+        assertTrue("expected >= 10 tiles, got ${plan.tiles.size}", plan.tiles.size >= 10)
+
+        val calls = AtomicInteger(0)
+        val offlineDownloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.Unconfined,
+            concurrency = 1,
+            fetch = {
+                calls.incrementAndGet()
+                throw IOException("no network")
+            },
+        )
+        val result = offlineDownloader.download(plan, "Offline") {}
+        assertTrue(result.offlineAbort)
+        assertEquals(0, result.downloaded)
+        assertTrue("should stop early rather than fetching all ${plan.tiles.size} tiles", calls.get() < plan.tiles.size * 2)
+
+        // Corrupt raster bytes must not be stored.
+        val tinyBounds = boundsAround(madrid, zoom = 15.0, halfSpan = 0.00001)
+        val tinyPlan = OfflineRegionPlanner.plan(tinyBounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        val corruptDownloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.Unconfined,
+            concurrency = 1,
+            fetch = { "<html>error</html>".toByteArray() },
+        )
+        val corruptResult = corruptDownloader.download(tinyPlan, "Corrupt") {}
+        assertEquals(0, corruptResult.downloaded)
+        assertEquals(tinyPlan.tiles.size, corruptResult.failed)
+        assertEquals(0L, cache.sizeBytes)
+    }
+
+    @Test
+    fun downloaderSupportsCooperativeCancellation() = runBlocking {
+        val cache = DiskTileCache(folder.newFolder("cancel"), maxBytes = 10L * 1024 * 1024)
+        val bounds = boundsAround(madrid, zoom = 12.0, halfSpan = 0.0004)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertFalse(plan.exceedsLimit)
+        var cancelledSeen = false
+        val started = CompletableDeferred<Unit>()
+        val downloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.IO,
+            concurrency = 1,
+            fetch = {
+                started.complete(Unit)
+                kotlinx.coroutines.delay(5_000)
+                pngHeaderBytes(64)
+            },
+        )
+        val job = launch {
+            try {
+                downloader.download(plan, "Cancel") {}
+            } catch (_: CancellationException) {
+                cancelledSeen = true
+            }
+        }
+        started.await()
+        job.cancel()
+        job.join()
+        assertTrue(cancelledSeen)
+    }
+
+    @Test
+    fun diskTileCacheStatsResizeAndSelectiveRemovalWorkAccurately() {
+        val dir = folder.newFolder("stats")
+        val cache = DiskTileCache(dir, maxBytes = 1000L)
+        cache.put("clean/12/1/1", ByteArray(200) { 1 })
+        cache.put("clean/12/1/2", ByteArray(200) { 2 })
+        cache.put("imagery/12/1/1", ByteArray(150) { 3 })
+        cache.put("imagery-labels/12/1/1", ByteArray(50) { 4 })
+        cache.put("topo/12/1/1", ByteArray(100) { 5 })
+        cache.put("elevation/12/1/1", ByteArray(100) { 6 })
+
+        val stats = cache.stats()
+        assertEquals(800L, stats.totalBytes)
+        assertEquals(6, stats.tileCount)
+        assertEquals(400L, CacheBucket.VECTOR.bytesIn(stats))
+        assertEquals(2, CacheBucket.VECTOR.countIn(stats))
+        assertEquals(200L, CacheBucket.SATELLITE.bytesIn(stats))
+        assertEquals(2, CacheBucket.SATELLITE.countIn(stats))
+        assertEquals(100L, CacheBucket.TERRAIN.bytesIn(stats))
+        assertEquals(100L, CacheBucket.ELEVATION.bytesIn(stats))
+        assertEquals(400L, cache.bytesOf(listOf("clean/12/1/1", "clean/12/1/2", "missing/0/0/0")))
+
+        // Remove one specific key.
+        assertEquals(1, cache.remove(listOf("clean/12/1/1", "nonexistent/0/0/0")))
+        assertFalse(cache.contains("clean/12/1/1"))
+        assertTrue(cache.contains("clean/12/1/2"))
+        assertEquals(600L, cache.sizeBytes)
+
+        // Clear Satellite bucket prefixes only.
+        assertEquals(2, cache.clearPrefixes(CacheBucket.SATELLITE.prefixes))
+        assertEquals(0L, CacheBucket.SATELLITE.bytesIn(cache.stats()))
+        assertFalse(File(dir, "imagery").exists())
+        assertEquals(400L, cache.sizeBytes)
+
+        // Shrinking maxBytes immediately evicts least-recently-used tiles.
+        cache.setMaxBytes(250L)
+        assertTrue(cache.sizeBytes <= 250L)
+        assertNotNull(cache.get("elevation/12/1/1"))
+        assertNull(cache.get("clean/12/1/2"))
+    }
+}

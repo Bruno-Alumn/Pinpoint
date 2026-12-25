@@ -38,7 +38,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 - Search by name or address, tap **Paste** for copied coordinates or links, or share a place from Google Maps directly to Pinpoint.
 - See your real location as a blue dot, unmistakably separated from the orange mock signal and teal planning routes.
-- Switch between a clean light or dark map, satellite and terrain. Tiles you have seen stay available offline.
+- Switch between a clean light or dark map, satellite and terrain. Pre-cache any visible map area for offline use right from the **Layers** sheet (with Overview, Streets, or Maximum detail and live progress) and manage cache limits and saved offline areas in **Settings › Storage & Offline Maps**.
 - Organize favorites with tags, filter Library tabs instantly (by name, tag, or coordinates), search saved places offline, and toggle the last place from a Quick Settings tile.
 - Back up and restore your favorites, saved routes, routines, and settings as a portable JSON file in **Settings › Backup**, with safe merge or replace preview and one-tap undo.
 
