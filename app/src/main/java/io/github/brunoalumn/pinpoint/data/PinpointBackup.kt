@@ -522,6 +522,7 @@ object PinpointBackup {
         stillIntervalMs = STILL_INTERVALS_MS.minBy { abs(it - settings.stillIntervalMs) },
         movingIntervalMs = MOVING_INTERVALS_MS.minBy { abs(it - settings.movingIntervalMs) },
         mapCacheLimitMb = OfflineMapCache.CACHE_LIMIT_OPTIONS_MB.minBy { abs(it - OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)) },
+        joystickPresets = JoystickSpeedPresets.sanitize(settings.joystickPresets),
     )
 
     private fun deduplicateFavorites(places: List<Place>): List<Place> {

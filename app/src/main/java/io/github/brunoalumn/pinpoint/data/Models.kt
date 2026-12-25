@@ -99,6 +99,15 @@ data class Library(
     val routines: List<Routine> = emptyList(),
 )
 
+/** A customizable quick-access speed preset for the floating joystick. */
+@Immutable
+@Serializable
+data class JoystickSpeedPreset(
+    val id: String,
+    val label: String,
+    val kmh: Double,
+)
+
 @Immutable
 @Serializable
 data class Settings(
@@ -118,6 +127,8 @@ data class Settings(
     val autoCheckUpdates: Boolean = true,
     /** Maximum disk space reserved for cached map and elevation tiles, in megabytes. */
     val mapCacheLimitMb: Int = 100,
+    /** Custom quick-access speed presets shown on the floating joystick. */
+    val joystickPresets: List<JoystickSpeedPreset> = JoystickSpeedPresets.DEFAULTS,
 )
 
 /** How deeply to pre-cache tiles for a visible map area. */

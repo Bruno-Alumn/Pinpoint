@@ -87,6 +87,11 @@ class PinpointBackupTest {
             commands = true,
             autoCheckUpdates = false,
             mapCacheLimitMb = 250,
+            joystickPresets = listOf(
+                JoystickSpeedPreset("stroll", "Stroll", 3.5),
+                JoystickSpeedPreset("hatch", "Hatch", 9.5),
+                JoystickSpeedPreset("highway", "Highway", 110.0),
+            ),
         )
 
         val doc = PinpointBackup.create(library, settings, appVersion = "1.7.0", exportedAt = 1_766_620_800_000L)
@@ -184,7 +189,11 @@ class PinpointBackupTest {
             "accuracyM": 500.0,
             "altitudeM": -99999.0,
             "stillIntervalMs": 2300,
-            "movingIntervalMs": 150
+            "movingIntervalMs": 150,
+            "joystickPresets": [
+              {"id": "", "label": "  ", "kmh": -5.0},
+              {"id": "hw", "label": "Highway", "kmh": 999.0}
+            ]
           }
         }
         """.trimIndent()
@@ -215,6 +224,10 @@ class PinpointBackupTest {
         assertEquals(-500.0, s.altitudeM, 0.0)
         assertEquals(2000L, s.stillIntervalMs)
         assertEquals(200L, s.movingIntervalMs)
+        assertEquals(2, s.joystickPresets.size)
+        assertEquals("Custom", s.joystickPresets[0].label)
+        assertEquals(0.5, s.joystickPresets[0].kmh, 0.0)
+        assertEquals(200.0, s.joystickPresets[1].kmh, 0.0)
     }
 
     @Test fun `merge mode adds new items merges favorite tags and skips duplicates`() {

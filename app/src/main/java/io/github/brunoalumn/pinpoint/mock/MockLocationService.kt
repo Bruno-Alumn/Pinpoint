@@ -370,7 +370,7 @@ class MockLocationService : Service() {
                         s.run == RunState.PAUSED && s.mode != MoveMode.ROUTE -> add("real location in use")
                         s.mode == MoveMode.ROUTE && route != null && !route.finished ->
                             add("${Format.distance(route.remaining, units)} left")
-                        s.speedMps > 0 -> add(Format.speed(s.speedMps * 3.6, units))
+                        s.speedMps > 0 -> add(if (s.mode == MoveMode.JOYSTICK) Format.speedFine(s.speedMps * 3.6, units) else Format.speed(s.speedMps * 3.6, units))
                     }
                 }.joinToString("  ·  ")
                 return NotificationText(s.name.ifEmpty { "Mock location" }, body, s.modeLabel, s.run, routine)

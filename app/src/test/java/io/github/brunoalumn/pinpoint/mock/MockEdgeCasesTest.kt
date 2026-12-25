@@ -132,5 +132,13 @@ class MockEdgeCasesTest {
 
         val nanBearing = JoystickUiState.from(MockState(bearing = Double.NaN))
         assertEquals(0, nanBearing.bearingDeg)
+
+        val session = MockSession()
+        session.setJoystickSpeed(Double.NaN)
+        assertEquals(5.0, session.state.value.joystick.speedKmh, 0.0)
+        session.setJoystickSpeed(0.1)
+        assertEquals(0.5, session.state.value.joystick.speedKmh, 0.0)
+        session.setJoystickSpeed(500.0)
+        assertEquals(200.0, session.state.value.joystick.speedKmh, 0.0)
     }
 }

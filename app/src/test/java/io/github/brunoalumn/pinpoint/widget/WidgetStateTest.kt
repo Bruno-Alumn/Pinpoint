@@ -206,6 +206,14 @@ class WidgetStateTest {
         val joySnap = WidgetState.snapshot(joystickCruise, Prefs(), emptyList())
         assertEquals("Cruise · 20 km/h", joySnap.subtitle)
 
+        val joystickFine = joystickCruise.copy(joystick = JoystickState(visible = true, speedKmh = 9.5, cruise = false))
+        val fineSnap = WidgetState.snapshot(joystickFine, Prefs(), emptyList())
+        assertEquals("Joystick · 9.5 km/h", fineSnap.subtitle)
+        assertNotEquals(
+            WidgetState.syncKey(joystickFine, Prefs(), emptyList()),
+            WidgetState.syncKey(joystickFine.copy(joystick = JoystickState(visible = true, speedKmh = 10.0)), Prefs(), emptyList()),
+        )
+
         val routineSnap = WidgetState.snapshot(lingerInside, Prefs(), emptyList(), routineStatus = "Workday · Step 2/4")
         assertEquals("Workday · Step 2/4", routineSnap.subtitle)
     }

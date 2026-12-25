@@ -64,7 +64,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 **Steer by hand**
 
-- A themed joystick floats over other apps, with speeds from walking to driving.
+- A themed joystick floats over other apps, with customizable speed presets (`0.5` to `200 km/h`), one-tap preset switching, a hold-to-repeat fine `−` / `+` speed stepper, and an expanded low-speed slider.
 - Lock the direction to keep moving, or shrink the stick to a dot at the edge.
 - Adapts to unfolded foldables and tablets with floating controls beside the live map, and keeps them clear of a half-open hinge.
 - Built-in GitHub Releases updater checks once a day (optional) and downloads signed APKs directly for Android's installer.
