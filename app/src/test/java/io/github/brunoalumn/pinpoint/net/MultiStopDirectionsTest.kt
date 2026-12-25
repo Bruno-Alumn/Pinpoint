@@ -164,4 +164,75 @@ class MultiStopDirectionsTest {
         assertTrue(directions.suggest(listOf(a, b, c), DirectionsMode.TRANSIT).isEmpty())
         assertEquals(1, calls)
     }
+
+    @Test
+    fun transitMultiStopSkipsMalformedTimestampAndPrefersRideOverWalkOnly() = runTest {
+        val leg1 = """
+            {
+              "itineraries": [
+                {
+                  "startTime": "not-a-timestamp",
+                  "endTime": "2026-12-25T10:05:00Z",
+                  "legs": [{
+                    "mode": "BUS",
+                    "from": {"name": "A", "lat": 43.3183, "lon": -1.9812, "tz": "UTC"},
+                    "to": {"name": "B", "lat": 43.3210, "lon": -1.9700, "tz": "UTC"},
+                    "startTime": "not-a-timestamp",
+                    "endTime": "2026-12-25T10:05:00Z",
+                    "legGeometry": {"points": "", "precision": 6}
+                  }]
+                },
+                {
+                  "startTime": "2026-12-25T10:00:00Z",
+                  "endTime": "2026-12-25T10:06:00Z",
+                  "legs": [{
+                    "mode": "WALK",
+                    "from": {"name": "A", "lat": 43.3183, "lon": -1.9812, "tz": "UTC"},
+                    "to": {"name": "B", "lat": 43.3210, "lon": -1.9700, "tz": "UTC"},
+                    "startTime": "2026-12-25T10:00:00Z",
+                    "endTime": "2026-12-25T10:06:00Z",
+                    "legGeometry": {"points": "", "precision": 6}
+                  }]
+                },
+                {
+                  "startTime": "2026-12-25T10:02:00Z",
+                  "endTime": "2026-12-25T10:10:00Z",
+                  "legs": [{
+                    "mode": "BUS",
+                    "routeShortName": "14",
+                    "from": {"name": "A", "lat": 43.3183, "lon": -1.9812, "tz": "UTC"},
+                    "to": {"name": "B", "lat": 43.3210, "lon": -1.9700, "tz": "UTC"},
+                    "startTime": "2026-12-25T10:02:00Z",
+                    "endTime": "2026-12-25T10:10:00Z",
+                    "legGeometry": {"points": "", "precision": 6}
+                  }]
+                }
+              ]
+            }
+        """.trimIndent()
+        val leg2 = """
+            {
+              "itineraries": [{
+                "startTime": "2026-12-25T10:12:00Z",
+                "endTime": "2026-12-25T10:20:00Z",
+                "legs": [{
+                  "mode": "BUS",
+                  "routeShortName": "28",
+                  "from": {"name": "B", "lat": 43.3210, "lon": -1.9700, "tz": "UTC"},
+                  "to": {"name": "C", "lat": 43.3250, "lon": -1.9580, "tz": "UTC"},
+                  "startTime": "2026-12-25T10:12:00Z",
+                  "endTime": "2026-12-25T10:20:00Z",
+                  "legGeometry": {"points": "", "precision": 6}
+                }]
+              }]
+            }
+        """.trimIndent()
+        var call = 0
+        val directions = Directions { if (++call == 1) leg1 else leg2 }
+        val result = directions.suggest(listOf(a, b, c), DirectionsMode.TRANSIT)
+        assertEquals(1, result.size)
+        assertEquals(listOf(TravelMode.BUS, TravelMode.BUS), result.first().planned.trip.legs.map { it.mode })
+        assertEquals("10:02", result.first().departs)
+        assertEquals("10:20", result.first().arrives)
+    }
 }

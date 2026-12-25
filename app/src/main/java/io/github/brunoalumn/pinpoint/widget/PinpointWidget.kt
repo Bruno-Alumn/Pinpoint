@@ -17,13 +17,26 @@ import androidx.core.content.ContextCompat
 import io.github.brunoalumn.pinpoint.MainActivity
 import io.github.brunoalumn.pinpoint.R
 import io.github.brunoalumn.pinpoint.app
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Home-screen widget for one-tap teleporting to the last or favorite places and live session
  * Pause / Resume / Stop control.
  */
 class PinpointWidgetProvider : AppWidgetProvider() {
+    override fun onEnabled(context: Context) {
+        PinpointWidget.setActive(true)
+    }
+
+    override fun onDisabled(context: Context) {
+        PinpointWidget.setActive(false)
+    }
+
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        if (appWidgetIds.isNotEmpty()) PinpointWidget.setActive(true)
         for (id in appWidgetIds) {
             PinpointWidget.updateWidget(context, appWidgetManager, id, appWidgetManager.getAppWidgetOptions(id))
         }
@@ -35,6 +48,7 @@ class PinpointWidgetProvider : AppWidgetProvider() {
         appWidgetId: Int,
         newOptions: Bundle,
     ) {
+        PinpointWidget.setActive(true)
         PinpointWidget.updateWidget(context, appWidgetManager, appWidgetId, newOptions)
     }
 }
@@ -109,11 +123,30 @@ object PinpointWidget {
     private val FAV_NAMES = intArrayOf(R.id.widget_fav_name_0, R.id.widget_fav_name_1, R.id.widget_fav_name_2, R.id.widget_fav_name_3)
     private val FAV_TAGS = intArrayOf(R.id.widget_fav_tag_0, R.id.widget_fav_tag_1, R.id.widget_fav_tag_2, R.id.widget_fav_tag_3)
 
+    private val activeWidgetsFlow = MutableStateFlow(false)
+    private val activeInitialized = AtomicBoolean(false)
+
+    internal fun setActive(active: Boolean) {
+        activeInitialized.set(true)
+        activeWidgetsFlow.value = active
+    }
+
+    fun activeWidgets(context: Context): StateFlow<Boolean> {
+        if (activeInitialized.compareAndSet(false, true)) {
+            activeWidgetsFlow.value = activeCount(context) > 0
+        }
+        return activeWidgetsFlow.asStateFlow()
+    }
+
+    fun hasActiveWidgetsCached(): Boolean = activeWidgetsFlow.value
+
     private fun component(context: Context) = ComponentName(context, PinpointWidgetProvider::class.java)
 
     fun activeCount(context: Context): Int = try {
         val manager = AppWidgetManager.getInstance(context) ?: return 0
-        manager.getAppWidgetIds(component(context)).size
+        val count = manager.getAppWidgetIds(component(context)).size
+        setActive(count > 0)
+        count
     } catch (_: RuntimeException) {
         0
     }
@@ -143,7 +176,11 @@ object PinpointWidget {
         } catch (_: RuntimeException) {
             return
         }
-        if (ids.isEmpty()) return
+        if (ids.isEmpty()) {
+            setActive(false)
+            return
+        }
+        setActive(true)
         val snapshot = currentSnapshot(context)
         for (id in ids) {
             val options = try {

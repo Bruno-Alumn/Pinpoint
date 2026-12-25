@@ -124,4 +124,32 @@ class DataStoreAndCacheTest {
             pool.shutdownNow()
         }
     }
+
+    @Test fun `pinpoint store replaces prior damaged quarantine file on repeated corruption`() {
+        val dir = folder.newFolder("corrupt")
+        val libFile = File(dir, "library.json")
+        val damagedFile = File(dir, "library.json.damaged")
+        damagedFile.writeText("old-damaged")
+        libFile.writeText("{corrupt-json")
+
+        val store = PinpointStore(dir, { it.run() })
+        assertTrue(store.library.value.favorites.isEmpty())
+        assertFalse(libFile.exists())
+        assertTrue(damagedFile.exists())
+        assertEquals("{corrupt-json", damagedFile.readText())
+    }
+
+    @Test fun `disk tile cache setMaxBytes avoids unnecessary work when unchanged or growing`() {
+        val dir = folder.newFolder("lazy-limit")
+        val cache = DiskTileCache(dir, maxBytes = 1000L)
+        cache.setMaxBytes(1000L)
+        assertEquals(1000L, cache.maxBytes)
+        cache.setMaxBytes(2000L)
+        assertEquals(2000L, cache.maxBytes)
+        cache.put("clean/12/0/0", ByteArray(600) { 1 })
+        cache.put("clean/12/0/1", ByteArray(600) { 2 })
+        assertEquals(1200L, cache.sizeBytes)
+        cache.setMaxBytes(700L)
+        assertTrue(cache.sizeBytes <= 700L)
+    }
 }

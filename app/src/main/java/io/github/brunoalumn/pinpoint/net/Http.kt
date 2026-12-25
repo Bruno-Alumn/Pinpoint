@@ -17,19 +17,22 @@ object Http {
     const val USER_AGENT = "Pinpoint/${BuildConfig.VERSION_NAME} (https://github.com/Bruno-Alumn/Pinpoint)"
 
     suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 10_000): ByteArray =
-        withContext(Dispatchers.IO) {
-            coroutineContext.ensureActive()
-            val connection = open(url, timeoutMs)
-            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
-                disconnectQuietly(connection)
-            }
-            try {
-                read(connection, headers)
-            } finally {
-                cancelHandle?.dispose()
-                connection.disconnect()
-            }
+        withContext(Dispatchers.IO) { getCancellable(url, headers, timeoutMs) }
+
+    /** Runs a blocking GET on the caller's dispatcher while immediately aborting the socket on coroutine cancel. */
+    suspend fun getCancellable(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 10_000): ByteArray {
+        kotlin.coroutines.coroutineContext.ensureActive()
+        val connection = open(url, timeoutMs)
+        val cancelHandle = kotlin.coroutines.coroutineContext[Job]?.invokeOnCompletion {
+            disconnectQuietly(connection)
         }
+        return try {
+            read(connection, headers)
+        } finally {
+            cancelHandle?.dispose()
+            connection.disconnect()
+        }
+    }
 
     fun getBlocking(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 10_000): ByteArray {
         val connection = open(url, timeoutMs)

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -391,11 +392,11 @@ private fun InteractiveProfileCanvas(
     val topLabel = remember(maxVal, metric, units) { formatAxisValue(maxVal, metric, units) }
     val bottomLabel = remember(minVal, metric, units) { formatAxisValue(minVal, metric, units) }
 
+    val density = LocalDensity.current.density
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val labelBackdrop = MaterialTheme.colorScheme.surfaceContainerLow
-    val strokePath = remember { Path() }
-    val fillPath = remember { Path() }
+    val drawCache = remember(accentColor, density) { ProfileDrawCache(accentColor, density) }
 
     val chartLabel = if (metric == ProfileMetric.ELEVATION) "Elevation profile chart" else "Speed profile chart"
     Box(
@@ -463,6 +464,8 @@ private fun InteractiveProfileCanvas(
                 ProfileMetric.SPEED -> pt.speedKmh
             }
 
+            val strokePath = drawCache.strokePath
+            val fillPath = drawCache.fillPath
             strokePath.rewind()
             fillPath.rewind()
             val firstX = xOf(pts[0].fraction)
@@ -480,45 +483,25 @@ private fun InteractiveProfileCanvas(
             fillPath.lineTo(lastX, padTop + plotHeight)
             fillPath.close()
 
+            drawCache.ensureGradients(padTop, padTop + plotHeight)
             val cursorFraction = inspectFraction ?: progressFraction
             if (cursorFraction != null) {
                 val splitX = xOf(cursorFraction)
                 // Travelled portion carries richer fill; remaining portion stays calm.
                 clipRect(left = 0f, top = 0f, right = splitX, bottom = size.height) {
-                    drawPath(
-                        fillPath,
-                        Brush.verticalGradient(
-                            colors = listOf(accentColor.copy(alpha = 0.32f), accentColor.copy(alpha = 0.04f)),
-                            startY = padTop,
-                            endY = padTop + plotHeight,
-                        ),
-                    )
+                    drawPath(fillPath, drawCache.travelledBrush)
                 }
                 clipRect(left = splitX, top = 0f, right = width, bottom = size.height) {
-                    drawPath(
-                        fillPath,
-                        Brush.verticalGradient(
-                            colors = listOf(accentColor.copy(alpha = 0.13f), accentColor.copy(alpha = 0.01f)),
-                            startY = padTop,
-                            endY = padTop + plotHeight,
-                        ),
-                    )
+                    drawPath(fillPath, drawCache.remainingBrush)
                 }
             } else {
-                drawPath(
-                    fillPath,
-                    Brush.verticalGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.24f), accentColor.copy(alpha = 0.02f)),
-                        startY = padTop,
-                        endY = padTop + plotHeight,
-                    ),
-                )
+                drawPath(fillPath, drawCache.neutralBrush)
             }
 
             drawPath(
                 strokePath,
                 color = accentColor,
-                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = drawCache.lineStroke,
             )
 
             // Subtle stop/halt dots on realistic speed profiles.
@@ -617,6 +600,33 @@ private fun ProfileStatsFooter(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )
+    }
+}
+
+/** Pre-allocated paths, stroke, and gradient shaders so scrubbing and playback allocate zero objects per frame. */
+private class ProfileDrawCache(accentColor: Color, density: Float) {
+    val strokePath = Path()
+    val fillPath = Path()
+    val lineStroke = Stroke(width = 2f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    private val travelledColors = listOf(accentColor.copy(alpha = 0.32f), accentColor.copy(alpha = 0.04f))
+    private val remainingColors = listOf(accentColor.copy(alpha = 0.13f), accentColor.copy(alpha = 0.01f))
+    private val neutralColors = listOf(accentColor.copy(alpha = 0.24f), accentColor.copy(alpha = 0.02f))
+    private var cachedStartY = Float.NaN
+    private var cachedEndY = Float.NaN
+    lateinit var travelledBrush: Brush
+        private set
+    lateinit var remainingBrush: Brush
+        private set
+    lateinit var neutralBrush: Brush
+        private set
+
+    fun ensureGradients(startY: Float, endY: Float) {
+        if (startY == cachedStartY && endY == cachedEndY) return
+        cachedStartY = startY
+        cachedEndY = endY
+        travelledBrush = Brush.verticalGradient(travelledColors, startY = startY, endY = endY)
+        remainingBrush = Brush.verticalGradient(remainingColors, startY = startY, endY = endY)
+        neutralBrush = Brush.verticalGradient(neutralColors, startY = startY, endY = endY)
     }
 }
 

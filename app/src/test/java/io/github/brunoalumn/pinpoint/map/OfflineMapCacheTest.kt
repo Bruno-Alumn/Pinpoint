@@ -321,4 +321,27 @@ class OfflineMapCacheTest {
         assertNotNull(cache.get("elevation/12/1/1"))
         assertNull(cache.get("clean/12/1/2"))
     }
+
+    @Test
+    fun downloaderAbortsMidDownloadWhenConnectionDropsAfterInitialSuccess() = runTest {
+        val cache = DiskTileCache(folder.newFolder("drop"), maxBytes = 10L * 1024 * 1024)
+        val bounds = boundsAround(madrid, zoom = 12.0, halfSpan = 0.0004)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertFalse(plan.exceedsLimit)
+        assertTrue("expected >= 10 tiles, got ${plan.tiles.size}", plan.tiles.size >= 10)
+
+        val seen = AtomicInteger(0)
+        val downloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.Unconfined,
+            concurrency = 1,
+            fetch = {
+                if (seen.incrementAndGet() <= 2) pngHeaderBytes(64) else throw IOException("signal lost")
+            },
+        )
+        val result = downloader.download(plan, "MidDrop") {}
+        assertTrue(result.offlineAbort)
+        assertEquals(2, result.downloaded)
+        assertTrue("should abort early after streak instead of exhausting all ${plan.tiles.size} tiles", seen.get() < plan.tiles.size * 2)
+    }
 }

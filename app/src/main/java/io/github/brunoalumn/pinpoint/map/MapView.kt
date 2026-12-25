@@ -147,11 +147,26 @@ private val PinOutlineStroke = Stroke(4.2f, join = StrokeJoin.Round)
 private val PinHeadCenter = Offset(36f, 32f)
 private val PinScalePivot = Offset(36f, 56f)
 
-/** Pre-allocated drawing scratchpad so 60–120 Hz marker frames avoid per-frame Path/Stroke allocations. */
-private class MarkerScratch(density: Float) {
+/** Pre-allocated drawing scratchpad so 60–120 Hz marker frames avoid per-frame Path/Stroke/Brush allocations. */
+private class MarkerScratch(density: Float, style: MapStyle) {
     val linePath = Path()
     val buildingPath = Path()
-    val conePath = Path()
+    val liveConeReach = 50f * density
+    val liveConePath = Path().apply {
+        moveTo(0f, 0f)
+        arcTo(ComposeRect(Offset.Zero, liveConeReach), -90f - 32f, 64f, false)
+        close()
+    }
+    val liveConeSimulatedBrush = Brush.radialGradient(
+        listOf(style.simulated.copy(alpha = if (style.onDark) 0.78f else 0.72f), style.simulated.copy(alpha = 0f)),
+        Offset.Zero,
+        liveConeReach,
+    )
+    val liveConePausedBrush = Brush.radialGradient(
+        listOf(style.paused.copy(alpha = if (style.onDark) 0.78f else 0.72f), style.paused.copy(alpha = 0f)),
+        Offset.Zero,
+        liveConeReach,
+    )
     val dotEffect = PathEffect.dashPathEffect(floatArrayOf(0.1f, 9f * density))
     val solidCasing = Stroke(8.5f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val dottedCasing = Stroke(8.5f * density, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dotEffect)
@@ -190,14 +205,14 @@ fun MapView(
     var tileFrame by remember { mutableLongStateOf(0L) }
     var labelFrame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(loader) {
-        snapshotFlow { loader.arrivals }.collect {
+        snapshotFlow { loader.arrivals }.collectLatest {
             val until = System.nanoTime() + FADE_NS + 32_000_000
             while (System.nanoTime() < until) withFrameNanos { tileFrame = it }
         }
     }
 
     val style = remember(layer) { MapStyle(layer) }
-    val scratch = remember(density) { MarkerScratch(density) }
+    val scratch = remember(density, style) { MarkerScratch(density, style) }
     val lines = remember(markers.path, markers.trip, markers.alternatives, style) { strokes(markers, style) }
     val text = rememberTextMeasurer(cacheSize = 32)
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
@@ -537,17 +552,13 @@ private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle, 
     val o = state.toScreen(m.at)
     val color = if (m.paused) style.paused else style.simulated
     if (m.moving) {
-        val reach = 50.dp.toPx()
-        val cone = scratch.conePath
-        cone.rewind()
-        cone.moveTo(o.x, o.y)
-        cone.arcTo(ComposeRect(o, reach), -90f - 32f, 64f, false)
-        cone.close()
-        rotate(m.bearing.toFloat(), o) {
-            drawPath(
-                cone,
-                Brush.radialGradient(listOf(color.copy(alpha = if (style.onDark) 0.78f else 0.72f), color.copy(alpha = 0f)), o, reach),
-            )
+        translate(o.x, o.y) {
+            rotate(m.bearing.toFloat(), Offset.Zero) {
+                drawPath(
+                    scratch.liveConePath,
+                    if (m.paused) scratch.liveConePausedBrush else scratch.liveConeSimulatedBrush,
+                )
+            }
         }
     } else if (!m.paused) {
         val pulseR = 23.dp.toPx()

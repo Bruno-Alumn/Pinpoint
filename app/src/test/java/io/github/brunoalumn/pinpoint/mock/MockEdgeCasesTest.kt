@@ -141,4 +141,51 @@ class MockEdgeCasesTest {
         session.setJoystickSpeed(500.0)
         assertEquals(200.0, session.state.value.joystick.speedKmh, 0.0)
     }
+
+    @Test
+    fun seekWhilePausedPublishesZeroSpeedAndAltitudeHelperSkipsRedundantGpxPolls() {
+        val session = MockSession()
+        val route = SavedRoute(
+            "r", "Trip", path = listOf(RoutePoint(0.0, 0.0), RoutePoint(0.0, 0.01)), speedKmh = 36.0,
+        )
+        session.startRoute(route)
+        session.pause()
+        session.seekRoute(0.5)
+        assertEquals(RunState.PAUSED, session.state.value.run)
+        assertEquals(0.0, session.state.value.speedMps, 0.0)
+        assertFalse(session.state.value.route!!.playing)
+
+        val origin = LatLng(40.0, -3.0)
+        val nearby = LatLng(40.0005, -3.0) // ~55 m away (> 25 m)
+        // With GPX elevation already present and geoid cached, skip redundant 25 m polls.
+        assertFalse(
+            MockLocationService.shouldLookupAltitude(
+                looked = origin,
+                position = nearby,
+                hasGround = true,
+                needTerrain = false,
+                jumped = false,
+            ),
+        )
+        // Without GPX elevation, > 25 m triggers a terrain lookup.
+        assertTrue(
+            MockLocationService.shouldLookupAltitude(
+                looked = origin,
+                position = nearby,
+                hasGround = true,
+                needTerrain = true,
+                jumped = false,
+            ),
+        )
+        // A > 2 km jump refreshes geoid offset even when GPX elevation is present.
+        assertTrue(
+            MockLocationService.shouldLookupAltitude(
+                looked = origin,
+                position = nearby,
+                hasGround = true,
+                needTerrain = false,
+                jumped = true,
+            ),
+        )
+    }
 }
