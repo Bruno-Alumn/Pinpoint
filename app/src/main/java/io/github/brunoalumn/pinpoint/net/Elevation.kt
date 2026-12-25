@@ -10,10 +10,14 @@ import android.util.LruCache
 import androidx.core.graphics.get
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Mercator
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.RouteProfileBuilder
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import kotlin.coroutines.coroutineContext
 
 /** Ground height from the open Terrarium elevation tiles, for the automatic altitude setting. */
 class Elevation(private val context: Context, private val disk: DiskTileCache) {
@@ -68,6 +72,26 @@ class Elevation(private val context: Context, private val disk: DiskTileCache) {
         val meters = top * (1 - ty) + bottom * ty
         // The data includes the sea floor; anyone out at sea is on the surface.
         if (meters < -12) 0.0 else meters
+    }
+
+    /**
+     * Populates ground elevation along [path] using cached Terrarium tiles when the path
+     * does not already carry elevation data. Returns null if fewer than two samples succeed.
+     */
+    suspend fun enrichPath(
+        path: List<RoutePoint>,
+        maxSamples: Int = RouteProfileBuilder.DEFAULT_ELEVATION_SAMPLES,
+    ): List<RoutePoint>? = withContext(Dispatchers.IO) {
+        if (path.size < 2) return@withContext null
+        if (RouteProfileBuilder.hasElevation(path)) return@withContext path
+        val indices = RouteProfileBuilder.sampleIndices(path.size, maxSamples)
+        val sampled = LinkedHashMap<Int, Double>(indices.size)
+        for (idx in indices) {
+            coroutineContext.ensureActive()
+            val ele = at(path[idx].latLng)
+            if (ele != null && ele.isFinite()) sampled[idx] = ele
+        }
+        if (sampled.size < 2) null else RouteProfileBuilder.interpolateElevations(path, sampled)
     }
 
     private suspend fun load(key: String, x: Int, y: Int): Bitmap? {

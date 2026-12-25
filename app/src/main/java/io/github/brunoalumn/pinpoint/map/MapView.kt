@@ -154,6 +154,7 @@ fun MapView(
     listener: MapGestureListener,
     modifier: Modifier = Modifier,
     scrubPreview: () -> LatLng? = { null },
+    scrubPlanning: () -> Boolean = { false },
 ) {
     val density = LocalDensity.current.density
     val scope = rememberCoroutineScope()
@@ -235,7 +236,15 @@ fun MapView(
             drawEnds(state, markers.ends, style, text)
             drawStops(state, markers, style, text)
             currentLive?.let { drawLive(state, it, style, scratch) }
-            scrubPreview()?.let { drawScrubPreview(state.toScreen(it), style, paused = currentLive?.paused == true, scratch = scratch) }
+            scrubPreview()?.let {
+                drawScrubPreview(
+                    state.toScreen(it),
+                    style,
+                    paused = currentLive?.paused == true,
+                    planning = scrubPlanning(),
+                    scratch = scratch,
+                )
+            }
             markers.pin?.let { drawPin(state.toScreen(it), style) }
             if (markers.crosshair) drawCrosshair(state.anchor, style, scratch)
         }
@@ -532,9 +541,13 @@ private fun DrawScope.drawLive(state: MapState, m: LiveMarker, style: MapStyle, 
     drawCircle(color, 7.5.dp.toPx(), o)
 }
 
-/** Target ring gliding along the route polyline while the user drags the route scrubber. */
-private fun DrawScope.drawScrubPreview(o: Offset, style: MapStyle, paused: Boolean, scratch: MarkerScratch) {
-    val accent = if (paused) style.paused else style.simulated
+/** Target ring gliding along the route polyline while the user drags the route scrubber or inspects the profile. */
+private fun DrawScope.drawScrubPreview(o: Offset, style: MapStyle, paused: Boolean, planning: Boolean, scratch: MarkerScratch) {
+    val accent = when {
+        planning -> style.pin
+        paused -> style.paused
+        else -> style.simulated
+    }
     drawCircle(accent.copy(alpha = if (style.onDark) 0.24f else 0.18f), 19.dp.toPx(), o)
     drawCircle(Color.Black.copy(alpha = 0.25f), 11.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
     drawCircle(Color.White, 10.5.dp.toPx(), o)

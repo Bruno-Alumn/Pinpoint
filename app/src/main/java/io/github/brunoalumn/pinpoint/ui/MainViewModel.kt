@@ -31,8 +31,10 @@ import io.github.brunoalumn.pinpoint.core.GpxException
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.ParsedLocation
+import io.github.brunoalumn.pinpoint.core.ProfileMetric
 import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.RouteProfileBuilder
 import io.github.brunoalumn.pinpoint.core.Timeline
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
@@ -79,6 +81,7 @@ enum class PanelTab { PIN, ROUTE }
 
 internal enum class MapBackStep {
     CLOSE_ROUTE_OPTIONS,
+    CLOSE_ROUTE_PROFILE,
     CLOSE_DIRECTIONS,
     DESELECT_STOP,
     LEAVE_ROUTE_TAB,
@@ -91,8 +94,10 @@ internal fun nextMapBackStep(
     hasSelectedStop: Boolean,
     tab: PanelTab,
     hasPin: Boolean,
+    routeProfileOpen: Boolean = false,
 ): MapBackStep? = when {
     routeOptionsOpen -> MapBackStep.CLOSE_ROUTE_OPTIONS
+    routeProfileOpen -> MapBackStep.CLOSE_ROUTE_PROFILE
     directionsOpen -> MapBackStep.CLOSE_DIRECTIONS
     hasSelectedStop -> MapBackStep.DESELECT_STOP
     tab == PanelTab.ROUTE -> MapBackStep.LEAVE_ROUTE_TAB
@@ -232,6 +237,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     var routeOptionsOpen by mutableStateOf(false)
+    var routeProfileOpen by mutableStateOf(false)
+    var profileMetric by mutableStateOf(ProfileMetric.ELEVATION)
+    var loadingElevation by mutableStateOf(false)
+        private set
+    var elevationFailed by mutableStateOf(false)
+        private set
+    /** Enriched elevation copy keyed by active playback route path identity, without mutating MockSession. */
+    var activeRouteElevation by mutableStateOf<Pair<List<RoutePoint>, List<RoutePoint>>?>(null)
+        private set
 
     /** Favorite currently open in the edit/tag dialog from the map or library. */
     var editingFavoriteId by mutableStateOf<String?>(null)
@@ -289,6 +303,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val notices = Channel<Notice>(Channel.BUFFERED)
 
     private var planJob: Job? = null
+    private var elevationJob: Job? = null
     private var searchJob: Job? = null
     private var nameJob: Job? = null
     private var openJob: Job? = null
@@ -387,6 +402,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         selectedStop = null
         directionsOpen = false
         routeOptionsOpen = false
+        routeProfileOpen = false
+        cancelScrub()
     }
 
     fun show(name: String?, at: LatLng) {
@@ -672,8 +689,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val before = draft
         if (before.isEmpty) return
         planJob?.cancel()
+        elevationJob?.cancel()
+        loadingElevation = false
+        elevationFailed = false
         planning = false
         selectedStop = null
+        routeProfileOpen = false
+        cancelScrub()
         draft = RouteDraft(snap = before.snap, loop = before.loop, speedKmh = before.speedKmh, linger = before.linger)
         say("Route cleared", "Undo") { draft = before }
     }
@@ -702,6 +724,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val before = draft.profile
         draft = draft.copy(speedKmh = kmh)
         if (!routeActive && draft.snap && draft.profile != before) replan()
+    }
+
+    fun previewDraftPoint(at: LatLng?) {
+        scrubPreview = at
+    }
+
+    fun toggleRouteProfile() {
+        routeProfileOpen = !routeProfileOpen
+        if (routeProfileOpen) {
+            if (profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
+        } else {
+            cancelScrub()
+        }
+    }
+
+    fun selectProfileMetric(metric: ProfileMetric) {
+        profileMetric = metric
+        if (metric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
+    }
+
+    fun retryElevation() = fetchElevationIfNeeded(force = true)
+
+    fun fetchElevationIfNeeded(force: Boolean = false) {
+        val activePath = session.state.value.route?.route?.path
+        val targetPath = activePath ?: draft.path
+        if (targetPath.size < 2) return
+        if (RouteProfileBuilder.hasElevation(targetPath)) {
+            loadingElevation = false
+            elevationFailed = false
+            return
+        }
+        if (activePath != null && activeRouteElevation?.first === activePath) {
+            loadingElevation = false
+            elevationFailed = false
+            return
+        }
+        if (loadingElevation && !force) return
+        elevationJob?.cancel()
+        loadingElevation = true
+        elevationFailed = false
+        var job: Job? = null
+        job = viewModelScope.launch {
+            try {
+                val enriched = graph.elevation.enrichPath(targetPath)
+                if (enriched == null) {
+                    elevationFailed = true
+                } else if (activePath != null) {
+                    if (session.state.value.route?.route?.path === activePath) {
+                        activeRouteElevation = activePath to enriched
+                    }
+                } else if (!routeActive && draft.path === targetPath) {
+                    draft = draft.copy(path = enriched)
+                }
+            } finally {
+                if (elevationJob === job) loadingElevation = false
+            }
+        }
+        elevationJob = job
     }
 
     fun previewScrub(fraction: Double): RouteFix? {
@@ -735,13 +815,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun replan() {
         planJob?.cancel()
+        elevationJob?.cancel()
+        loadingElevation = false
+        elevationFailed = false
         planning = false
         val d = draft
         val legs = legs(d)
         // The first leg starts on the track's last point, which is already in the line.
         val skip = if (d.track.isEmpty()) 0 else 1
         draft = d.copy(path = d.track + RoutePlanner.straight(legs).drop(skip), snapped = false)
-        if (!d.snap || legs.size < 2) return
+        if (!d.snap || legs.size < 2) {
+            if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
+            return
+        }
         planning = true
         var job: Job? = null
         job = viewModelScope.launch {
@@ -751,6 +837,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val cur = draft
                 if (cur.stops == d.stops && cur.track == d.track && cur.loop == d.loop && cur.snap == d.snap) {
                     draft = cur.copy(path = cur.track + planned.points.drop(skip), snapped = planned.snapped)
+                    if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
                 }
             } finally {
                 if (planJob === job) planning = false
@@ -780,6 +867,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Going from one route straight to the next must not let the real location through.
         if (routeActive && !play) session.stop()
         planJob?.cancel()
+        elevationJob?.cancel()
+        loadingElevation = false
+        elevationFailed = false
         planning = false
         screen = Screen.MAP
         choose(PanelTab.ROUTE)
@@ -877,15 +967,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val nextBackStep: MapBackStep?
-        get() = nextMapBackStep(routeOptionsOpen, directionsOpen, selectedStop != null, tab, pin != null)
+        get() = nextMapBackStep(routeOptionsOpen, directionsOpen, selectedStop != null, tab, pin != null, routeProfileOpen)
 
     /** Whether the map screen has something for the back gesture to undo before it leaves the app. */
     val canStepBack: Boolean get() = nextBackStep != null
 
-    /** One step back on the map: collapse route options, exit directions, deselect stop, return to Pin, then clear pin. */
+    /** One step back on the map: collapse route options/profile, exit directions, deselect stop, return to Pin, then clear pin. */
     fun stepBack() {
         when (nextBackStep) {
             MapBackStep.CLOSE_ROUTE_OPTIONS -> routeOptionsOpen = false
+            MapBackStep.CLOSE_ROUTE_PROFILE -> {
+                routeProfileOpen = false
+                cancelScrub()
+            }
             MapBackStep.CLOSE_DIRECTIONS -> closeDirections()
             MapBackStep.DESELECT_STOP -> selectStop(null)
             MapBackStep.LEAVE_ROUTE_TAB -> choose(PanelTab.PIN)
@@ -1051,6 +1145,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     speedKmh = draft.speedKmh,
                 ),
             )
+            if (RouteProfileBuilder.hasElevation(doc.path)) {
+                profileMetric = ProfileMetric.ELEVATION
+                routeProfileOpen = true
+            }
             say("Imported ${doc.path.size} points")
         } catch (e: GpxException) {
             say(e.message ?: "This file is not valid GPX.")

@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RouteFix
+import io.github.brunoalumn.pinpoint.core.RouteProfileBuilder
 import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
@@ -364,6 +365,32 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
         }
     }
 
+    if (draft.playable) {
+        val profile = remember(draft.path, draft.trip, draft.realistic, draft.speedKmh) {
+            RouteProfileBuilder.build(draft.path, draft.trip, draft.realistic, draft.speedKmh)
+        }
+        DisposableEffect(Unit) {
+            onDispose { vm.cancelScrub() }
+        }
+        if (profile != null) {
+            RouteProfileSection(
+                profile = profile,
+                open = vm.routeProfileOpen,
+                onToggleOpen = vm::toggleRouteProfile,
+                selectedMetric = vm.profileMetric,
+                onSelectMetric = vm::selectProfileMetric,
+                units = settings.units,
+                accentColor = MaterialTheme.colorScheme.primary,
+                loadingElevation = vm.loadingElevation,
+                elevationFailed = vm.elevationFailed,
+                onRetryElevation = vm::retryElevation,
+                onScrub = { _, pt -> vm.previewDraftPoint(pt.position) },
+                onScrubEnd = { vm.cancelScrub() },
+                onScrubCancel = vm::cancelScrub,
+            )
+        }
+    }
+
     if (!draft.isEmpty) RouteOptions(
         vm = vm,
         kmh = draft.speedKmh,
@@ -524,6 +551,54 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Un
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+
+    val effectivePath = remember(r.route.path, vm.activeRouteElevation) {
+        vm.activeRouteElevation?.takeIf { it.first === r.route.path }?.second ?: r.route.path
+    }
+    LaunchedEffect(r.route.path) {
+        if (vm.routeProfileOpen && vm.profileMetric == io.github.brunoalumn.pinpoint.core.ProfileMetric.ELEVATION) {
+            vm.fetchElevationIfNeeded()
+        }
+    }
+    val profile = remember(effectivePath, r.route.trip, r.route.realistic, r.route.speedKmh) {
+        RouteProfileBuilder.build(effectivePath, r.route.trip, r.route.realistic, r.route.speedKmh)
+    }
+    if (profile != null) {
+        val chartLiveProgress = RouteProfileBuilder.chartFractionForLap(liveProgress, r.route.loop, profile.totalMeters, total)
+        val chartExternalScrub = scrubbing?.let {
+            RouteProfileBuilder.chartFractionForLap(it, r.route.loop, profile.totalMeters, total)
+        }
+        RouteProfileSection(
+            profile = profile,
+            open = vm.routeProfileOpen,
+            onToggleOpen = vm::toggleRouteProfile,
+            selectedMetric = vm.profileMetric,
+            onSelectMetric = vm::selectProfileMetric,
+            units = units,
+            accentColor = statusAccent,
+            loadingElevation = vm.loadingElevation,
+            elevationFailed = vm.elevationFailed,
+            onRetryElevation = vm::retryElevation,
+            liveProgress = chartLiveProgress,
+            externalScrubFraction = chartExternalScrub,
+            onScrub = { chartFrac, _ ->
+                val lapFrac = RouteProfileBuilder.lapFractionFromChart(chartFrac, liveProgress, r.route.loop, profile.totalMeters, total)
+                scrubbing = lapFrac
+                preview = vm.previewScrub(lapFrac.toDouble())
+            },
+            onScrubEnd = { chartFrac ->
+                val lapFrac = RouteProfileBuilder.lapFractionFromChart(chartFrac, liveProgress, r.route.loop, profile.totalMeters, total)
+                scrubbing = null
+                preview = null
+                vm.commitScrub(lapFrac.toDouble())
+            },
+            onScrubCancel = {
+                scrubbing = null
+                preview = null
+                vm.cancelScrub()
+            },
+        )
     }
 
     RouteOptions(
