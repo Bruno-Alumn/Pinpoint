@@ -55,7 +55,13 @@ import kotlinx.coroutines.flow.receiveAsFlow
 
 /** Shared top-bar heights so MapScreen insets, DirectionsBar and SnackbarHost stay in lockstep. */
 internal val TopBarHeight = 52.dp
-internal val DirectionsBarHeight = 88.dp
+internal val DirectionsBarHeight = 128.dp
+
+/** Estimated height of [DirectionsBar] for a given waypoint count (rows capped at 4 before scrolling). */
+internal fun directionsBarHeight(stopCount: Int): Dp {
+    val rows = stopCount.coerceIn(2, 4)
+    return (rows * 44 + (rows - 1) + 39).dp
+}
 
 /** Resolves the active map layer when the user chooses Auto (null). */
 internal fun activeMapLayer(preferred: MapLayer?, appDark: Boolean): MapLayer =
@@ -162,7 +168,7 @@ fun PinpointUi(
             vm.screen == Screen.MAP -> Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = (if (vm.directionsOpen) DirectionsBarHeight else TopBarHeight) + 16.dp)
+                .padding(top = (if (vm.directionsOpen) directionsBarHeight(vm.waypoints.size) else TopBarHeight) + 16.dp)
             else -> Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
