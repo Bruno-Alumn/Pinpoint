@@ -58,7 +58,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 **Let it run by itself**
 
-- Routines chain places together: start at home, take the bus at 08:30, stay at work until 17:30, drive back.
+- Routines chain places together: start at home, take the bus at 08:30, stay at work until 17:30, drive back—with starter templates that auto-fill matching favorites and tags, one-tap routine duplication, and an offline dry-run timeline preview that checks arrival times and schedule conflicts ahead of time.
 - Run a routine with a tap, or on the days and at the time you choose, also with the app closed.
 - Send commands from Tasker, MacroDroid or a computer over adb.
 

@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.data
 
 import io.github.brunoalumn.pinpoint.auto.Routine
+import io.github.brunoalumn.pinpoint.auto.RoutineTemplates
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +112,14 @@ class PinpointStore(
             lib.copy(routines = if (known) lib.routines.replace(saved) { it.id == saved.id } else lib.routines + saved)
         }
         return saved
+    }
+
+    fun duplicateRoutine(id: String): Routine? = libraryFile.updateReturning { lib ->
+        val index = lib.routines.indexOfFirst { it.id == id }
+        val source = lib.routines.getOrNull(index) ?: return@updateReturning lib to null
+        val draft = RoutineTemplates.duplicate(source, lib.routines.map { it.name })
+        val copy = draft.copy(id = newId(), name = clean(draft.name))
+        lib.copy(routines = lib.routines.insert(index + 1, copy)) to copy
     }
 
     fun removeRoutine(id: String) = libraryFile.update { lib -> lib.copy(routines = lib.routines.filterNot { it.id == id }) }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.EventRepeat
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
@@ -109,6 +111,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     val running by vm.runner.status.collectAsStateWithLifecycle()
     val mock by vm.session.state.collectAsStateWithLifecycle()
     var renaming by remember { mutableStateOf<SavedRoute?>(null) }
+    var previewingRoutine by remember { mutableStateOf<Routine?>(null) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var untaggedOnly by rememberSaveable { mutableStateOf(false) }
@@ -344,6 +347,11 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     if (library.routines.isEmpty()) item {
                         EmptyState(Icons.Rounded.EventRepeat, "No routines yet", "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.")
                         SecondaryButton("New routine", { vm.editRoutine(null) }, Modifier.fillMaxWidth().padding(horizontal = 40.dp), Icons.Rounded.Add)
+                        RoutineTemplatesCard(
+                            favorites = library.favorites,
+                            onPick = vm::applyRoutineTemplate,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                        )
                     } else if (filteredRoutines.isEmpty()) item {
                         FilteredEmptyState("No matching routines", clearFilters)
                     }
@@ -367,6 +375,8 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             }
                             RowMenu(r.name) { close ->
                                 MenuItem("Edit", Icons.Rounded.Edit) { close(); vm.editRoutine(r) }
+                                MenuItem("Preview timeline", Icons.Rounded.Schedule) { close(); previewingRoutine = r }
+                                MenuItem("Duplicate", Icons.Rounded.ContentCopy) { close(); vm.duplicateRoutine(r.id) }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeRoutine(r.id) }
                             }
                         }
@@ -424,6 +434,21 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
 
     renaming?.let { route ->
         NameDialog("Rename route", route.name, { renaming = null }) { name, _ -> vm.store.renameRoute(route.id, name) }
+    }
+    previewingRoutine?.let { r ->
+        RoutinePreviewSheet(
+            routine = r,
+            units = units,
+            onDismiss = { previewingRoutine = null },
+            onEdit = {
+                previewingRoutine = null
+                vm.editRoutine(r)
+            },
+            onRun = {
+                previewingRoutine = null
+                vm.startRoutine(r)
+            },
+        )
     }
 }
 

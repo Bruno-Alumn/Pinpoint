@@ -80,7 +80,7 @@ class Automation(private val app: PinpointApp) : Stage {
     /** Sets the alarm for whichever routine is due next after [from]. */
     fun schedule(routines: List<Routine>, from: ZonedDateTime) {
         val next = routines.asSequence()
-            .filter { it.steps.isNotEmpty() }
+            .filter { it.isReady }
             .mapNotNull { it.schedule?.next(from) }
             .minOrNull()
         alarm(ACTION_START, next?.toInstant()?.toEpochMilli())
@@ -91,7 +91,7 @@ class Automation(private val app: PinpointApp) : Stage {
         val routines = app.store.library.value.routines
         if (time > 0L) {
             val before = ZonedDateTime.ofInstant(Instant.ofEpochMilli(time - 1), zone)
-            routines.firstOrNull { it.steps.isNotEmpty() && it.schedule?.next(before)?.toInstant()?.toEpochMilli() == time }
+            routines.firstOrNull { it.isReady && it.schedule?.next(before)?.toInstant()?.toEpochMilli() == time }
                 ?.let(app.runner::start)
         }
         val now = ZonedDateTime.now()

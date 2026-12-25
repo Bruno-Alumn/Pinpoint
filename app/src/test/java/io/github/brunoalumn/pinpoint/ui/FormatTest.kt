@@ -76,4 +76,18 @@ class FormatTest {
         assertNull(Format.arrivalTime(Double.POSITIVE_INFINITY, base, is24Hour = true, zone = ZoneOffset.UTC))
         assertNull(Format.arrivalTime(400 * 86_400.0, base, is24Hour = true, zone = ZoneOffset.UTC))
     }
+
+    @Test
+    fun clockTimeFormatsSameDayAndMultiDayRollover() {
+        val base = ZonedDateTime.of(2026, 6, 15, 8, 0, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        val evening = ZonedDateTime.of(2026, 6, 15, 17, 45, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+        val nextDay = ZonedDateTime.of(2026, 6, 16, 1, 15, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
+
+        assertEquals("08:00", Format.clockTime(base, base, is24Hour = true, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("8:00 AM", Format.clockTime(base, base, is24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("17:45", Format.clockTime(evening, base, is24Hour = true, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("5:45 PM", Format.clockTime(evening, base, is24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("01:15 +1d", Format.clockTime(nextDay, base, is24Hour = true, zone = ZoneOffset.UTC, locale = Locale.US))
+        assertEquals("1:15 AM +1d", Format.clockTime(nextDay, base, is24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US))
+    }
 }

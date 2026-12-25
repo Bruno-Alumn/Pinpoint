@@ -31,8 +31,11 @@ data class Step(
     val minutes: Int = 30,
     /** Minute of the day to stay until. Wins over [minutes]. */
     val until: Int? = null,
+    /** Placeholder label for an unfilled template step until a place or route is chosen. */
+    val hint: String? = null,
 ) {
-    val name: String get() = route?.name ?: place?.name ?: "Unnamed"
+    val hasTarget: Boolean get() = place != null || route != null
+    val name: String get() = route?.name ?: place?.name ?: hint?.takeIf { it.isNotBlank() } ?: "Unnamed"
 
     /** When to move on, having arrived at [now]. */
     fun leaveAt(now: Long, zone: ZoneId): Long {
@@ -76,7 +79,11 @@ data class Routine(
     val steps: List<Step> = emptyList(),
     val atEnd: AtEnd = AtEnd.STAY,
     val schedule: Schedule? = null,
-)
+) {
+    /** True when the routine has at least one step and every step points to a real place or route. */
+    val isReady: Boolean get() = steps.isNotEmpty() && steps.all { it.hasTarget }
+    val missingStepCount: Int get() = steps.count { !it.hasTarget }
+}
 
 /** A routine under way, kept on disk so that it survives the process. */
 @Immutable

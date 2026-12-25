@@ -22,6 +22,8 @@ import androidx.lifecycle.viewModelScope
 import io.github.brunoalumn.pinpoint.BuildConfig
 import io.github.brunoalumn.pinpoint.app
 import io.github.brunoalumn.pinpoint.auto.Routine
+import io.github.brunoalumn.pinpoint.auto.RoutineTemplate
+import io.github.brunoalumn.pinpoint.auto.RoutineTemplates
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.auto.Travel
 import io.github.brunoalumn.pinpoint.core.CoordinateParser
@@ -1079,6 +1081,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         screen = Screen.ROUTINE
     }
 
+    fun applyRoutineTemplate(template: RoutineTemplate) {
+        val draft = RoutineTemplates.instantiate(template, store.library.value.favorites)
+        routine = draft.routine
+        screen = Screen.ROUTINE
+        if (draft.matchedPlaces.isNotEmpty()) {
+            val matched = draft.matchedPlaces.joinToString(", ")
+            if (draft.missingCount > 0) {
+                say("Matched $matched · pick ${draft.missingCount} more")
+            } else {
+                say("Pre-filled $matched from favorites")
+            }
+        }
+    }
+
+    fun duplicateRoutine(id: String) {
+        val copy = store.duplicateRoutine(id) ?: return
+        say("Duplicated ${copy.name}", "Edit") { editRoutine(copy) }
+    }
+
+    fun duplicateEditingRoutine() {
+        val current = routine ?: return
+        val copy = RoutineTemplates.duplicate(
+            current,
+            store.library.value.routines.map { it.name },
+        )
+        routine = copy
+        say("Editing copy · tap Save to keep it")
+    }
+
     fun changeStep(index: Int, change: (Step) -> Step) {
         routine = routine?.let { r -> r.copy(steps = r.steps.mapIndexed { i, s -> if (i == index) change(s) else s }) }
     }
@@ -1091,7 +1122,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun pickStep(index: Int?) = pick(if (routine?.steps.isNullOrEmpty()) "Choose where to start" else "Choose where to go") { end ->
         val place = Place("", end.name ?: UNNAMED, end.at)
         if (index != null) {
-            changeStep(index) { it.copy(place = place, route = null) }
+            val pickedHint = routine?.steps?.getOrNull(index)?.hint
+            routine = routine?.let { r ->
+                r.copy(
+                    steps = r.steps.mapIndexed { i, step ->
+                        when {
+                            i == index -> step.copy(place = place, route = null, hint = null)
+                            pickedHint != null && !step.hasTarget && step.hint.equals(pickedHint, ignoreCase = true) ->
+                                step.copy(place = place, route = null, hint = null)
+                            else -> step
+                        }
+                    },
+                )
+            }
         } else {
             routine = routine?.let { it.copy(steps = it.steps + Step(place, by = if (it.steps.isEmpty()) Travel.TELEPORT else Travel.WALK)) }
         }
@@ -1103,6 +1146,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveRoutine() {
         val r = routine ?: return
+        if (!r.isReady) return
         store.saveRoutine(r.copy(name = r.name.ifBlank { r.steps.joinToString(", ") { it.name } }))
         shelf = Shelf.ROUTINES
         screen = Screen.LIBRARY
@@ -1117,6 +1161,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startRoutine(r: Routine) {
+        if (!r.isReady) return say("Choose a place for every step first")
         if (!access.refresh()) return say("Choose Pinpoint as the mock location app first")
         runner.start(r)
         clearPin()

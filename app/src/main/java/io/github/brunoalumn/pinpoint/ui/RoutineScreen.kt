@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +72,8 @@ import io.github.brunoalumn.pinpoint.auto.AtEnd
 import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.auto.Travel
+import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -86,7 +90,7 @@ private val Travel.icon: ImageVector
     }
 
 @Composable
-fun RoutineScreen(vm: MainViewModel) {
+fun RoutineScreen(vm: MainViewModel, units: Units) {
     val routine = vm.routine ?: return
     val library by vm.store.library.collectAsStateWithLifecycle()
     var routesOpen by remember { mutableStateOf(false) }
@@ -94,7 +98,8 @@ fun RoutineScreen(vm: MainViewModel) {
         mutableStateOf(
             when {
                 routine.steps.isEmpty() -> null
-                routine.id.isEmpty() -> routine.steps.lastIndex
+                routine.steps.any { !it.hasTarget } -> routine.steps.indexOfFirst { !it.hasTarget }
+                routine.id.isEmpty() && routine.steps.size == 1 -> 0
                 else -> 0
             },
         )
@@ -102,7 +107,12 @@ fun RoutineScreen(vm: MainViewModel) {
     var previousStepCount by remember(routine.id) { mutableIntStateOf(routine.steps.size) }
     LaunchedEffect(routine.steps.size) {
         if (routine.steps.size > previousStepCount) {
-            expandedIndex = routine.steps.lastIndex
+            val firstMissing = routine.steps.indexOfFirst { !it.hasTarget }
+            expandedIndex = if (previousStepCount == 0 && routine.steps.size > 1) {
+                firstMissing.takeIf { it >= 0 } ?: 0
+            } else {
+                routine.steps.lastIndex
+            }
         } else {
             val current = expandedIndex
             if (current != null && current >= routine.steps.size) {
@@ -114,7 +124,10 @@ fun RoutineScreen(vm: MainViewModel) {
 
     Column(Modifier.statusBarsPadding().imePadding()) {
         ScreenHeader(if (routine.id.isEmpty()) "New routine" else "Edit routine", vm::closeScreen) {
-            AccentTextButton("Save", vm::saveRoutine, routine.steps.isNotEmpty())
+            if (routine.id.isNotEmpty()) {
+                PlainIconButton(Icons.Rounded.ContentCopy, "Duplicate routine", vm::duplicateEditingRoutine)
+            }
+            AccentTextButton("Save", vm::saveRoutine, routine.isReady)
         }
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 24.dp),
@@ -127,6 +140,9 @@ fun RoutineScreen(vm: MainViewModel) {
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
+            if (routine.id.isEmpty() && routine.steps.isEmpty()) {
+                RoutineTemplatesCard(library.favorites, vm::applyRoutineTemplate)
+            }
             if (routine.steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth()) {
                     routine.steps.forEachIndexed { i, step ->
@@ -171,6 +187,37 @@ fun RoutineScreen(vm: MainViewModel) {
                     }
                 }
             }
+            val missingCount = routine.missingStepCount
+            if (missingCount > 0) {
+                val firstMissing = routine.steps.indexOfFirst { !it.hasTarget }
+                SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.WarningAmber,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.extra.paused,
+                        )
+                        Text(
+                            if (missingCount == 1) "Choose a place for 1 step to save"
+                            else "Choose a place for $missingCount steps to save",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (firstMissing >= 0) {
+                            AccentTextButton("Pick next", {
+                                expandedIndex = firstMissing
+                                vm.pickStep(firstMissing)
+                            })
+                        }
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SecondaryButton(
                     if (routine.steps.isEmpty()) "Choose where to start" else "Add a place",
@@ -199,6 +246,14 @@ fun RoutineScreen(vm: MainViewModel) {
                     )
                 }
                 ScheduleCard(routine.schedule) { vm.routine = routine.copy(schedule = it) }
+                RoutineDryRunCard(
+                    routine = routine,
+                    units = units,
+                    onPickMissingStep = { idx ->
+                        expandedIndex = idx
+                        vm.pickStep(idx)
+                    },
+                )
             }
         }
     }
@@ -248,15 +303,26 @@ private fun TimelineStepRow(
             }
             .padding(bottom = if (last) 0.dp else 10.dp),
     ) {
+        val missing = !step.hasTarget
         Box(
             Modifier
                 .padding(top = 14.dp, end = 10.dp)
                 .size(26.dp)
                 .clip(CircleShape)
-                .background(if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer)
+                .background(
+                    when {
+                        missing -> MaterialTheme.extra.pausedContainer
+                        expanded -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.primaryContainer
+                    },
+                )
                 .border(
                     1.dp,
-                    if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    when {
+                        missing -> MaterialTheme.extra.paused
+                        expanded -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                    },
                     CircleShape,
                 ),
             contentAlignment = Alignment.Center,
@@ -264,7 +330,11 @@ private fun TimelineStepRow(
             Text(
                 "${index + 1}",
                 style = MaterialTheme.typography.labelMedium.tabular,
-                color = if (expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                color = when {
+                    missing -> MaterialTheme.extra.onPausedContainer
+                    expanded -> MaterialTheme.colorScheme.onPrimary
+                    else -> MaterialTheme.colorScheme.onPrimaryContainer
+                },
             )
         }
         SectionCard(Modifier.weight(1f)) {
@@ -280,13 +350,14 @@ private fun TimelineStepRow(
                     Text(
                         step.name,
                         style = MaterialTheme.typography.titleMedium,
+                        color = if (missing) MaterialTheme.extra.paused else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         stepSummary(index, step, showStay),
                         style = MaterialTheme.typography.bodySmall.tabular,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (missing) MaterialTheme.extra.paused else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -307,8 +378,8 @@ private fun TimelineStepRow(
                     ) {
                         if (step.route == null) {
                             PinpointChip(
-                                label = "Change place",
-                                selected = false,
+                                label = if (missing) "Choose place" else "Change place",
+                                selected = missing,
                                 onClick = { vm.pickStep(index) },
                                 icon = Icons.Rounded.Place,
                             )
@@ -378,6 +449,7 @@ private fun TimelineStepRow(
 }
 
 private fun stepSummary(index: Int, step: Step, showStay: Boolean): String = listOfNotNull(
+    if (!step.hasTarget) "Needs a place" else null,
     when {
         step.route != null -> "Follow route"
         index == 0 -> "Start"
