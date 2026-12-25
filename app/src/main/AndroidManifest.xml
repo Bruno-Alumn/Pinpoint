@@ -135,6 +135,22 @@
                 <action android:name="io.github.brunoalumn.pinpoint.action.STOP" />
             </intent-filter>
         </receiver>
+        <receiver
+            android:name=".widget.PinpointWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/pinpoint_widget_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.PinpointWidgetActionReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

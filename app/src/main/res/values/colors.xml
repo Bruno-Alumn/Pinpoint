@@ -2,4 +2,26 @@
 <resources>
     <color name="accent">#0D6E6E</color>
     <color name="window_background">#F4F3EF</color>
+
+    <!-- Home-screen widget matte-ceramic palette (Light) -->
+    <color name="widget_surface">#FAF9F6</color>
+    <color name="widget_surface_stroke">#E4E2DC</color>
+    <color name="widget_divider">#E4E2DC</color>
+    <color name="widget_chip_surface">#ECEAE4</color>
+    <color name="widget_chip_stroke">#DDD9D0</color>
+    <color name="widget_on_surface">#16181C</color>
+    <color name="widget_on_surface_variant">#5E626B</color>
+    <color name="widget_primary">#0D6E6E</color>
+    <color name="widget_on_primary">#FFFFFF</color>
+    <color name="widget_primary_container">#D7F0EE</color>
+    <color name="widget_on_primary_container">#084747</color>
+    <color name="widget_simulated">#E85D04</color>
+    <color name="widget_simulated_container">#FDECE1</color>
+    <color name="widget_on_simulated_container">#7A2D00</color>
+    <color name="widget_paused">#A86400</color>
+    <color name="widget_paused_container">#FAF0DC</color>
+    <color name="widget_on_paused_container">#663B00</color>
+    <color name="widget_stop_container">#FCE8E6</color>
+    <color name="widget_on_stop_container">#B3261E</color>
+    <color name="widget_progress_track">#E0DDD5</color>
 </resources>

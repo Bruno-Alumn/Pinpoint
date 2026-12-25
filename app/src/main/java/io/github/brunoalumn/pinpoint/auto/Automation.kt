@@ -22,6 +22,7 @@ import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.Suggestion
 import io.github.brunoalumn.pinpoint.ui.theme.Accent
+import io.github.brunoalumn.pinpoint.widget.PinpointWidget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -174,7 +175,10 @@ class AlarmReceiver : BroadcastReceiver() {
                     }
                 }
             }
-            else -> app.automation.schedule(app.store.library.value.routines)
+            else -> {
+                app.automation.schedule(app.store.library.value.routines)
+                PinpointWidget.updateAll(context)
+            }
         }
     }
 

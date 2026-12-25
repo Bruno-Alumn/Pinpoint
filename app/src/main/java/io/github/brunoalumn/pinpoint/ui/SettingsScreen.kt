@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,6 +56,7 @@ import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import io.github.brunoalumn.pinpoint.widget.PinpointWidget
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -103,9 +105,12 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 val power = remember { context.getSystemService(PowerManager::class.java) }
                 var overlay by remember { mutableStateOf(vm.access.canDrawOverlays()) }
                 var batteryFree by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(context.packageName) == true) }
+                var widgetCount by remember { mutableIntStateOf(PinpointWidget.activeCount(context)) }
+                val widgetPinSupported = remember { PinpointWidget.isPinSupported(context) }
                 LifecycleResumeEffect(Unit) {
                     overlay = vm.access.canDrawOverlays()
                     batteryFree = power?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    widgetCount = PinpointWidget.activeCount(context)
                     onPauseOrDispose { }
                 }
                 StatusRow("Floating joystick", if (overlay) "Allowed over other apps" else "Needs \"Display over other apps\"", overlay) {
@@ -118,6 +123,26 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     batteryFree,
                 ) {
                     MockAccess.openAppSettings(context)
+                }
+                Line()
+                val widgetDetail = when {
+                    widgetCount == 1 -> "1 widget on your home screen"
+                    widgetCount > 1 -> "$widgetCount widgets on your home screen"
+                    widgetPinSupported -> "Quick teleport and live Pause/Stop controls on your home screen"
+                    else -> "Add Pinpoint Quick Control from your launcher's widgets menu"
+                }
+                TextRow(
+                    title = "Home screen widget",
+                    detail = widgetDetail,
+                    onClick = if (widgetPinSupported) vm::pinHomeWidget else null,
+                ) {
+                    when {
+                        widgetPinSupported -> AccentTextButton(
+                            if (widgetCount > 0) "Add another" else "Add",
+                            vm::pinHomeWidget,
+                        )
+                        widgetCount > 0 -> Icon(Icons.Rounded.CheckCircle, "Ready", Modifier.size(22.dp), tint = MaterialTheme.extra.live)
+                    }
                 }
             }
 

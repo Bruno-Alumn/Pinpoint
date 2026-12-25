@@ -2,4 +2,18 @@
 <resources>
     <string name="app_name" translatable="false">Pinpoint</string>
     <string name="share_target">Open in Pinpoint</string>
+    <string name="widget_name">Pinpoint Quick Control</string>
+    <string name="widget_description">Teleport to your last or favorite place and pause or stop live mocking from your home screen.</string>
+    <string name="widget_teleport">Teleport</string>
+    <string name="widget_open">Open</string>
+    <string name="widget_pause">Pause</string>
+    <string name="widget_resume">Resume</string>
+    <string name="widget_stop">Stop</string>
+    <string name="widget_favorites_empty">Save favorites in Library for 1-tap teleport</string>
+    <string name="widget_preview_badge" translatable="false">LIVE</string>
+    <string name="widget_preview_title" translatable="false">San Sebastian</string>
+    <string name="widget_preview_subtitle" translatable="false">Pinned · Active mock</string>
+    <string name="widget_preview_fav_1" translatable="false">Home</string>
+    <string name="widget_preview_fav_2" translatable="false">Office</string>
+    <string name="widget_preview_fav_3" translatable="false">Downtown</string>
 </resources>
