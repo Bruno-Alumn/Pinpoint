@@ -36,6 +36,19 @@ class MapNavigationLogicTest {
                 tab = PanelTab.ROUTE,
                 hasPin = true,
                 routeProfileOpen = true,
+                lingerOptionsOpen = true,
+            ),
+        )
+        assertEquals(
+            MapBackStep.CLOSE_LINGER_OPTIONS,
+            nextMapBackStep(
+                routeOptionsOpen = false,
+                directionsOpen = true,
+                hasSelectedStop = true,
+                tab = PanelTab.PIN,
+                hasPin = true,
+                routeProfileOpen = false,
+                lingerOptionsOpen = true,
             ),
         )
         assertEquals(

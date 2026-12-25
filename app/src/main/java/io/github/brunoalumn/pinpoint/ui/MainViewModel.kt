@@ -31,6 +31,8 @@ import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.GpxCodec
 import io.github.brunoalumn.pinpoint.core.GpxException
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.ParsedLocation
 import io.github.brunoalumn.pinpoint.core.ProfileMetric
@@ -93,6 +95,7 @@ enum class PanelTab { PIN, ROUTE }
 internal enum class MapBackStep {
     CLOSE_ROUTE_OPTIONS,
     CLOSE_ROUTE_PROFILE,
+    CLOSE_LINGER_OPTIONS,
     CLOSE_DIRECTIONS,
     DESELECT_STOP,
     LEAVE_ROUTE_TAB,
@@ -106,9 +109,11 @@ internal fun nextMapBackStep(
     tab: PanelTab,
     hasPin: Boolean,
     routeProfileOpen: Boolean = false,
+    lingerOptionsOpen: Boolean = false,
 ): MapBackStep? = when {
     routeOptionsOpen -> MapBackStep.CLOSE_ROUTE_OPTIONS
     routeProfileOpen -> MapBackStep.CLOSE_ROUTE_PROFILE
+    lingerOptionsOpen -> MapBackStep.CLOSE_LINGER_OPTIONS
     directionsOpen -> MapBackStep.CLOSE_DIRECTIONS
     hasSelectedStop -> MapBackStep.DESELECT_STOP
     tab == PanelTab.ROUTE -> MapBackStep.LEAVE_ROUTE_TAB
@@ -249,6 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var routeOptionsOpen by mutableStateOf(false)
     var routeProfileOpen by mutableStateOf(false)
+    var lingerOptionsOpen by mutableStateOf(false)
     var profileMetric by mutableStateOf(ProfileMetric.ELEVATION)
     var loadingElevation by mutableStateOf(false)
         private set
@@ -340,7 +346,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val settings: Settings get() = store.prefs.value.settings
-    fun updateSettings(change: (Settings) -> Settings) = store.updateSettings(change)
+    fun updateSettings(change: (Settings) -> Settings) {
+        val before = store.prefs.value.settings.linger
+        store.updateSettings(change)
+        val after = store.prefs.value.settings.linger
+        if (after != before) session.updateLinger(after)
+    }
+
+    /** Updates linger config live (persisted in Settings) and optionally reframes the map around an area zone. */
+    fun updateLinger(next: LingerConfig, reframe: Boolean = false) {
+        val clean = next.sanitized()
+        store.updateSettings { it.copy(linger = clean) }
+        session.updateLinger(clean)
+        if (reframe && clean.mode == LingerMode.AREA) {
+            val anchor = session.state.value.let { it.origin ?: it.lingerAt ?: it.position }
+            if (anchor != null) {
+                map.fit(LingerConfig.boundingBox(anchor, clean.radiusM))
+            }
+        }
+    }
 
     fun pinHomeWidget() {
         if (!io.github.brunoalumn.pinpoint.widget.PinpointWidget.requestPin(graph)) {
@@ -431,6 +455,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         directionsOpen = false
         routeOptionsOpen = false
         routeProfileOpen = false
+        lingerOptionsOpen = false
         cancelScrub()
     }
 
@@ -498,14 +523,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pin = null
     }
 
-    /** With [linger], wanders around the building there instead of standing still. */
+    /** With [linger], wanders around the building or custom area there instead of standing still. */
     fun teleport(name: String? = pin?.name, at: LatLng = target, linger: Boolean = false) {
-        if (!controller.teleport(name ?: UNNAMED, at, linger)) {
+        val lingerCfg = store.prefs.value.settings.linger
+        if (!controller.teleport(name ?: UNNAMED, at, linger, lingerConfig = lingerCfg)) {
             say("Choose Pinpoint as the mock location app first")
             return
         }
-        // Glides over and stays with it, so the panel can fold down to what is going on.
-        map.flyTo(at, map.zoom.coerceAtLeast(if (linger) 18.0 else 15.0))
+        // Glides over and frames the wander zone (or zooms to building/street level).
+        if (linger && lingerCfg.mode == LingerMode.AREA) {
+            map.fit(LingerConfig.boundingBox(at, lingerCfg.radiusM))
+        } else {
+            map.flyTo(at, map.zoom.coerceAtLeast(if (linger) 18.0 else 15.0))
+        }
         following = true
         clearPin()
         if (name == null) nameSession(at)
@@ -1026,12 +1056,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val nextBackStep: MapBackStep?
-        get() = nextMapBackStep(routeOptionsOpen, directionsOpen, selectedStop != null, tab, pin != null, routeProfileOpen)
+        get() = nextMapBackStep(
+            routeOptionsOpen = routeOptionsOpen,
+            directionsOpen = directionsOpen,
+            hasSelectedStop = selectedStop != null,
+            tab = tab,
+            hasPin = pin != null,
+            routeProfileOpen = routeProfileOpen,
+            lingerOptionsOpen = lingerOptionsOpen,
+        )
 
     /** Whether the map screen has something for the back gesture to undo before it leaves the app. */
     val canStepBack: Boolean get() = nextBackStep != null
 
-    /** One step back on the map: collapse route options/profile, exit directions, deselect stop, return to Pin, then clear pin. */
+    /** One step back on the map: collapse options/profile, exit directions, deselect stop, return to Pin, then clear pin. */
     fun stepBack() {
         when (nextBackStep) {
             MapBackStep.CLOSE_ROUTE_OPTIONS -> routeOptionsOpen = false
@@ -1039,6 +1077,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeProfileOpen = false
                 cancelScrub()
             }
+            MapBackStep.CLOSE_LINGER_OPTIONS -> lingerOptionsOpen = false
             MapBackStep.CLOSE_DIRECTIONS -> closeDirections()
             MapBackStep.DESELECT_STOP -> selectStop(null)
             MapBackStep.LEAVE_ROUTE_TAB -> choose(PanelTab.PIN)

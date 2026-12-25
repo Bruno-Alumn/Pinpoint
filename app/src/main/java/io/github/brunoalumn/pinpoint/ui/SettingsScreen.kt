@@ -197,6 +197,14 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 ) { v -> set { it.copy(stillIntervalMs = v) } }
             }
 
+            Group("Linger") {
+                LingerSettingsContent(
+                    config = settings.linger,
+                    units = settings.units,
+                    onChange = { next -> set { it.copy(linger = next.sanitized()) } },
+                )
+            }
+
             Group("Joystick") {
                 JoystickPresetsContent(
                     presets = settings.joystickPresets,

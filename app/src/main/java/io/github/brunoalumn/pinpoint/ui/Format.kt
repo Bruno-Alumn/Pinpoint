@@ -76,6 +76,28 @@ object Format {
         }
     }
 
+    /** Crisp radius labels for area wander presets, sliders, and map zone badges. */
+    fun radius(m: Double, units: Units): String {
+        val safe = if (m.isFinite()) m.coerceAtLeast(0.0) else 0.0
+        return when (units) {
+            Units.METRIC -> when {
+                safe < 1_000.0 -> "${safe.roundToInt()} m"
+                safe.roundToInt() % 1_000 == 0 -> "${safe.roundToInt() / 1_000} km"
+                else -> "${String.format(Locale.getDefault(), "%.1f", safe / 1_000.0)} km"
+            }
+            Units.IMPERIAL -> {
+                val feet = safe * FEET_PER_M
+                val miles = safe / 1_000.0 / KM_PER_MILE
+                if (miles < 0.2) {
+                    val roundedFeet = if (feet >= 100.0) ((feet / 10.0).roundToInt() * 10) else ((feet / 5.0).roundToInt() * 5)
+                    "$roundedFeet ft"
+                } else {
+                    "${String.format(Locale.getDefault(), "%.1f", miles)} mi"
+                }
+            }
+        }
+    }
+
     fun duration(seconds: Double): String {
         val s = if (seconds.isFinite()) seconds.roundToLong().coerceAtLeast(0) else 0L
         return when {

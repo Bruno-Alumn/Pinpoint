@@ -20,6 +20,7 @@ import io.github.brunoalumn.pinpoint.R
 import io.github.brunoalumn.pinpoint.app
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Units
@@ -76,7 +77,7 @@ class MockLocationService : Service() {
             if (prefs.run != null) {
                 app.automation.resume(prefs.run)
             } else {
-                prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger) }
+                prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger, prefs.settings.linger) }
             }
         }
         when (intent?.action) {
@@ -129,8 +130,15 @@ class MockLocationService : Service() {
             }
         }
         scope.launch {
-            // The spot being lingered at stays the same once lingering has begun.
-            session.state.map { s -> s.lingerAt ?: s.origin.takeIf { s.mode == MoveMode.LINGER } }.distinctUntilChanged().collectLatest { at ->
+            // Only query Overpass when lingering in Building mode without a known outline yet.
+            session.state.map { s ->
+                when {
+                    s.lingerConfig.mode != LingerMode.BUILDING -> null
+                    s.lingerAt != null -> s.lingerAt
+                    s.mode == MoveMode.LINGER && s.lingerRadiusM == null && s.building == null -> s.origin
+                    else -> null
+                }
+            }.distinctUntilChanged().collectLatest { at ->
                 if (at == null) return@collectLatest
                 for (wait in listOf(0L, 15_000L, 60_000L, 300_000L)) {
                     delay(wait)
@@ -377,6 +385,10 @@ class MockLocationService : Service() {
                         s.run == RunState.PAUSED && s.mode != MoveMode.ROUTE -> add("real location in use")
                         s.mode == MoveMode.ROUTE && route != null && !route.finished ->
                             add("${Format.distance(route.remaining, units)} left")
+                        s.mode == MoveMode.LINGER && s.lingerRadiusM != null -> {
+                            add(Format.radius(s.lingerRadiusM, units))
+                            if (s.speedMps > 0) add(Format.speed(s.speedMps * 3.6, units))
+                        }
                         s.speedMps > 0 -> add(if (s.mode == MoveMode.JOYSTICK) Format.speedFine(s.speedMps * 3.6, units) else Format.speed(s.speedMps * 3.6, units))
                     }
                 }.joinToString("  ·  ")

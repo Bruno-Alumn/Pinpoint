@@ -287,5 +287,14 @@ class WidgetStateTest {
             WidgetState.syncKey(joy, Prefs(), sampleFavorites),
             WidgetState.syncKey(joyCruise, Prefs(), sampleFavorites),
         )
+
+        val area100 = base.copy(mode = MoveMode.LINGER, lingerRadiusM = 100.0)
+        val area250 = base.copy(mode = MoveMode.LINGER, lingerRadiusM = 250.0)
+        assertEquals("Wandering area · 100 m", WidgetState.snapshot(area100, Prefs(), sampleFavorites).subtitle)
+        assertEquals("Wandering area · 250 m", WidgetState.snapshot(area250, Prefs(), sampleFavorites).subtitle)
+        assertNotEquals(
+            WidgetState.syncKey(area100, Prefs(), sampleFavorites),
+            WidgetState.syncKey(area250, Prefs(), sampleFavorites),
+        )
     }
 }

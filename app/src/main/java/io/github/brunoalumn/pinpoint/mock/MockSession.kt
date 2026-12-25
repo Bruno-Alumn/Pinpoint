@@ -5,6 +5,8 @@ import io.github.brunoalumn.pinpoint.core.Building
 import io.github.brunoalumn.pinpoint.core.JoystickPhysics
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Linger
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.core.RouteSimulator
@@ -56,6 +58,10 @@ data class MockState(
     val lingerAt: LatLng? = null,
     /** The building being lingered in, if there is one. */
     val building: Building? = null,
+    /** Linger preferences active for this session (building vs custom area radius & pace). */
+    val lingerConfig: LingerConfig = LingerConfig(),
+    /** Active circular wander radius in metres while lingering in Area mode; null in Building mode. */
+    val lingerRadiusM: Double? = null,
 ) {
     val active: Boolean get() = run != RunState.IDLE
 
@@ -69,7 +75,11 @@ data class MockState(
         get() = when {
             run == RunState.PAUSED -> "Paused"
             mode == MoveMode.JOYSTICK -> "Joystick"
-            mode == MoveMode.LINGER -> if (building == null) "Lingering nearby" else "Lingering inside"
+            mode == MoveMode.LINGER -> when {
+                lingerRadiusM != null -> "Wandering area"
+                building == null -> "Lingering nearby"
+                else -> "Lingering inside"
+            }
             mode == MoveMode.ROUTE && route?.finished == true -> "Arrived"
             mode == MoveMode.ROUTE && route?.activity != null -> route.activity
             mode == MoveMode.ROUTE -> when (Pace.nearest(route?.route?.speedKmh ?: 0.0)) {
@@ -101,12 +111,39 @@ class MockSession {
     private var stickHeld = false
     private var lingering: Linger? = null
 
-    /** With [linger], the service follows up with [linger] once it knows the building. */
+    /** With [linger], starts area wandering right away or asks the service for the building outline. */
     @Synchronized
-    fun teleport(name: String, at: LatLng, linger: Boolean = false) {
+    fun teleport(name: String, at: LatLng, linger: Boolean = false, lingerConfig: LingerConfig = LingerConfig()) {
+        val clean = lingerConfig.sanitized()
         simulator = null
-        lingering = null
         physics.halt()
+        if (linger && clean.mode == LingerMode.AREA) {
+            lingering = Linger(
+                building = null,
+                from = at,
+                areaRadiusM = clean.radiusM,
+                paceProfile = clean.pace,
+                center = at,
+            )
+            publish {
+                it.copy(
+                    run = RunState.RUNNING,
+                    mode = MoveMode.LINGER,
+                    name = name,
+                    position = at,
+                    speedMps = 0.0,
+                    route = null,
+                    joystick = it.joystick.copy(cruise = false),
+                    origin = at,
+                    lingerAt = null,
+                    building = null,
+                    lingerConfig = clean,
+                    lingerRadiusM = clean.radiusM,
+                )
+            }
+            return
+        }
+        lingering = null
         publish {
             it.copy(
                 run = RunState.RUNNING,
@@ -119,6 +156,8 @@ class MockSession {
                 origin = at,
                 lingerAt = at.takeIf { linger },
                 building = null,
+                lingerConfig = clean,
+                lingerRadiusM = null,
             )
         }
     }
@@ -131,11 +170,12 @@ class MockSession {
     fun linger(at: LatLng, building: Building?) {
         val now = _state.value
         val from = now.position
-        val late = now.mode == MoveMode.LINGER && now.origin == at && now.building == null && building != null
+        if (now.lingerConfig.mode != LingerMode.BUILDING) return
+        val late = now.mode == MoveMode.LINGER && now.lingerRadiusM == null && now.origin == at && now.building == null && building != null
         if (!now.active || from == null || (now.lingerAt != at && !late)) return
         simulator = null
         physics.halt()
-        lingering = Linger(building, from)
+        lingering = Linger(building, from, paceProfile = now.lingerConfig.pace, center = at)
         publish {
             it.copy(
                 mode = MoveMode.LINGER,
@@ -145,7 +185,91 @@ class MockSession {
                 origin = at,
                 lingerAt = null,
                 building = building,
+                lingerRadiusM = null,
             )
+        }
+    }
+
+    /** Updates linger mode, area radius, or pace live without interrupting an active session. */
+    @Synchronized
+    fun updateLinger(config: LingerConfig) {
+        val clean = config.sanitized()
+        val now = _state.value
+        if (!now.active) {
+            _state.value = now.copy(lingerConfig = clean)
+            return
+        }
+        val inLinger = now.mode == MoveMode.LINGER || now.lingerAt != null
+        if (!inLinger) {
+            _state.value = now.copy(lingerConfig = clean)
+            return
+        }
+        val anchor = now.origin ?: now.lingerAt ?: now.position ?: return
+        val from = now.position ?: anchor
+        if (clean.mode == LingerMode.AREA) {
+            simulator = null
+            physics.halt()
+            lingering = Linger(
+                building = null,
+                from = from,
+                areaRadiusM = clean.radiusM,
+                paceProfile = clean.pace,
+                center = anchor,
+            )
+            publish {
+                it.copy(
+                    mode = MoveMode.LINGER,
+                    route = null,
+                    joystick = it.joystick.copy(cruise = false),
+                    origin = anchor,
+                    lingerAt = null,
+                    building = null,
+                    lingerConfig = clean,
+                    lingerRadiusM = clean.radiusM,
+                )
+            }
+            return
+        }
+        when {
+            now.building != null -> {
+                lingering = Linger(now.building, from = from, paceProfile = clean.pace, center = anchor)
+                publish {
+                    it.copy(
+                        mode = MoveMode.LINGER,
+                        origin = anchor,
+                        lingerAt = null,
+                        lingerConfig = clean,
+                        lingerRadiusM = null,
+                    )
+                }
+            }
+            now.mode == MoveMode.LINGER && now.lingerRadiusM == null && lingering != null -> {
+                lingering = Linger(null, from = from, paceProfile = clean.pace, center = anchor)
+                publish {
+                    it.copy(
+                        mode = MoveMode.LINGER,
+                        origin = anchor,
+                        lingerAt = null,
+                        building = null,
+                        lingerConfig = clean,
+                        lingerRadiusM = null,
+                    )
+                }
+            }
+            else -> {
+                lingering = null
+                publish {
+                    it.copy(
+                        mode = if (it.joystick.visible) MoveMode.JOYSTICK else MoveMode.PINNED,
+                        speedMps = 0.0,
+                        origin = anchor,
+                        lingerAt = anchor,
+                        building = null,
+                        lingerConfig = clean,
+                        lingerRadiusM = null,
+                    )
+                }
+            }
         }
     }
 
@@ -158,8 +282,9 @@ class MockSession {
     }
 
     @Synchronized
-    fun startRoute(route: SavedRoute) {
+    fun startRoute(route: SavedRoute, lingerConfig: LingerConfig = LingerConfig()) {
         if (route.path.isEmpty()) return
+        val clean = lingerConfig.sanitized()
         val timeline = route.trip?.takeIf { it.fits(route.path) }?.let { Timeline(route.path, it) }
         val sim = RouteSimulator(route.path, route.loop, timeline)
         val first = sim.step(0.0, pace(route))
@@ -177,6 +302,8 @@ class MockSession {
                 origin = null,
                 lingerAt = null,
                 building = null,
+                lingerConfig = clean,
+                lingerRadiusM = null,
             )
         }
     }
@@ -258,6 +385,36 @@ class MockSession {
         }
         val r = sim.seek(fraction, pace(status.route))
         val playing = !sim.paused && !r.finished
+        if (r.finished && status.route.linger && now.lingerConfig.mode == LingerMode.AREA) {
+            val clean = now.lingerConfig.sanitized()
+            simulator = null
+            physics.halt()
+            lingering = Linger(
+                building = null,
+                from = r.position,
+                areaRadiusM = clean.radiusM,
+                paceProfile = clean.pace,
+                center = r.position,
+            )
+            publish {
+                it.copy(
+                    run = if (sim.paused) RunState.PAUSED else RunState.RUNNING,
+                    mode = MoveMode.LINGER,
+                    name = status.route.path.lastOrNull()?.name ?: status.route.name,
+                    position = r.position,
+                    bearing = r.bearing,
+                    speedMps = 0.0,
+                    route = null,
+                    origin = r.position,
+                    lingerAt = null,
+                    building = null,
+                    lingerConfig = clean,
+                    lingerRadiusM = clean.radiusM,
+                    joystick = it.joystick.copy(cruise = false),
+                )
+            }
+            return
+        }
         publish {
             it.copy(
                 run = if (sim.paused) RunState.PAUSED else RunState.RUNNING,
@@ -345,6 +502,7 @@ class MockSession {
                     joystick = it.joystick.copy(cruise = true),
                     lingerAt = null,
                     building = null,
+                    lingerRadiusM = null,
                 )
             }
         } else {
@@ -362,7 +520,14 @@ class MockSession {
         simulator?.pause()
         lingering = null
         publish {
-            it.copy(run = RunState.RUNNING, mode = MoveMode.JOYSTICK, route = it.route?.copy(playing = false), lingerAt = null, building = null)
+            it.copy(
+                run = RunState.RUNNING,
+                mode = MoveMode.JOYSTICK,
+                route = it.route?.copy(playing = false),
+                lingerAt = null,
+                building = null,
+                lingerRadiusM = null,
+            )
         }
     }
 
@@ -378,6 +543,32 @@ class MockSession {
         val fix = when {
             now.mode == MoveMode.ROUTE && sim != null -> {
                 val r = sim.step(dt, now.route?.let { pace(it.route) })
+                val routeStatus = now.route
+                if (r.finished && routeStatus != null && routeStatus.route.linger && now.lingerConfig.mode == LingerMode.AREA) {
+                    val clean = now.lingerConfig.sanitized()
+                    simulator = null
+                    lingering = Linger(
+                        building = null,
+                        from = r.position,
+                        areaRadiusM = clean.radiusM,
+                        paceProfile = clean.pace,
+                        center = r.position,
+                    )
+                    _state.value = now.copy(
+                        mode = MoveMode.LINGER,
+                        name = routeStatus.route.path.lastOrNull()?.name ?: routeStatus.route.name,
+                        position = r.position,
+                        bearing = r.bearing,
+                        speedMps = 0.0,
+                        route = null,
+                        origin = r.position,
+                        lingerAt = null,
+                        building = null,
+                        lingerConfig = clean,
+                        lingerRadiusM = clean.radiusM,
+                    )
+                    return MockFix(r.position, r.bearing, 0.0, r.elevation)
+                }
                 _state.value = now.copy(
                     position = r.position,
                     bearing = r.bearing,

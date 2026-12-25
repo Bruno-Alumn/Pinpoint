@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.ContextCompat
 import android.content.Intent
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
@@ -17,10 +18,16 @@ class MockController(
     /** Called when the user takes over from a running routine. */
     private val onManual: () -> Unit,
 ) {
-    fun teleport(name: String, at: LatLng, linger: Boolean = false, byRoutine: Boolean = false): Boolean {
+    fun teleport(
+        name: String,
+        at: LatLng,
+        linger: Boolean = false,
+        byRoutine: Boolean = false,
+        lingerConfig: LingerConfig = store.prefs.value.settings.linger,
+    ): Boolean {
         if (!access.refresh()) return false
         if (!byRoutine) onManual()
-        session.teleport(name, at, linger)
+        session.teleport(name, at, linger, lingerConfig)
         store.recordPlace(name, at)
         store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger) }
         return startService()
@@ -29,7 +36,7 @@ class MockController(
     fun playRoute(route: SavedRoute, byRoutine: Boolean = false): Boolean {
         if (!access.refresh() || route.path.size < 2) return false
         if (!byRoutine) onManual()
-        session.startRoute(route)
+        session.startRoute(route, store.prefs.value.settings.linger)
         store.recordRoute(route)
         store.updatePrefs { it.copy(lastPlace = Place("last", route.name, route.path.first().latLng), lastLinger = false) }
         return startService()

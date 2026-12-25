@@ -121,6 +121,7 @@ import io.github.brunoalumn.pinpoint.map.MapGestureListener
 import io.github.brunoalumn.pinpoint.map.MapMarkers
 import io.github.brunoalumn.pinpoint.map.MapView
 import io.github.brunoalumn.pinpoint.map.RealMarker
+import io.github.brunoalumn.pinpoint.map.WanderZone
 import io.github.brunoalumn.pinpoint.map.credits
 import io.github.brunoalumn.pinpoint.map.isDark
 import io.github.brunoalumn.pinpoint.map.label
@@ -157,6 +158,8 @@ private data class MapChromeState(
     val injecting: Boolean,
     val joystickVisible: Boolean,
     val building: List<LatLng>,
+    val lingerOrigin: LatLng?,
+    val lingerRadiusM: Double?,
     val routePath: List<RoutePoint>?,
     val routeLoop: LoopMode?,
     val routeTrip: Trip?,
@@ -170,6 +173,8 @@ private data class MapChromeState(
                 injecting = s.injecting,
                 joystickVisible = s.joystick.visible,
                 building = s.building?.outline.orEmpty(),
+                lingerOrigin = s.origin.takeIf { s.mode == MoveMode.LINGER && s.lingerRadiusM != null },
+                lingerRadiusM = s.lingerRadiusM.takeIf { s.mode == MoveMode.LINGER },
                 routePath = r?.path,
                 routeLoop = r?.loop,
                 routeTrip = r?.trip,
@@ -363,6 +368,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
             }
         } else if (vm.tab == PanelTab.ROUTE) vm.draft.path else emptyList()
 
+        val lingerOrigin = chrome.lingerOrigin
+        val lingerRadius = chrome.lingerRadiusM
+        val wanderZone = if (lingerOrigin != null && lingerRadius != null) {
+            WanderZone(
+                center = lingerOrigin,
+                radiusM = lingerRadius,
+                label = Format.radius(lingerRadius, settings.units),
+            )
+        } else null
+
         MapView(
             state = vm.map,
             layer = layer,
@@ -375,6 +390,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 stops = shownStops,
                 selectedStop = vm.selectedStop,
                 building = chrome.building,
+                wanderZone = wanderZone,
                 pin = activePin,
                 crosshair = vm.tab == PanelTab.PIN && vm.pin == null && !vm.following,
                 you = real?.let { RealMarker(it.at, it.accuracyM, live = !chrome.injecting) },
