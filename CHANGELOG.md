@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.12.0
+
+Custom speed presets and finer speed ergonomics for the floating Joystick.
+
+- **Custom speed presets**: configure 2 to 6 personalized joystick presets (name + exact speed from `0.5` to `200 km/h` or `0.5` to `124 mph`), reorder them, or add one-tap starter presets (*Creep*, *Stroll*, *Hatch*, *Scooter*, *City*, *Highway*) in **Settings › Joystick**, with full JSON backup and restore support.
+- **One-tap preset grid on the floating Joystick**: switch directly to any saved preset in a single tap—replacing blind cycling—with active preset highlighting in Signal Orange (or Amber while paused).
+- **Fine `−` / `+` speed stepper with hold-to-repeat**: nudge speed cleanly in adaptive unit-aware steps (`0.5` under 15 km/h or 10 mph, `1` in mid-range, `5` at highway speeds) with haptic ticks, or hold to sweep smoothly without wrestling a tiny slider.
+- **Smoother low-speed slider & decimal precision**: an expanded nonlinear slider curve gives slow walking and indoor speeds (`0.5–15 km/h`) generous travel, while speeds below 20 display clean decimal precision (such as `9.5 km/h` or `3.5 mph`) across the joystick, Settings, and home-screen widget.
+
 ## 1.11.0
 
 Android home-screen widget for one-tap teleporting and live session control.

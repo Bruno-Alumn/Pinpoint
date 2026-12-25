@@ -235,7 +235,7 @@ object WidgetState {
         val remainingBucket = state.route?.let { r ->
             if (r.remaining.isFinite()) (r.remaining.coerceAtLeast(0.0) / REMAINING_BUCKET_M).roundToInt() else 0
         }
-        val speedRounded = if (state.joystick.speedKmh.isFinite()) state.joystick.speedKmh.roundToInt() else 0
+        val speedRounded = if (state.joystick.speedKmh.isFinite()) (state.joystick.speedKmh * 10.0).roundToInt() else 0
         return WidgetSyncKey(
             run = state.run,
             mode = state.mode,
@@ -283,7 +283,7 @@ object WidgetState {
                 }
             }
             MoveMode.JOYSTICK -> {
-                val speed = Format.speed(state.joystick.speedKmh, units)
+                val speed = Format.speedFine(state.joystick.speedKmh, units)
                 if (state.joystick.cruise) "Cruise · $speed" else "Joystick · $speed"
             }
             MoveMode.LINGER -> state.modeLabel

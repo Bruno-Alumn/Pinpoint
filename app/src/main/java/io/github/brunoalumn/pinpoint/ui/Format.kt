@@ -42,6 +42,31 @@ object Format {
         }
     }
 
+    /** Fine-precision speed for the joystick and presets (keeps `.5` / decimals under 20, trims `.0`). */
+    fun speedFine(kmh: Double, units: Units): String {
+        val suffix = if (units == Units.METRIC) "km/h" else "mph"
+        return "${speedNumber(kmh, units)} $suffix"
+    }
+
+    /** Compact numeric speed without unit suffix, for tight preset pills on the floating joystick. */
+    fun speedNumber(kmh: Double, units: Units): String {
+        val safe = if (kmh.isFinite()) kmh.coerceAtLeast(0.0) else 0.0
+        val value = when (units) {
+            Units.METRIC -> safe
+            Units.IMPERIAL -> safe / KM_PER_MILE
+        }
+        return if (value < 20.0) {
+            val tenths = (value * 10.0).roundToInt()
+            if (tenths % 10 == 0) {
+                (tenths / 10).toString()
+            } else {
+                String.format(Locale.getDefault(), "%.1f", tenths / 10.0)
+            }
+        } else {
+            value.roundToInt().toString()
+        }
+    }
+
     /** Heights and accuracies. */
     fun meters(m: Double, units: Units): String {
         val safe = if (m.isFinite()) m else 0.0

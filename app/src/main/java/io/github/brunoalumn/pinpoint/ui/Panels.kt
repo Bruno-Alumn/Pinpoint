@@ -124,7 +124,7 @@ private fun ActiveSession(vm: MainViewModel, mock: MockState, units: Units, modi
         routine != null -> routine?.text.orEmpty()
         mock.lingerAt != null -> "Finding building outline…"
         mock.mode == MoveMode.LINGER -> "${mock.modeLabel} · ${if (mock.speedMps > 0) "Walking inside" else "Resting"}"
-        mock.speedMps > 0 -> "${mock.modeLabel} · ${Format.speed(mock.speedMps * 3.6, units)}"
+        mock.speedMps > 0 -> "${mock.modeLabel} · ${if (mock.mode == MoveMode.JOYSTICK) Format.speedFine(mock.speedMps * 3.6, units) else Format.speed(mock.speedMps * 3.6, units)}"
         else -> mock.modeLabel
     }
     LiveSessionBar(

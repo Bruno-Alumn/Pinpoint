@@ -56,6 +56,14 @@ class FormatTest {
         assertEquals("1 h 5 min", Format.duration(3900.0))
         assertEquals("500 m", Format.distance(500.0, Units.METRIC))
         assertEquals("31 mph", Format.speed(50.0, Units.IMPERIAL))
+        assertEquals("5 km/h", Format.speedFine(5.0, Units.METRIC))
+        assertEquals("9.5 km/h", Format.speedFine(9.5, Units.METRIC))
+        assertEquals("0.5 km/h", Format.speedFine(0.5, Units.METRIC))
+        assertEquals("60 km/h", Format.speedFine(60.4, Units.METRIC))
+        assertEquals("3.1 mph", Format.speedFine(5.0, Units.IMPERIAL))
+        assertEquals("9.5", Format.speedNumber(9.5, Units.METRIC))
+        assertEquals("60", Format.speedNumber(60.0, Units.METRIC))
+        assertEquals("0 km/h", Format.speedFine(Double.NaN, Units.METRIC))
         assertTrue(Format.bytes(-100L).startsWith("0"))
     }
 

@@ -96,7 +96,7 @@ fun ExportBackupDialog(
                 BackupCategoryRow(
                     icon = Icons.Rounded.Tune,
                     title = "Settings",
-                    detail = "Theme, units, accuracy & intervals",
+                    detail = "Theme, units, accuracy, intervals & joystick",
                     checked = selection.settings,
                     enabled = true,
                     onToggle = { selection = selection.copy(settings = it) },
@@ -205,7 +205,7 @@ fun RestoreBackupDialog(
                 BackupCategoryRow(
                     icon = Icons.Rounded.Tune,
                     title = "Settings",
-                    detail = if (document.settings == null) "Not in backup" else "Theme, units, accuracy & intervals",
+                    detail = if (document.settings == null) "Not in backup" else "Theme, units, accuracy, intervals & joystick",
                     checked = selection.settings && document.settings != null,
                     enabled = document.settings != null,
                     onToggle = { selection = selection.copy(settings = it) },

@@ -114,6 +114,7 @@ import io.github.brunoalumn.pinpoint.map.isDark
 import io.github.brunoalumn.pinpoint.map.label
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.mock.MoveMode
 import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import kotlinx.coroutines.delay
@@ -479,7 +480,7 @@ private fun livePillLabel(mock: MockState, routine: RoutineStatus?, units: Units
     val status = when {
         mock.run == RunState.PAUSED -> "Paused"
         routine != null -> routine.text
-        mock.speedMps > 0 -> Format.speed(mock.speedMps * 3.6, units)
+        mock.speedMps > 0 -> if (mock.mode == MoveMode.JOYSTICK) Format.speedFine(mock.speedMps * 3.6, units) else Format.speed(mock.speedMps * 3.6, units)
         else -> mock.modeLabel
     }
     return if (mock.name.isBlank() || routine != null) status else "$status · ${mock.name}"

@@ -9,6 +9,7 @@ import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.core.RouteSimulator
 import io.github.brunoalumn.pinpoint.core.Timeline
+import io.github.brunoalumn.pinpoint.data.JoystickSpeedPresets
 import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import kotlinx.coroutines.channels.Channel
@@ -352,7 +353,10 @@ class MockSession {
     }
 
     @Synchronized
-    fun setJoystickSpeed(kmh: Double) = publish { it.copy(joystick = it.joystick.copy(speedKmh = kmh)) }
+    fun setJoystickSpeed(kmh: Double) {
+        val clamped = JoystickSpeedPresets.clampKmh(kmh)
+        publish { it.copy(joystick = it.joystick.copy(speedKmh = clamped)) }
+    }
 
     private fun takeOver() {
         simulator?.pause()

@@ -185,6 +185,14 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 ) { v -> set { it.copy(stillIntervalMs = v) } }
             }
 
+            Group("Joystick") {
+                JoystickPresetsContent(
+                    presets = settings.joystickPresets,
+                    units = settings.units,
+                    onChange = { next -> set { it.copy(joystickPresets = next) } },
+                )
+            }
+
             Group("Display") {
                 ChoiceRow(
                     title = "Theme",
