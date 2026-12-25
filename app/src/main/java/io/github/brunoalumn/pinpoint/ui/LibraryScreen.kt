@@ -3,8 +3,8 @@ package io.github.brunoalumn.pinpoint.ui
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,8 +64,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
@@ -166,7 +164,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
         untaggedOnly = false
     }
 
-    Column(Modifier.statusBarsPadding().imePadding()) {
+    val inRail = LocalInSideRail.current
+    val bottomPadding = if (inRail) 16.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+
+    Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
         ScreenHeader("Library", { vm.screen = Screen.MAP }) {
             when (shelf) {
                 Shelf.RECENT -> if (library.history.isNotEmpty()) AccentTextButton("Clear", vm::clearHistory)
@@ -205,7 +206,11 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 onClear = { filterQuery = "" },
             )
         }
-        if (shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty(),
+            enter = PinpointMotion.expandEnter,
+            exit = PinpointMotion.expandExit,
+        ) {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -258,11 +263,16 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 }
             }
         }
-        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp)) {
+        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding)) {
             when (shelf) {
                 Shelf.FAVORITES -> {
                     if (library.favorites.isEmpty()) item {
-                        EmptyState(Icons.Rounded.StarBorder, "No favorites yet", "Tap the star next to any place on the map to keep it here.")
+                        EmptyState(
+                            Icons.Rounded.StarBorder,
+                            "No favorites yet",
+                            "Tap the star next to any place on the map to keep it here.",
+                            accent = MaterialTheme.extra.star,
+                        )
                     } else if (filteredFavorites.isEmpty()) item {
                         FilteredEmptyState("No matching favorites", clearFilters)
                     }
@@ -292,8 +302,9 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             },
                         ) {
                             if (activeHere) {
-                                LiveStatusDot(
+                                LiveBeaconDot(
                                     color = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated,
+                                    active = !paused,
                                     label = if (paused) "Mock location paused here" else "Active mock location",
                                     modifier = Modifier.padding(end = 4.dp),
                                 )
@@ -308,12 +319,14 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 }
                 Shelf.ROUTES -> {
                     if (library.routes.isEmpty()) item {
-                        EmptyState(Icons.Rounded.Route, "No saved routes yet", "Draw or import a GPX route on the map, then save it to keep it here.")
-                        SecondaryButton(
-                            "Import GPX",
-                            { importGpx.launch(arrayOf("*/*")) },
-                            Modifier.fillMaxWidth().padding(horizontal = 40.dp),
-                            Icons.Rounded.FileOpen,
+                        EmptyState(
+                            Icons.Rounded.Route,
+                            "No saved routes yet",
+                            "Draw or import a GPX route on the map, then save it to keep it here.",
+                            accent = MaterialTheme.colorScheme.primary,
+                            action = {
+                                SecondaryButton("Import GPX", { importGpx.launch(arrayOf("*/*")) }, icon = Icons.Rounded.FileOpen)
+                            },
                         )
                     } else if (filteredRoutes.isEmpty()) item {
                         FilteredEmptyState("No matching routes", clearFilters)
@@ -328,8 +341,9 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             clickLabel = "Show on map",
                         ) {
                             if (activeRoute) {
-                                LiveStatusDot(
+                                LiveBeaconDot(
                                     color = statusColor,
+                                    active = !paused,
                                     label = if (paused) "Route paused" else "Route active",
                                     modifier = Modifier.padding(end = 4.dp),
                                 )
@@ -345,12 +359,19 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 }
                 Shelf.ROUTINES -> {
                     if (library.routines.isEmpty()) item {
-                        EmptyState(Icons.Rounded.EventRepeat, "No routines yet", "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.")
-                        SecondaryButton("New routine", { vm.editRoutine(null) }, Modifier.fillMaxWidth().padding(horizontal = 40.dp), Icons.Rounded.Add)
+                        EmptyState(
+                            Icons.Rounded.EventRepeat,
+                            "No routines yet",
+                            "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.",
+                            accent = MaterialTheme.colorScheme.primary,
+                            action = {
+                                SecondaryButton("New routine", { vm.editRoutine(null) }, icon = Icons.Rounded.Add)
+                            },
+                        )
                         RoutineTemplatesCard(
                             favorites = library.favorites,
                             onPick = vm::applyRoutineTemplate,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     } else if (filteredRoutines.isEmpty()) item {
                         FilteredEmptyState("No matching routines", clearFilters)
@@ -364,8 +385,9 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             tint = if (now != null) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         ) {
                             if (now != null) {
-                                LiveStatusDot(
+                                LiveBeaconDot(
                                     color = statusColor,
+                                    active = !paused,
                                     label = if (paused) "Routine paused" else "Routine running",
                                     modifier = Modifier.padding(end = 4.dp),
                                 )
@@ -505,19 +527,12 @@ private fun LibraryFilterBar(
 
 @Composable
 private fun FilteredEmptyState(title: String, onClear: () -> Unit) {
-    EmptyState(Icons.Rounded.SearchOff, title, "Try a different search or clear your filters.")
-    SecondaryButton("Clear filters", onClear, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
-}
-
-@Composable
-private fun LiveStatusDot(color: Color, label: String, modifier: Modifier = Modifier) {
-    Box(
-        modifier.size(16.dp).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(16.dp).clip(CircleShape).background(color.copy(alpha = 0.22f)))
-        Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-    }
+    EmptyState(
+        Icons.Rounded.SearchOff,
+        title,
+        "Try a different search or clear your filters.",
+        action = { SecondaryButton("Clear filters", onClear) },
+    )
 }
 
 @Composable

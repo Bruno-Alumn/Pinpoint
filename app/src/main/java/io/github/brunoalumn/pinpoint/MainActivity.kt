@@ -19,6 +19,7 @@ import io.github.brunoalumn.pinpoint.data.ThemeMode
 import io.github.brunoalumn.pinpoint.ui.MainViewModel
 import io.github.brunoalumn.pinpoint.ui.PinpointUi
 import io.github.brunoalumn.pinpoint.ui.activeMapLayer
+import io.github.brunoalumn.pinpoint.ui.isNavBarDark
 import io.github.brunoalumn.pinpoint.ui.isStatusBarDark
 import io.github.brunoalumn.pinpoint.ui.theme.PinpointTheme
 
@@ -41,13 +42,16 @@ class MainActivity : ComponentActivity() {
             var statusBarDark by remember {
                 mutableStateOf(isStatusBarDark(dark, initialLayer, vm.screen, wide = false))
             }
-            LaunchedEffect(statusBarDark, dark) {
+            var navBarDark by remember {
+                mutableStateOf(isNavBarDark(dark, initialLayer, vm.screen, wide = false))
+            }
+            LaunchedEffect(statusBarDark, navBarDark) {
                 val statusStyle = if (statusBarDark) {
                     SystemBarStyle.dark(Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                 }
-                val navStyle = if (dark) {
+                val navStyle = if (navBarDark) {
                     SystemBarStyle.dark(Color.TRANSPARENT)
                 } else {
                     SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
@@ -55,7 +59,10 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusStyle, navStyle)
             }
             PinpointTheme(dark) {
-                PinpointUi(vm, prefs.settings, dark) { statusBarDark = it }
+                PinpointUi(vm, prefs.settings, dark) { statusDark, navDark ->
+                    statusBarDark = statusDark
+                    navBarDark = navDark
+                }
             }
         }
     }

@@ -5,7 +5,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -37,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Search
@@ -88,7 +92,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -125,6 +128,16 @@ import kotlinx.coroutines.flow.map
 
 private val LocationPermissions = arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
 
+/** Discrete content mode of the bottom dock so transitions crossfade cleanly without resetting state. */
+internal enum class DockMode { DIRECTIONS, PIN, ROUTE_EDITOR, ROUTE_PLAYER }
+
+internal fun resolveDockMode(directionsOpen: Boolean, tab: PanelTab, hasActiveRoute: Boolean): DockMode = when {
+    directionsOpen -> DockMode.DIRECTIONS
+    tab == PanelTab.PIN -> DockMode.PIN
+    hasActiveRoute -> DockMode.ROUTE_PLAYER
+    else -> DockMode.ROUTE_EDITOR
+}
+
 /**
  * Low-frequency projection of [MockState] for map chrome so 2–5 Hz telemetry ticks
  * (position, speed, ETA) never recompose MapView, layerBackdrop glass, or top/side bars.
@@ -159,6 +172,8 @@ private data class MapChromeState(
 
 private fun initialMapChrome(vm: MainViewModel): MapChromeState = MapChromeState.from(vm.session.state.value)
 
+private fun initialHasActiveRoute(vm: MainViewModel): Boolean = vm.session.state.value.route != null
+
 /** An action on the real location, which asks for the permission first if it has to. */
 @Composable
 fun rememberWithReal(vm: MainViewModel, then: (LatLng) -> Unit): () -> Unit {
@@ -171,7 +186,7 @@ fun rememberWithReal(vm: MainViewModel, then: (LatLng) -> Unit): () -> Unit {
 }
 
 @Composable
-fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp? = null) {
+fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: FoldPosture = FoldPosture.Flat) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -239,6 +254,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
     val glassValue = remember(glass, busy) { Glass(glass, busy) }
     CompositionLocalProvider(LocalGlass provides glassValue) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
+        val bookSplit = fold.hasBookSplit(maxWidth)
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = LocalLayoutDirection.current
         val start = safe.calculateLeftPadding(direction)
@@ -248,16 +264,17 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
         val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
         var panel by remember { mutableStateOf(0.dp) }
         var topBarHeight by remember { mutableStateOf(TopBarHeight) }
-        val panelWidth = if (wide) sidePaneWidth(maxWidth, hinge) - (if (hinge != null) start else 0.dp) else maxWidth - start - end - 24.dp
+        val panelWidth = if (wide) sidePaneWidth(maxWidth, fold.verticalLeft) - (if (bookSplit) start else 0.dp) else maxWidth - start - end - 24.dp
+        val mapStart = rightPaneStart(maxWidth, start, fold)
 
-        // The crosshair glides with the panel instead of jumping when its height changes.
-        val coverage = with(density) { (if (wide) bottom else panel + bottom + 12.dp).toPx() }
-        val covered by animateFloatAsState(coverage, tween(220), label = "covered")
+        // The crosshair glides with the panel (or centers in the upper half in tabletop posture).
+        val coverage = with(density) { mapBottomInset(maxWidth, maxHeight, bottom, panel, fold).toPx() }
+        val covered by animateFloatAsState(coverage, tween(200), label = "covered")
         val header = (if (vm.directionsOpen) topBarHeight.coerceAtLeast(directionsBarHeight(vm.waypoints.size)) else TopBarHeight) + 12.dp
         val topTargetPx = with(density) { (if (wide) top else top + header).toPx() }
-        val topCovered by animateFloatAsState(topTargetPx, tween(220), label = "topCovered")
+        val topCovered by animateFloatAsState(topTargetPx, tween(200), label = "topCovered")
         val settled by rememberUpdatedState(panel > 0.dp && covered == coverage && topCovered == topTargetPx)
-        val left = with(density) { (if (wide) panelWidth + start + 24.dp else 0.dp).toPx() }
+        val left = with(density) { (if (wide) mapStart else 0.dp).toPx() }
         SideEffect { vm.map.insets(topCovered, covered, left) }
         LaunchedEffect(vm.suggestion, vm.directionsOpen) {
             val shown = vm.suggestion?.takeIf { vm.directionsOpen } ?: return@LaunchedEffect
@@ -311,23 +328,30 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
         val bar = Modifier.padding(start = start + 12.dp, end = end + 12.dp, top = top + 8.dp)
             .then(if (wide) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
             .onSizeChanged { topBarHeight = with(density) { it.height.toDp() } }
-        if (vm.directionsOpen) DirectionsBar(vm, bar) else TopMapBar(vm, bar)
+        AnimatedContent(
+            targetState = vm.directionsOpen,
+            modifier = bar,
+            transitionSpec = { PinpointMotion.barSwap(targetState) },
+            label = "topMapBar",
+        ) { inDirections ->
+            if (inDirections) DirectionsBar(vm, Modifier.fillMaxWidth()) else TopMapBar(vm, Modifier.fillMaxWidth())
+        }
 
         val showLivePill = chrome.active && vm.directionsOpen
         Column(
             Modifier.align(Alignment.TopCenter).padding(
-                start = if (wide) panelWidth + start + 24.dp else 16.dp,
+                start = if (wide) mapStart + 12.dp else 16.dp,
                 end = 16.dp,
                 top = top + if (wide) 12.dp else header + 8.dp,
             ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AnimatedVisibility(showLivePill) {
+            AnimatedVisibility(showLivePill, enter = PinpointMotion.pillEnter, exit = PinpointMotion.pillExit) {
                 LiveDirectionsPill(vm, settings.units)
             }
             val activeDownload = vm.offlineDownload?.takeIf { it.active && !vm.layersSheetOpen }
-            AnimatedVisibility(activeDownload != null) {
+            AnimatedVisibility(activeDownload != null, enter = PinpointMotion.pillEnter, exit = PinpointMotion.pillExit) {
                 activeDownload?.let { progress ->
                     OfflineDownloadPill(
                         progress = progress,
@@ -336,7 +360,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                     )
                 }
             }
-            AnimatedVisibility(vm.tiles.offline) {
+            AnimatedVisibility(vm.tiles.offline, enter = PinpointMotion.pillEnter, exit = PinpointMotion.pillExit) {
                 Panel(shape = CircleShape) {
                     Text(
                         "Offline · Showing saved tiles",
@@ -395,16 +419,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
             Modifier
                 .align(Alignment.BottomStart)
                 .padding(
-                    start = if (wide) panelWidth + start + 24.dp else start + 20.dp,
+                    start = if (wide) mapStart + 12.dp else start + 20.dp,
                     bottom = if (wide) bottom + 8.dp else panel + bottom + 16.dp,
                     end = 68.dp,
                 ),
             style = TextStyle(
                 fontSize = 10.sp,
                 lineHeight = 13.sp,
-                color = if (layer.isDark) Color(0xFFA9B0BD) else Color(0xFF5C616B),
+                color = if (layer.isDark) Color(0xFFB5BCC9) else Color(0xFF565B65),
                 // Readable on any map without a box behind it.
-                shadow = Shadow(scrim, blurRadius = 6f),
+                shadow = Shadow(scrim, blurRadius = if (layer == MapLayer.SATELLITE) 8f else 6f),
             ),
         )
 
@@ -413,7 +437,8 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
                 .align(Alignment.BottomStart)
                 .padding(start = start + 12.dp, bottom = bottom + 12.dp)
                 .width(panelWidth)
-                .heightIn(max = (maxHeight - top - bottom - if (wide) header + 24.dp else header + 116.dp).coerceAtLeast(140.dp))
+                .heightIn(max = dockMaxHeight(maxWidth, maxHeight, top, bottom, header, fold))
+                .animateContentSize(PinpointMotion.dockSizeSpec)
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {
@@ -453,12 +478,27 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, hinge: Dp?
 /** Isolated collector so high-frequency route/speed ticks only recompose the bottom dock. */
 @Composable
 private fun BottomDockContent(vm: MainViewModel, settings: Settings) {
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
-        if (vm.directionsOpen) {
-            DirectionsPanel(vm, settings)
-        } else {
-            val mock by vm.session.state.collectAsStateWithLifecycle()
-            if (vm.tab == PanelTab.PIN) PinPanel(vm, mock, settings) else RoutePanel(vm, mock, settings)
+    val hasActiveRoute by remember(vm) {
+        vm.session.state.map { it.route != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialHasActiveRoute(vm) })
+    val mode = resolveDockMode(vm.directionsOpen, vm.tab, hasActiveRoute)
+    AnimatedContent(
+        targetState = mode,
+        transitionSpec = { PinpointMotion.modeCrossfade() },
+        label = "bottomDockMode",
+    ) { target ->
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp)) {
+            when (target) {
+                DockMode.DIRECTIONS -> DirectionsPanel(vm, settings)
+                DockMode.PIN -> {
+                    val mock by vm.session.state.collectAsStateWithLifecycle()
+                    PinPanel(vm, mock, settings)
+                }
+                DockMode.ROUTE_EDITOR, DockMode.ROUTE_PLAYER -> {
+                    val mock by vm.session.state.collectAsStateWithLifecycle()
+                    RoutePanel(vm, mock, settings)
+                }
+            }
         }
     }
 }
@@ -612,40 +652,73 @@ private fun LayerSheet(
 }
 
 @Composable
-private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Modifier, onClick: () -> Unit) = Column(
-    modifier.clip(MaterialTheme.shapes.medium).selectable(on, role = Role.RadioButton, onClick = onClick).padding(2.dp),
-    horizontalAlignment = Alignment.CenterHorizontally,
-) {
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(60.dp)
-            .clip(MaterialTheme.shapes.small)
-            .border(
-                width = if (on) 2.dp else 1.dp,
-                color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                shape = MaterialTheme.shapes.small,
-            ),
-    ) {
-        if (layer == null) {
-            preview(MapLayer.DARK)
-            val half = Path().apply { moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
-            drawContext.canvas.save()
-            drawContext.canvas.clipPath(half)
-            preview(MapLayer.STANDARD)
-            drawContext.canvas.restore()
-        } else {
-            preview(layer)
-        }
-    }
-    Text(
-        name,
-        Modifier.padding(top = 6.dp),
-        style = if (on) MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp) else MaterialTheme.typography.labelMedium,
-        color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
-        maxLines = 1,
+private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    val borderColor by animateColorAsState(
+        if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        label = "layerBorder",
     )
+    val textColor by animateColorAsState(
+        if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "layerLabel",
+    )
+    Column(
+        modifier
+            .clip(MaterialTheme.shapes.medium)
+            .selectable(on, role = Role.RadioButton) {
+                if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(60.dp)
+                .clip(MaterialTheme.shapes.small)
+                .border(width = if (on) 2.dp else 1.dp, color = borderColor, shape = MaterialTheme.shapes.small),
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                if (layer == null) {
+                    preview(MapLayer.DARK)
+                    val half = Path().apply { moveTo(size.width, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close() }
+                    drawContext.canvas.save()
+                    drawContext.canvas.clipPath(half)
+                    preview(MapLayer.STANDARD)
+                    drawContext.canvas.restore()
+                } else {
+                    preview(layer)
+                }
+            }
+            if (on) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
+            }
+        }
+        Text(
+            name,
+            Modifier.padding(top = 6.dp),
+            style = if (on) MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp) else MaterialTheme.typography.labelMedium,
+            color = textColor,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+        )
+    }
 }
 
 /** A small abstract of each layer's look: ground, water, a park and two roads. */

@@ -3,12 +3,6 @@ package io.github.brunoalumn.pinpoint.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -35,7 +29,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -67,6 +63,9 @@ internal fun directionsBarHeight(stopCount: Int): Dp {
 internal fun activeMapLayer(preferred: MapLayer?, appDark: Boolean): MapLayer =
     preferred ?: if (appDark) MapLayer.DARK else MapLayer.STANDARD
 
+/** True when an overlay screen (Search, Library, Routine, Settings) is docked inside the wide-screen floating rail. */
+internal val LocalInSideRail = compositionLocalOf { false }
+
 /**
  * Whether the status bar sits over a dark backdrop (so system status icons should be light).
  * On the map—and on wide layouts where docked overlay panels sit below the status bar—this
@@ -75,14 +74,34 @@ internal fun activeMapLayer(preferred: MapLayer?, appDark: Boolean): MapLayer =
 internal fun isStatusBarDark(appDark: Boolean, layer: MapLayer, screen: Screen, wide: Boolean): Boolean =
     if (screen == Screen.MAP || wide) layer.isDark else appDark
 
-/** Where a half-folded book-style hinge splits the window, or null when the screen is flat. */
+/**
+ * Whether the bottom navigation bar / gesture pill sits over a dark backdrop (so system nav icons stay light).
+ * Mirrors [isStatusBarDark]: follows the map layer on the map and wide layouts (where the map fills
+ * the bottom edge behind the floating chrome) and the app theme on full-screen phone overlays.
+ */
+internal fun isNavBarDark(appDark: Boolean, layer: MapLayer, screen: Screen, wide: Boolean): Boolean =
+    if (screen == Screen.MAP || wide) layer.isDark else appDark
+
+/** Separating hinge bounds for half-open book (vertical) or tabletop (horizontal) foldables. */
 @Composable
-private fun rememberHinge(): Dp? {
-    val activity = LocalActivity.current ?: return null
+private fun rememberFoldPosture(): FoldPosture {
+    val activity = LocalActivity.current ?: return FoldPosture.Flat
     val layout by remember(activity) { WindowInfoTracker.getOrCreate(activity).windowLayoutInfo(activity) }.collectAsStateWithLifecycle(null)
     val fold = layout?.displayFeatures?.filterIsInstance<FoldingFeature>()
-        ?.firstOrNull { it.isSeparating && it.orientation == FoldingFeature.Orientation.VERTICAL } ?: return null
-    return with(LocalDensity.current) { fold.bounds.left.toDp() }
+        ?.firstOrNull { it.isSeparating } ?: return FoldPosture.Flat
+    return with(LocalDensity.current) {
+        when (fold.orientation) {
+            FoldingFeature.Orientation.VERTICAL -> FoldPosture(
+                verticalLeft = fold.bounds.left.toDp(),
+                verticalRight = fold.bounds.right.toDp(),
+            )
+            FoldingFeature.Orientation.HORIZONTAL -> FoldPosture(
+                horizontalTop = fold.bounds.top.toDp(),
+                horizontalBottom = fold.bounds.bottom.toDp(),
+            )
+            else -> FoldPosture.Flat
+        }
+    }
 }
 
 /** Shared breakpoint and side-pane width for unfolded foldables (near-square) and tablets. */
@@ -100,7 +119,7 @@ fun PinpointUi(
     vm: MainViewModel,
     settings: Settings,
     dark: Boolean,
-    onStatusBarDark: (Boolean) -> Unit = {},
+    onSystemBarsDark: (statusDark: Boolean, navDark: Boolean) -> Unit = { _, _ -> },
 ) {
     val snackbars = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
@@ -115,16 +134,19 @@ fun PinpointUi(
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
-        val hinge = rememberHinge()
-        val paneWidth = sidePaneWidth(maxWidth, hinge)
+        val fold = rememberFoldPosture()
+        val bookSplit = fold.hasBookSplit(maxWidth)
+        val paneWidth = sidePaneWidth(maxWidth, fold.verticalLeft)
         val startInset = WindowInsets.safeDrawing.asPaddingValues().calculateLeftPadding(LocalLayoutDirection.current)
         // Matches the search bar and panel on the map, which keep clear of the inset themselves.
-        val railWidth = (if (hinge != null) paneWidth else paneWidth + startInset) + 24.dp
+        val railWidth = (if (bookSplit) paneWidth else paneWidth + startInset) + 24.dp
+        val mapStart = rightPaneStart(maxWidth, startInset, fold)
         val activeLayer = activeMapLayer(settings.layer, dark)
         val statusBarDark = isStatusBarDark(dark, activeLayer, vm.screen, wide)
-        LaunchedEffect(statusBarDark) { onStatusBarDark(statusBarDark) }
+        val navBarDark = isNavBarDark(dark, activeLayer, vm.screen, wide)
+        LaunchedEffect(statusBarDark, navBarDark) { onSystemBarsDark(statusBarDark, navBarDark) }
 
-        MapScreen(vm, settings, activeLayer, hinge)
+        MapScreen(vm, settings, activeLayer, fold)
 
         // On unfolded foldables & tablets, Search/Library/Routines/Settings dock on the left rail
         // as a single matte-ceramic floating card so the live interactive map remains visible on the right.
@@ -132,29 +154,31 @@ fun PinpointUi(
             AnimatedVisibility(
                 vm.screen == screen,
                 modifier = if (wide) Modifier.align(Alignment.CenterStart).fillMaxHeight().width(railWidth) else Modifier.fillMaxSize(),
-                enter = if (wide) fadeIn() + slideInHorizontally { -it / 3 } else fadeIn() + slideInVertically { it / 24 },
-                exit = if (wide) fadeOut() + slideOutHorizontally { -it / 3 } else fadeOut() + slideOutVertically { it / 24 },
+                enter = PinpointMotion.screenEnter(wide),
+                exit = PinpointMotion.screenExit(wide),
             ) {
-                val content = @Composable {
-                    when (screen) {
-                        Screen.SEARCH -> SearchScreen(vm)
-                        Screen.LIBRARY -> LibraryScreen(vm, settings.units)
-                        Screen.ROUTINE -> RoutineScreen(vm, settings.units)
-                        else -> SettingsScreen(vm, settings)
+                CompositionLocalProvider(LocalInSideRail provides wide) {
+                    val content = @Composable {
+                        when (screen) {
+                            Screen.SEARCH -> SearchScreen(vm)
+                            Screen.LIBRARY -> LibraryScreen(vm, settings.units)
+                            Screen.ROUTINE -> RoutineScreen(vm, settings.units)
+                            else -> SettingsScreen(vm, settings)
+                        }
                     }
-                }
-                if (wide) {
-                    Panel(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Left))
-                            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-                        shape = MaterialTheme.shapes.extraLarge,
-                        useGlass = false,
-                        content = content,
-                    )
-                } else {
-                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+                    if (wide) {
+                        Panel(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Left))
+                                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
+                            shape = MaterialTheme.shapes.extraLarge,
+                            useGlass = false,
+                            content = content,
+                        )
+                    } else {
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+                    }
                 }
             }
         }
@@ -164,7 +188,7 @@ fun PinpointUi(
             wide -> Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(start = railWidth + 12.dp, end = 12.dp, top = 12.dp)
+                .padding(start = mapStart + 12.dp, end = 12.dp, top = 12.dp)
             vm.screen == Screen.MAP -> Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()

@@ -129,7 +129,10 @@ fun SearchScreen(vm: MainViewModel) {
         }
     }
 
-    Column(Modifier.statusBarsPadding().imePadding()) {
+    val inRail = LocalInSideRail.current
+    val bottomPadding = if (inRail) 12.dp else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp
+
+    Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
         Surface(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp).heightIn(min = 52.dp),
             shape = CircleShape,
@@ -189,7 +192,7 @@ fun SearchScreen(vm: MainViewModel) {
             }
         }
 
-        LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 12.dp)) {
+        LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding)) {
             when {
                 typed != null -> item {
                     PlaceRow(typed.label ?: Format.coordinates(typed.latLng), "Coordinates", typed.latLng, vm)
@@ -261,6 +264,7 @@ fun SearchScreen(vm: MainViewModel) {
                         EmptyState(
                             Icons.Rounded.TravelExplore, "Go anywhere",
                             "Type a city or address, paste coordinates, or share a pin from Google Maps to Pinpoint.",
+                            accent = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
@@ -272,6 +276,9 @@ fun SearchScreen(vm: MainViewModel) {
                         }
                     }
                     when (val state = vm.search) {
+                        SearchState.Loading -> if (matchingFavorites.isEmpty()) item {
+                            LoadingRowsSkeleton(count = 3, modifier = Modifier.padding(top = 4.dp))
+                        }
                         is SearchState.Found -> {
                             if (state.results.isEmpty() && matchingFavorites.isEmpty()) item {
                                 EmptyState(Icons.Rounded.SearchOff, "No places found", "Check the spelling, or try the city name on its own.")
@@ -285,8 +292,12 @@ fun SearchScreen(vm: MainViewModel) {
                         }
                         SearchState.Offline -> item {
                             if (matchingFavorites.isEmpty()) {
-                                EmptyState(Icons.Rounded.CloudOff, "Search needs a connection", "Coordinates, favorites and history work offline.")
-                                SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 40.dp))
+                                EmptyState(
+                                    Icons.Rounded.CloudOff,
+                                    "Search needs a connection",
+                                    "Coordinates, favorites and history work offline.",
+                                    action = { SecondaryButton("Try again", vm::retrySearch) },
+                                )
                             } else {
                                 SectionLabel("Online search unavailable")
                                 SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 16.dp))

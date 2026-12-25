@@ -43,4 +43,72 @@ class AdaptiveLayoutTest {
         assertEquals(sidePaneWidth(700.dp), sidePaneWidth(700.dp, hinge = 200.dp))
         assertEquals(sidePaneWidth(700.dp), sidePaneWidth(700.dp, hinge = 600.dp))
     }
+
+    @Test
+    fun bookModeClearsFullSeparatingHingeWidthForRightMapViewport() {
+        val fold = FoldPosture(verticalLeft = 336.dp, verticalRight = 360.dp)
+        assertTrue(fold.hasBookSplit(700.dp))
+        assertEquals(360.dp, rightPaneStart(maxWidth = 700.dp, startInset = 12.dp, fold = fold))
+
+        // Flat wide layout starts immediately after sidePaneWidth + startInset + 24.dp margins.
+        assertEquals(330.dp + 12.dp + 24.dp, rightPaneStart(maxWidth = 692.dp, startInset = 12.dp, fold = FoldPosture.Flat))
+
+        // Narrow right side ignores invalid book split.
+        assertFalse(FoldPosture(verticalLeft = 450.dp, verticalRight = 480.dp).hasBookSplit(700.dp))
+    }
+
+    @Test
+    fun tabletopPostureCentersMapInUpperHalfAndTucksDockBelowCrease() {
+        val tabletop = FoldPosture(horizontalTop = 360.dp, horizontalBottom = 384.dp)
+        assertTrue(tabletop.hasTabletopSplit(maxWidth = 412.dp, maxHeight = 760.dp))
+        // Wide layouts stay two-pane rather than splitting vertically.
+        assertFalse(tabletop.hasTabletopSplit(maxWidth = 700.dp, maxHeight = 760.dp))
+
+        // Bottom dock caps to lower half below crease (760 - 384 - 24 - 20 = 332 dp).
+        assertEquals(
+            332.dp,
+            dockMaxHeight(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                topInset = 32.dp,
+                bottomInset = 24.dp,
+                headerHeight = 64.dp,
+                fold = tabletop,
+            ),
+        )
+
+        // Map bottom inset rises to keep camera crosshair centered in the upper 360 dp screen.
+        assertEquals(
+            400.dp,
+            mapBottomInset(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = tabletop,
+            ),
+        )
+
+        // Flat phone uses panel + bottomInset + 12.dp; wide layout uses bottomInset only.
+        assertEquals(
+            256.dp,
+            mapBottomInset(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = FoldPosture.Flat,
+            ),
+        )
+        assertEquals(
+            24.dp,
+            mapBottomInset(
+                maxWidth = 720.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = FoldPosture.Flat,
+            ),
+        )
+    }
 }

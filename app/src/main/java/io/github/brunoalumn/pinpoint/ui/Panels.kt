@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.TrendingFlat
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -44,6 +43,7 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -169,16 +169,25 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val saved = favorite != null
     Row(Modifier.padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
-            Text(
-                when {
-                    vm.opening -> "Opening shared location"
-                    pin == null -> "Map center"
-                    else -> pin.name ?: "Dropped pin"
-                },
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (vm.opening) {
+                    CircularProgressIndicator(
+                        Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(
+                    when {
+                        vm.opening -> "Opening shared location…"
+                        pin == null -> "Map center"
+                        else -> pin.name ?: "Dropped pin"
+                    },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 Format.coordinates(target),
                 Modifier.clip(MaterialTheme.shapes.extraSmall).clickable(onClickLabel = "Copy coordinates", role = Role.Button) {
@@ -455,12 +464,12 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Un
 
     Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
-                if (!paused && !shownFinished) {
-                    Box(Modifier.size(14.dp).clip(CircleShape).background(statusAccent.copy(alpha = 0.22f)))
-                }
-                Box(Modifier.size(8.dp).clip(CircleShape).background(statusAccent))
-            }
+            LiveBeaconDot(
+                color = statusAccent,
+                active = !paused && !shownFinished,
+                outerSize = 14.dp,
+                innerSize = 8.dp,
+            )
             Text(
                 r.route.name,
                 Modifier.weight(1f).padding(start = 8.dp),
@@ -676,7 +685,7 @@ private fun RouteOptions(
         val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
         Icon(Icons.Rounded.ExpandMore, null, Modifier.size(22.dp).rotate(turn), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
-    AnimatedVisibility(open) {
+    AnimatedVisibility(open, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
         Column(Modifier.padding(top = 10.dp)) {
             if (realistic != true) PaceControl(kmh, vm::setSpeed, units, accentColor = accentColor)
             // A trip has nothing to say about getting back to where it began.

@@ -2,8 +2,14 @@ package io.github.brunoalumn.pinpoint.ui
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,8 +70,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -196,6 +205,60 @@ fun SectionCard(
 }
 
 /**
+ * Semantic status beacon used in LiveSessionBar, Route Player, and Library rows.
+ * Gently pulses its outer halo while actively broadcasting, and stays still when paused.
+ */
+@Composable
+fun LiveBeaconDot(
+    color: Color,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    outerSize: Dp = 16.dp,
+    innerSize: Dp = 8.dp,
+    label: String? = null,
+) {
+    val boxMod = if (label != null) {
+        modifier.size(outerSize).semantics { contentDescription = label }
+    } else {
+        modifier.size(outerSize)
+    }
+    Box(boxMod, contentAlignment = Alignment.Center) {
+        if (active) {
+            val pulse = rememberInfiniteTransition(label = "liveBeacon")
+            val scale by pulse.animateFloat(
+                initialValue = 0.78f,
+                targetValue = 1.18f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "beaconScale",
+            )
+            val alpha by pulse.animateFloat(
+                initialValue = 0.30f,
+                targetValue = 0.12f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "beaconAlpha",
+            )
+            Box(
+                Modifier
+                    .size(outerSize)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = alpha)),
+            )
+        }
+        Box(Modifier.size(innerSize).clip(CircleShape).background(color))
+    }
+}
+
+/**
  * First-class active mock session bar: Signal Orange while broadcasting, Amber while paused.
  * Tap the status area to recenter on the mock position.
  */
@@ -225,12 +288,7 @@ fun LiveSessionBar(
             Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).heightIn(min = 52.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                if (!paused) {
-                    Box(Modifier.size(16.dp).clip(CircleShape).background(accent.copy(alpha = 0.22f)))
-                }
-                Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
-            }
+            LiveBeaconDot(color = accent, active = !paused)
             Column(
                 Modifier
                     .weight(1f)
@@ -278,13 +336,13 @@ fun LiveSessionPill(
     ) {
         Row(
             Modifier.heightIn(min = 36.dp).clickable(role = Role.Button, onClick = onClick)
-                .padding(start = 12.dp, end = if (onStop != null) 4.dp else 12.dp),
+                .padding(start = 10.dp, end = if (onStop != null) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(accent))
+            LiveBeaconDot(color = accent, active = !paused, outerSize = 14.dp, innerSize = 7.dp)
             Text(
                 label,
-                Modifier.padding(start = 8.dp, end = if (onStop != null) 2.dp else 0.dp),
+                Modifier.padding(start = 6.dp, end = if (onStop != null) 2.dp else 0.dp),
                 style = MaterialTheme.typography.labelMedium.tabular,
                 color = ink,
                 maxLines = 1,
@@ -587,6 +645,7 @@ fun <T> Segmented(
     icons: Map<T, ImageVector> = emptyMap(),
 ) {
     val thumbShape = RoundedCornerShape(11.dp)
+    val haptics = LocalHapticFeedback.current
     BoxWithConstraints(
         modifier
             .clip(MaterialTheme.shapes.medium)
@@ -621,7 +680,10 @@ fun <T> Segmented(
                         .weight(1f)
                         .height(34.dp)
                         .clip(thumbShape)
-                        .selectable(on, role = Role.RadioButton) { onSelect(value) }
+                        .selectable(on, role = Role.RadioButton) {
+                            if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(value)
+                        }
                         .padding(horizontal = if (compact) 3.dp else 6.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
@@ -831,17 +893,83 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) = Text(
 )
 
 @Composable
-fun EmptyState(icon: ImageVector, title: String, detail: String, modifier: Modifier = Modifier) = Column(
-    modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 52.dp),
+fun EmptyState(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+    accent: Color? = null,
+    action: (@Composable () -> Unit)? = null,
+) = Column(
+    modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 44.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    Icon(icon, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    Text(title, Modifier.padding(top = 14.dp), style = MaterialTheme.typography.titleMedium)
+    val badgeFill = accent?.copy(alpha = if (MaterialTheme.extra.dark) 0.16f else 0.11f)
+        ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val badgeStroke = accent?.copy(alpha = 0.32f) ?: MaterialTheme.colorScheme.outlineVariant
+    val iconTint = accent ?: MaterialTheme.colorScheme.onSurfaceVariant
+    Box(
+        Modifier
+            .size(64.dp)
+            .clip(CircleShape)
+            .background(badgeFill)
+            .border(1.dp, badgeStroke, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, null, Modifier.size(28.dp), tint = iconTint)
+    }
+    Text(
+        title,
+        Modifier.padding(top = 16.dp),
+        style = MaterialTheme.typography.titleMedium,
+        textAlign = TextAlign.Center,
+    )
     Text(
         detail,
-        Modifier.padding(top = 4.dp),
+        Modifier.padding(top = 6.dp),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center,
     )
+    if (action != null) {
+        Box(Modifier.padding(top = 18.dp)) { action() }
+    }
+}
+
+/** Calm pulsing placeholder rows matching [ListRow] geometry while network results load. */
+@Composable
+fun LoadingRowsSkeleton(modifier: Modifier = Modifier, count: Int = 3) {
+    val pulse = rememberInfiniteTransition(label = "skeleton")
+    val alpha by pulse.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 0.82f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeletonAlpha",
+    )
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
+    val widths = listOf(0.56f to 0.72f, 0.44f to 0.62f, 0.64f to 0.50f)
+    Column(modifier.fillMaxWidth()) {
+        repeat(count) { i ->
+            val (titleW, detailW) = widths[i % widths.size]
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .heightIn(min = 62.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(38.dp).clip(CircleShape).background(base))
+                Column(
+                    Modifier.weight(1f).padding(start = 14.dp, end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.fillMaxWidth(titleW).height(14.dp).clip(RoundedCornerShape(6.dp)).background(base))
+                    Box(Modifier.fillMaxWidth(detailW).height(11.dp).clip(RoundedCornerShape(5.dp)).background(base))
+                }
+            }
+        }
+    }
 }
