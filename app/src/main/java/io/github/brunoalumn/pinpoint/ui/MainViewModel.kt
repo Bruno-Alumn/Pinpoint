@@ -340,6 +340,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: Settings get() = store.prefs.value.settings
     fun updateSettings(change: (Settings) -> Settings) = store.updateSettings(change)
 
+    fun pinHomeWidget() {
+        if (!io.github.brunoalumn.pinpoint.widget.PinpointWidget.requestPin(graph)) {
+            say("Add Pinpoint Quick Control from your launcher's widgets menu")
+        }
+    }
+
     private fun say(text: String, action: String? = null, onAction: () -> Unit = {}) {
         notices.trySend(Notice(text, action, onAction))
     }

@@ -2,6 +2,7 @@ package io.github.brunoalumn.pinpoint
 
 import android.app.Application
 import android.content.Context
+import android.content.res.Configuration
 import io.github.brunoalumn.pinpoint.auto.Automation
 import io.github.brunoalumn.pinpoint.auto.RoutineRunner
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
@@ -20,9 +21,12 @@ import io.github.brunoalumn.pinpoint.net.Elevation
 import io.github.brunoalumn.pinpoint.net.Geocoder
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SharedLocationResolver
+import io.github.brunoalumn.pinpoint.widget.PinpointWidget
+import io.github.brunoalumn.pinpoint.widget.WidgetState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -69,6 +73,18 @@ class PinpointApp : Application() {
                 tileCache.setMaxBytes(OfflineMapCache.limitBytes(limitMb))
             }
         }
+        scope.launch(Dispatchers.Default) {
+            combine(session.state, store.prefs, store.library, runner.status) { state, prefs, library, routine ->
+                WidgetState.syncKey(state, prefs, library.favorites, routine?.text)
+            }.distinctUntilChanged().collect {
+                PinpointWidget.updateAll(this@PinpointApp)
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        PinpointWidget.updateAll(this)
     }
 }
 

@@ -1,0 +1,314 @@
+package io.github.brunoalumn.pinpoint.widget
+
+import androidx.compose.runtime.Immutable
+import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.Prefs
+import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.mock.MoveMode
+import io.github.brunoalumn.pinpoint.mock.RunState
+import io.github.brunoalumn.pinpoint.ui.Format
+import kotlin.math.roundToInt
+
+enum class WidgetStatus { ACTIVE, PAUSED, READY, EMPTY }
+
+enum class WidgetLayoutMode { COMPACT, MEDIUM, TALL }
+
+@Immutable
+sealed interface WidgetPrimaryAction {
+    data object Pause : WidgetPrimaryAction
+    data object Resume : WidgetPrimaryAction
+    data object TeleportLast : WidgetPrimaryAction
+    data class TeleportFavorite(val id: String) : WidgetPrimaryAction
+    data object OpenApp : WidgetPrimaryAction
+}
+
+@Immutable
+data class WidgetFavoriteItem(
+    val id: String,
+    val name: String,
+    val tag: String?,
+    val active: Boolean,
+)
+
+@Immutable
+data class WidgetSnapshot(
+    val status: WidgetStatus,
+    val badgeLabel: String,
+    val title: String,
+    val subtitle: String,
+    val primaryAction: WidgetPrimaryAction,
+    val showStop: Boolean,
+    val routeProgress: Int?,
+    val favorites: List<WidgetFavoriteItem>,
+    val hasMoreFavorites: Boolean,
+    val contentDescription: String,
+)
+
+/**
+ * Coarse structural projection of app state so pinned home-screen widgets only re-render
+ * when visible information changes, never on high-frequency GPS ticks.
+ */
+@Immutable
+data class WidgetSyncKey(
+    val run: RunState,
+    val mode: MoveMode,
+    val modeLabel: String,
+    val name: String,
+    val activeFavoriteId: String?,
+    val routeProgressBucket: Int?,
+    val routeRemainingBucket: Int?,
+    val routeFinished: Boolean,
+    val joystickSpeedRounded: Int,
+    val lastPlaceId: String?,
+    val lastPlaceName: String?,
+    val lastLinger: Boolean,
+    val units: Units,
+    val routineStatus: String?,
+    val topFavorites: List<Pair<String, String>>,
+    val topFavoriteTags: List<String?>,
+    val favoriteCount: Int,
+)
+
+object WidgetState {
+    const val MAX_FAVORITES = 4
+    private const val ACTIVE_MATCH_RADIUS_M = 30.0
+    private const val PROGRESS_STEP_PCT = 2
+    private const val REMAINING_BUCKET_M = 100.0
+
+    fun resolveSizeDp(
+        minWidthDp: Int,
+        minHeightDp: Int,
+        maxWidthDp: Int,
+        maxHeightDp: Int,
+        landscape: Boolean,
+        defaultWidthDp: Int = 280,
+        defaultHeightDp: Int = 120,
+    ): Pair<Int, Int> {
+        val width = if (landscape) {
+            maxWidthDp.takeIf { it > 0 } ?: minWidthDp.takeIf { it > 0 } ?: defaultWidthDp
+        } else {
+            minWidthDp.takeIf { it > 0 } ?: maxWidthDp.takeIf { it > 0 } ?: defaultWidthDp
+        }
+        val height = if (landscape) {
+            minHeightDp.takeIf { it > 0 } ?: maxHeightDp.takeIf { it > 0 } ?: defaultHeightDp
+        } else {
+            maxHeightDp.takeIf { it > 0 } ?: minHeightDp.takeIf { it > 0 } ?: defaultHeightDp
+        }
+        return width to height
+    }
+
+    fun layoutMode(minWidthDp: Int, minHeightDp: Int): WidgetLayoutMode = when {
+        minHeightDp < 105 || minWidthDp < 180 -> WidgetLayoutMode.COMPACT
+        minHeightDp < 165 -> WidgetLayoutMode.MEDIUM
+        else -> WidgetLayoutMode.TALL
+    }
+
+    fun visibleFavoriteCount(minWidthDp: Int, minHeightDp: Int): Int = when (layoutMode(minWidthDp, minHeightDp)) {
+        WidgetLayoutMode.COMPACT -> 0
+        WidgetLayoutMode.MEDIUM -> if (minWidthDp >= 290) 3 else 2
+        WidgetLayoutMode.TALL -> MAX_FAVORITES
+    }
+
+    fun snapshot(
+        state: MockState,
+        prefs: Prefs,
+        favorites: List<Place>,
+        routineStatus: String? = null,
+    ): WidgetSnapshot {
+        val units = prefs.settings.units
+        val activeAt = activeAnchor(state)
+        val topFavorites = favorites.take(MAX_FAVORITES).map { place ->
+            WidgetFavoriteItem(
+                id = place.id,
+                name = place.name.ifBlank { Format.coordinates(place.at, digits = 4) },
+                tag = place.tags.firstOrNull(),
+                active = state.active && activeAt != null && isSameSpot(activeAt, place.at),
+            )
+        }
+        val hasMore = favorites.size > MAX_FAVORITES
+        val progress = routeProgressPercent(state)
+
+        return when (state.run) {
+            RunState.RUNNING -> {
+                val title = state.name.ifBlank { "Mock location" }
+                val subtitle = activeSubtitle(state, units, routineStatus)
+                WidgetSnapshot(
+                    status = WidgetStatus.ACTIVE,
+                    badgeLabel = "LIVE",
+                    title = title,
+                    subtitle = subtitle,
+                    primaryAction = WidgetPrimaryAction.Pause,
+                    showStop = true,
+                    routeProgress = progress,
+                    favorites = topFavorites,
+                    hasMoreFavorites = hasMore,
+                    contentDescription = "Pinpoint live at $title. $subtitle",
+                )
+            }
+            RunState.PAUSED -> {
+                val title = state.name.ifBlank { "Mock location" }
+                val subtitle = pausedSubtitle(state, progress, routineStatus)
+                WidgetSnapshot(
+                    status = WidgetStatus.PAUSED,
+                    badgeLabel = "PAUSED",
+                    title = title,
+                    subtitle = subtitle,
+                    primaryAction = WidgetPrimaryAction.Resume,
+                    showStop = true,
+                    routeProgress = progress,
+                    favorites = topFavorites,
+                    hasMoreFavorites = hasMore,
+                    contentDescription = "Pinpoint paused at $title. $subtitle",
+                )
+            }
+            RunState.IDLE -> {
+                val last = prefs.lastPlace
+                val firstFav = favorites.firstOrNull()
+                when {
+                    last != null -> {
+                        val title = last.name.ifBlank { Format.coordinates(last.at, digits = 4) }
+                        val subtitle = if (prefs.lastLinger) "Last place · Linger" else "Last place · Ready"
+                        WidgetSnapshot(
+                            status = WidgetStatus.READY,
+                            badgeLabel = "READY",
+                            title = title,
+                            subtitle = subtitle,
+                            primaryAction = WidgetPrimaryAction.TeleportLast,
+                            showStop = false,
+                            routeProgress = null,
+                            favorites = topFavorites,
+                            hasMoreFavorites = hasMore,
+                            contentDescription = "Pinpoint ready. Tap Teleport to go to $title",
+                        )
+                    }
+                    firstFav != null -> {
+                        val title = firstFav.name.ifBlank { Format.coordinates(firstFav.at, digits = 4) }
+                        val subtitle = firstFav.tags.firstOrNull()?.let { "$it · Ready" } ?: "Favorite · Ready"
+                        WidgetSnapshot(
+                            status = WidgetStatus.READY,
+                            badgeLabel = "READY",
+                            title = title,
+                            subtitle = subtitle,
+                            primaryAction = WidgetPrimaryAction.TeleportFavorite(firstFav.id),
+                            showStop = false,
+                            routeProgress = null,
+                            favorites = topFavorites,
+                            hasMoreFavorites = hasMore,
+                            contentDescription = "Pinpoint ready. Tap Teleport to go to $title",
+                        )
+                    }
+                    else -> WidgetSnapshot(
+                        status = WidgetStatus.EMPTY,
+                        badgeLabel = "OFF",
+                        title = "Pinpoint",
+                        subtitle = "Open app to pick a place",
+                        primaryAction = WidgetPrimaryAction.OpenApp,
+                        showStop = false,
+                        routeProgress = null,
+                        favorites = emptyList(),
+                        hasMoreFavorites = false,
+                        contentDescription = "Pinpoint inactive. Tap to open app and choose a place",
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncKey(
+        state: MockState,
+        prefs: Prefs,
+        favorites: List<Place>,
+        routineStatus: String? = null,
+    ): WidgetSyncKey {
+        val activeAt = activeAnchor(state)
+        val top = favorites.take(MAX_FAVORITES)
+        val matchedFavId = if (state.active && activeAt != null) {
+            top.firstOrNull { isSameSpot(activeAt, it.at) }?.id
+        } else {
+            null
+        }
+        val pct = routeProgressPercent(state)
+        val quantizedPct = pct?.let { ((it / PROGRESS_STEP_PCT) * PROGRESS_STEP_PCT).coerceIn(0, 100) }
+        val remainingBucket = state.route?.let { r ->
+            if (r.remaining.isFinite()) (r.remaining.coerceAtLeast(0.0) / REMAINING_BUCKET_M).roundToInt() else 0
+        }
+        val speedRounded = if (state.joystick.speedKmh.isFinite()) state.joystick.speedKmh.roundToInt() else 0
+        return WidgetSyncKey(
+            run = state.run,
+            mode = state.mode,
+            modeLabel = state.modeLabel,
+            name = state.name,
+            activeFavoriteId = matchedFavId,
+            routeProgressBucket = quantizedPct,
+            routeRemainingBucket = remainingBucket,
+            routeFinished = state.route?.finished == true,
+            joystickSpeedRounded = speedRounded,
+            lastPlaceId = prefs.lastPlace?.id,
+            lastPlaceName = prefs.lastPlace?.name,
+            lastLinger = prefs.lastLinger,
+            units = prefs.settings.units,
+            routineStatus = routineStatus,
+            topFavorites = top.map { it.id to it.name },
+            topFavoriteTags = top.map { it.tags.firstOrNull() },
+            favoriteCount = favorites.size,
+        )
+    }
+
+    internal fun routeProgressPercent(state: MockState): Int? {
+        if (state.mode != MoveMode.ROUTE) return null
+        val route = state.route ?: return null
+        if (route.finished) return 100
+        val total = route.travelled + route.remaining
+        if (!total.isFinite() || total <= 0.0 || !route.travelled.isFinite()) return 0
+        return ((route.travelled / total) * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun activeSubtitle(state: MockState, units: Units, routineStatus: String?): String {
+        val cleanRoutine = routineStatus?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanRoutine != null) return cleanRoutine
+        return when (state.mode) {
+            MoveMode.ROUTE -> {
+                val route = state.route
+                when {
+                    route == null -> state.modeLabel
+                    route.finished -> "Arrived"
+                    else -> {
+                        val pct = routeProgressPercent(state) ?: 0
+                        val rem = Format.distance(route.remaining, units)
+                        "${state.modeLabel} · $pct% · $rem left"
+                    }
+                }
+            }
+            MoveMode.JOYSTICK -> {
+                val speed = Format.speed(state.joystick.speedKmh, units)
+                if (state.joystick.cruise) "Cruise · $speed" else "Joystick · $speed"
+            }
+            MoveMode.LINGER -> state.modeLabel
+            MoveMode.PINNED -> "Pinned"
+        }
+    }
+
+    private fun pausedSubtitle(state: MockState, progress: Int?, routineStatus: String?): String {
+        val cleanRoutine = routineStatus?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanRoutine != null) return "Paused · $cleanRoutine"
+        return when (state.mode) {
+            MoveMode.ROUTE -> if (progress != null) "Paused · $progress%" else "Paused on route"
+            MoveMode.LINGER -> "Paused · Real GPS active"
+            MoveMode.JOYSTICK -> "Paused · Joystick"
+            MoveMode.PINNED -> "Paused · Real GPS active"
+        }
+    }
+
+    private fun activeAnchor(state: MockState): LatLng? = when (state.mode) {
+        MoveMode.LINGER -> state.origin ?: state.position
+        else -> state.position ?: state.origin
+    }
+
+    private fun isSameSpot(a: LatLng, b: LatLng): Boolean {
+        val dist = Geo.distance(a, b)
+        return dist.isFinite() && dist <= ACTIVE_MATCH_RADIUS_M
+    }
+}

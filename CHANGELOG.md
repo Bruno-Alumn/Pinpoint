@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.11.0
+
+Android home-screen widget for one-tap teleporting and live session control.
+
+- **Pinpoint Quick Control widget**: place a resizable widget right on your Android home screen to see your live mock status at a glance (Signal Orange while live, Amber while paused, Precision Teal when ready) alongside route progress bars and routine status.
+- **One-tap Teleport, Pause/Resume & Stop**: teleport straight to your last place—or up to 4 saved favorites—without opening the app, and pause, resume, or stop active sessions directly from your home screen.
+- **Adaptive layouts & automatic Light/Dark theme**: scales cleanly from a compact 1-row control bar (`3×1` / `4×1`) to a `4×2` favorites row or `4×3` 2×2 favorites grid with tag labels, highlighting the currently mocked favorite and adapting automatically to Light and Dark mode with zero periodic battery wakeups.
+- **One-tap setup in Settings**: add the widget directly from **Settings › Setup › Home screen widget** on supported launchers, with live active-widget status.
+
 ## 1.10.0
 
 Offline map region pre-caching, live download progress, and configurable cache management.
