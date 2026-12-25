@@ -1,6 +1,8 @@
 package io.github.brunoalumn.pinpoint.ui
 
 import android.os.PowerManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -32,6 +34,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +49,8 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.BuildConfig
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
+import io.github.brunoalumn.pinpoint.data.BackupSelection
+import io.github.brunoalumn.pinpoint.data.PinpointBackup
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.ThemeMode
 import io.github.brunoalumn.pinpoint.data.Units
@@ -65,7 +71,27 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
     val uri = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val allowed by vm.access.allowed.collectAsStateWithLifecycle()
+    val library by vm.store.library.collectAsStateWithLifecycle()
     val set = vm::updateSettings
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingExportSelection by rememberSaveable(
+        stateSaver = listSaver(
+            save = { s ->
+                if (s == null) emptyList() else listOf(s.favorites, s.routes, s.routines, s.settings)
+            },
+            restore = { list ->
+                if (list.size == 4) BackupSelection(list[0], list[1], list[2], list[3]) else null
+            },
+        ),
+    ) { mutableStateOf<BackupSelection?>(null) }
+    val createBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val selection = pendingExportSelection
+        pendingExportSelection = null
+        if (uri != null && selection != null) vm.exportBackup(uri, selection)
+    }
+    val openBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.loadBackup(uri)
+    }
 
     Column(Modifier.statusBarsPadding().imePadding()) {
         ScreenHeader("Settings", { vm.screen = Screen.MAP })
@@ -164,6 +190,26 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 }
             }
 
+            Group("Backup") {
+                val backupDetail = remember(library) { PinpointBackup.librarySummary(library) }
+                TextRow(
+                    title = "Export backup",
+                    detail = backupDetail,
+                    onClick = if (vm.backupBusy) null else ({ showExportDialog = true }),
+                ) {
+                    AccentTextButton("Export", { showExportDialog = true }, enabled = !vm.backupBusy)
+                }
+                Line()
+                val launchImport = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                TextRow(
+                    title = "Import backup",
+                    detail = "Restore favorites, routes, routines or settings from JSON",
+                    onClick = if (vm.backupBusy) null else launchImport,
+                ) {
+                    AccentTextButton(if (vm.backupBusy) "Wait" else "Import", launchImport, enabled = !vm.backupBusy)
+                }
+            }
+
             Group("Storage") {
                 var bytes by remember { mutableLongStateOf(0L) }
                 LaunchedEffect(Unit) { bytes = withContext(Dispatchers.IO) { vm.mapCacheBytes() } }
@@ -192,6 +238,17 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 )
             }
         }
+    }
+
+    if (showExportDialog) {
+        ExportBackupDialog(
+            library = library,
+            onDismiss = { showExportDialog = false },
+            onExport = { selection ->
+                pendingExportSelection = selection
+                createBackup.launch(PinpointBackup.suggestedFileName(System.currentTimeMillis()))
+            },
+        )
     }
 }
 

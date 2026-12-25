@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.7.0
+
+Full Pinpoint backup and restore to portable JSON files.
+
+- **Export backup**: back up your favorites (with tags), saved routes (with elevation, stops, and realistic trip timing), routines (with schedules), and optional settings from **Settings › Backup** to a portable `pinpoint-backup-YYYY-MM-DD.json` file.
+- **Selective categories**: choose exactly which categories to include when exporting or restoring.
+- **Interactive Restore preview**: importing a backup validates the file first and previews its contents, date, and live impact before changing anything.
+- **Safe Merge or Replace with one-tap Undo**: **Merge** adds missing places, combines favorite tags, and avoids duplicates without deleting your existing library; **Replace** swaps only the selected categories; both leave recent history untouched and offer an immediate **Undo** action.
+
 ## 1.6.0
 
 Multi-stop Directions across driving, walking, cycling, and public transport.

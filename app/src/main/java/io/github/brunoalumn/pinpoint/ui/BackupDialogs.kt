@@ -1,0 +1,310 @@
+package io.github.brunoalumn.pinpoint.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.EventRepeat
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.brunoalumn.pinpoint.data.BackupDocument
+import io.github.brunoalumn.pinpoint.data.BackupMode
+import io.github.brunoalumn.pinpoint.data.BackupSelection
+import io.github.brunoalumn.pinpoint.data.Library
+import io.github.brunoalumn.pinpoint.data.PinpointBackup
+import io.github.brunoalumn.pinpoint.data.Settings
+import io.github.brunoalumn.pinpoint.ui.theme.tabular
+
+/** Lets the user choose which categories to include when exporting a Pinpoint JSON backup. */
+@Composable
+fun ExportBackupDialog(
+    library: Library,
+    onDismiss: () -> Unit,
+    onExport: (BackupSelection) -> Unit,
+) {
+    var selection by remember(library) { mutableStateOf(PinpointBackup.defaultExportSelection(library)) }
+    val canExport = selection.hasAnyFor(library)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = { Text("Export backup", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Save your Pinpoint data to a portable JSON file.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.Star,
+                    title = "Favorites",
+                    detail = if (library.favorites.isEmpty()) "None saved" else countLabel(library.favorites.size, "place"),
+                    checked = selection.favorites && library.favorites.isNotEmpty(),
+                    enabled = library.favorites.isNotEmpty(),
+                    onToggle = { selection = selection.copy(favorites = it) },
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.Route,
+                    title = "Saved routes",
+                    detail = if (library.routes.isEmpty()) "None saved" else countLabel(library.routes.size, "route"),
+                    checked = selection.routes && library.routes.isNotEmpty(),
+                    enabled = library.routes.isNotEmpty(),
+                    onToggle = { selection = selection.copy(routes = it) },
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.EventRepeat,
+                    title = "Routines",
+                    detail = if (library.routines.isEmpty()) "None saved" else countLabel(library.routines.size, "routine"),
+                    checked = selection.routines && library.routines.isNotEmpty(),
+                    enabled = library.routines.isNotEmpty(),
+                    onToggle = { selection = selection.copy(routines = it) },
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "Settings",
+                    detail = "Theme, units, accuracy & intervals",
+                    checked = selection.settings,
+                    enabled = true,
+                    onToggle = { selection = selection.copy(settings = it) },
+                )
+            }
+        },
+        confirmButton = {
+            AccentTextButton(
+                "Save JSON",
+                onClick = {
+                    if (canExport) {
+                        onDismiss()
+                        onExport(selection)
+                    }
+                },
+                enabled = canExport,
+            )
+        },
+        dismissButton = { AccentTextButton("Cancel", onDismiss) },
+    )
+}
+
+/** Previews a parsed backup file, lets the user pick Merge or Replace and categories, and confirms restore. */
+@Composable
+fun RestoreBackupDialog(
+    document: BackupDocument,
+    currentLibrary: Library,
+    currentSettings: Settings,
+    onDismiss: () -> Unit,
+    onRestore: (BackupSelection, BackupMode) -> Unit,
+) {
+    var selection by remember(document) { mutableStateOf(PinpointBackup.defaultSelection(document)) }
+    var mode by remember(document) { mutableStateOf(BackupMode.MERGE) }
+    val plan = remember(currentLibrary, currentSettings, document, selection, mode) {
+        PinpointBackup.plan(currentLibrary, currentSettings, document, selection, mode)
+    }
+    val canRestore = selection.hasAnyFor(document)
+    val metadata = remember(document) {
+        listOfNotNull(
+            document.appVersion.takeIf { it.isNotBlank() }?.let { "Pinpoint $it" },
+            Format.backupDate(document.exportedAt),
+        ).joinToString(" · ")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.large,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        title = {
+            Column {
+                Text("Restore backup", style = MaterialTheme.typography.titleLarge)
+                if (metadata.isNotEmpty()) {
+                    Text(
+                        metadata,
+                        Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Segmented(
+                    options = listOf(BackupMode.MERGE to "Merge", BackupMode.REPLACE to "Replace"),
+                    selected = mode,
+                    onSelect = { mode = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    if (mode == BackupMode.MERGE) {
+                        "Adds missing items and combines tags without deleting your current library."
+                    } else {
+                        "Replaces each selected category with this backup. You can undo right after."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.Star,
+                    title = "Favorites",
+                    detail = if (document.favorites.isEmpty()) "Not in backup" else countLabel(document.favorites.size, "place"),
+                    checked = selection.favorites && document.favorites.isNotEmpty(),
+                    enabled = document.favorites.isNotEmpty(),
+                    onToggle = { selection = selection.copy(favorites = it) },
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.Route,
+                    title = "Saved routes",
+                    detail = if (document.routes.isEmpty()) "Not in backup" else countLabel(document.routes.size, "route"),
+                    checked = selection.routes && document.routes.isNotEmpty(),
+                    enabled = document.routes.isNotEmpty(),
+                    onToggle = { selection = selection.copy(routes = it) },
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.EventRepeat,
+                    title = "Routines",
+                    detail = if (document.routines.isEmpty()) "Not in backup" else countLabel(document.routines.size, "routine"),
+                    checked = selection.routines && document.routines.isNotEmpty(),
+                    enabled = document.routines.isNotEmpty(),
+                    onToggle = { selection = selection.copy(routines = it) },
+                )
+                BackupCategoryRow(
+                    icon = Icons.Rounded.Tune,
+                    title = "Settings",
+                    detail = if (document.settings == null) "Not in backup" else "Theme, units, accuracy & intervals",
+                    checked = selection.settings && document.settings != null,
+                    enabled = document.settings != null,
+                    onToggle = { selection = selection.copy(settings = it) },
+                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Text(
+                        text = if (canRestore) plan.previewSummary() else "Select at least one item to restore",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        style = MaterialTheme.typography.labelLarge.tabular,
+                        color = if (canRestore && plan.hasChanges) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            AccentTextButton(
+                "Restore",
+                onClick = { if (canRestore) onRestore(selection, mode) },
+                enabled = canRestore,
+            )
+        },
+        dismissButton = { AccentTextButton("Cancel", onDismiss) },
+    )
+}
+
+@Composable
+private fun BackupCategoryRow(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.medium
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.5f)
+            .clip(shape)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Checkbox,
+                onValueChange = onToggle,
+            ),
+        shape = shape,
+        color = if (checked) colors.primaryContainer.copy(alpha = 0.55f) else colors.surfaceContainerLow,
+        border = BorderStroke(
+            1.dp,
+            if (checked) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant,
+        ),
+    ) {
+        Row(
+            Modifier.heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = if (checked) colors.primary else colors.onSurfaceVariant,
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    detail,
+                    style = MaterialTheme.typography.bodySmall.tabular,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = if (checked) colors.primary else colors.outline,
+            )
+        }
+    }
+}
+
+private fun countLabel(count: Int, singular: String): String =
+    if (count == 1) "1 $singular" else "$count ${singular}s"

@@ -189,6 +189,20 @@ fun PinpointUi(
     }
 
     if (vm.editingFavoriteId != null) FavoriteEditorHost(vm)
+    if (vm.pendingBackup != null) BackupRestoreHost(vm, settings)
+}
+
+@Composable
+private fun BackupRestoreHost(vm: MainViewModel, settings: Settings) {
+    val doc = vm.pendingBackup ?: return
+    val library by vm.store.library.collectAsStateWithLifecycle()
+    RestoreBackupDialog(
+        document = doc,
+        currentLibrary = library,
+        currentSettings = settings,
+        onDismiss = vm::dismissPendingBackup,
+        onRestore = vm::applyPendingBackup,
+    )
 }
 
 @Composable
