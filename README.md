@@ -47,7 +47,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 - Suggested routes for driving, public transport, walking and cycling, with alternatives where they exist—and multi-stop support to add, reorder, or reverse intermediate stops along the way.
 - Drives follow the speed of each road, slow for corners and wait at some junctions.
 - Public transport follows real timetables: walk to the stop, wait, ride line by line, pause at every stop on the way.
-- **Linger** wanders around inside the building you picked, resting and moving, with the weaker signal a phone gets indoors.
+- **Linger** wanders naturally either inside the OpenStreetMap building you picked (with realistic indoor GPS drift) or outdoors within a custom circular area (`15 m` to `1 km`, 100% offline) with live radius & pace controls (**Calm**, **Natural**, **Active**) and a live map zone ring.
 - Or hold any steady speed from 1 to 200 km/h.
 
 **Draw your own way**
@@ -92,7 +92,7 @@ Pinpoint runs on Android 8.0 or later and needs no root.
 | Tap **Start** on a suggestion | Sets off right away at a realistic pace |
 | Toggle **Linger on arrival** in Directions or route options | Wanders around the building where the route ends |
 | Tap **Customize** on a suggestion | Opens it as a route, to change its pace, save it or export it |
-| Tap **Linger** on a pin or map center | Goes there and wanders around the building |
+| Tap **Linger** on a pin or map center | Wanders inside the building or within your custom Area radius; expand the live bar to switch modes, resize, or adjust pace |
 | Open **Library › Routines › New** | Puts together a routine on a step-by-step timeline |
 | Tap the map in **Route** | Adds a stop. Tap a stop to select it, or drag it to move it |
 | Tap **Add here** in **Route** | Adds where you are now as a stop. **Directions** can start or end there too |

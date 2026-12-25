@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
@@ -73,6 +74,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RouteFix
 import io.github.brunoalumn.pinpoint.core.RouteProfileBuilder
@@ -123,7 +126,15 @@ private fun ActiveSession(vm: MainViewModel, mock: MockState, units: Units, modi
         paused && mock.mode == MoveMode.ROUTE -> "Paused · Holding position"
         routine != null -> routine?.text.orEmpty()
         mock.lingerAt != null -> "Finding building outline…"
-        mock.mode == MoveMode.LINGER -> "${mock.modeLabel} · ${if (mock.speedMps > 0) "Walking inside" else "Resting"}"
+        mock.mode == MoveMode.LINGER -> {
+            val movement = when {
+                mock.speedMps <= 0 -> "Resting"
+                mock.building != null -> "Walking inside"
+                else -> "Walking"
+            }
+            val zone = mock.lingerRadiusM?.let { Format.radius(it, units) }
+            listOfNotNull(mock.modeLabel, zone, movement).joinToString(" · ")
+        }
         mock.speedMps > 0 -> "${mock.modeLabel} · ${if (mock.mode == MoveMode.JOYSTICK) Format.speedFine(mock.speedMps * 3.6, units) else Format.speed(mock.speedMps * 3.6, units)}"
         else -> mock.modeLabel
     }
@@ -149,9 +160,24 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
+    val lingeringNow = mock.active && (mock.mode == MoveMode.LINGER || mock.lingerAt != null)
+
     // Focused live dock: keep chrome compact around LiveSessionBar while centered on the active mock dot.
     if (mock.injecting && pin == null && vm.following && allowed) {
         ActiveSession(vm, mock, settings.units)
+        if (lingeringNow) {
+            LingerControls(
+                config = settings.linger,
+                open = vm.lingerOptionsOpen,
+                onToggleOpen = { vm.lingerOptionsOpen = !vm.lingerOptionsOpen },
+                searchingBuilding = mock.lingerAt != null,
+                hasBuilding = mock.building != null,
+                paused = mock.run == RunState.PAUSED,
+                units = settings.units,
+                onChange = vm::updateLinger,
+                modifier = Modifier.padding(top = 10.dp),
+            )
+        }
         Row(
             Modifier.fillMaxWidth().padding(top = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -162,7 +188,22 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
         return
     }
 
-    if (mock.active) ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
+    if (mock.active) {
+        ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
+        if (lingeringNow) {
+            LingerControls(
+                config = settings.linger,
+                open = vm.lingerOptionsOpen,
+                onToggleOpen = { vm.lingerOptionsOpen = !vm.lingerOptionsOpen },
+                searchingBuilding = mock.lingerAt != null,
+                hasBuilding = mock.building != null,
+                paused = mock.run == RunState.PAUSED,
+                units = settings.units,
+                onChange = vm::updateLinger,
+                modifier = Modifier.padding(bottom = 10.dp),
+            )
+        }
+    }
     TabRow(vm)
 
     val favorite = remember(library.favorites, target) { vm.store.favoriteAt(target) }
@@ -234,7 +275,7 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
             SecondaryButton(
                 "Linger",
                 { vm.teleport(linger = true) },
-                icon = Icons.Rounded.Apartment,
+                icon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
                 enabled = !vm.opening,
             )
             TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, enabled = !vm.opening)
@@ -280,7 +321,7 @@ fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Mo
 fun RoutePanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val route = mock.route
     if (route != null) {
-        Player(vm, route, mock, settings.units)
+        Player(vm, route, mock, settings)
     } else {
         Editor(vm, mock, settings)
     }
@@ -408,6 +449,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
         snap = draft.snap.takeIf { draft.track.isEmpty() || draft.stops.isNotEmpty() },
         realistic = draft.realistic.takeIf { draft.trip != null },
         linger = draft.linger,
+        lingerConfig = settings.linger,
     )
 
     if (draft.isEmpty) {
@@ -425,7 +467,8 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
 }
 
 @Composable
-private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Units) {
+private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings: Settings) {
+    val units = settings.units
     val extra = MaterialTheme.extra
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -618,6 +661,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, units: Un
         snap = null,
         realistic = r.route.realistic.takeIf { r.route.trip != null },
         linger = r.route.linger,
+        lingerConfig = settings.linger,
         accentColor = statusAccent,
     )
 
@@ -652,6 +696,7 @@ private fun RouteOptions(
     snap: Boolean?,
     realistic: Boolean?,
     linger: Boolean,
+    lingerConfig: LingerConfig = LingerConfig(),
     accentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
     val open = vm.routeOptionsOpen
@@ -692,7 +737,17 @@ private fun RouteOptions(
             LoopControl(loop, vm::setLoop, if (realistic == null) LoopMode.entries else listOf(LoopMode.ONCE, LoopMode.PING_PONG))
             if (snap != null) PinpointSwitchRow("Snap to roads", snap, vm::setSnap, horizontalPadding = 6.dp)
             if (realistic != null) PinpointSwitchRow("Realistic pace", realistic, vm::setRealistic, detail = "Real speeds, corners, waits and stops", horizontalPadding = 6.dp)
-            if (loop == LoopMode.ONCE) PinpointSwitchRow("Linger on arrival", linger, vm::setLingerOnArrival, detail = "Wander around the building at the end", horizontalPadding = 6.dp)
+            if (loop == LoopMode.ONCE) PinpointSwitchRow(
+                "Linger on arrival",
+                linger,
+                vm::setLingerOnArrival,
+                detail = if (lingerConfig.mode == LingerMode.AREA) {
+                    "Wander within ${Format.radius(lingerConfig.radiusM, units)} at the end"
+                } else {
+                    "Wander around the building at the end"
+                },
+                horizontalPadding = 6.dp,
+            )
         }
     }
     Spacer(Modifier.height(10.dp))

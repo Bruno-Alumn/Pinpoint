@@ -4,6 +4,9 @@ import io.github.brunoalumn.pinpoint.core.Building
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Linger
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
+import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.SavedRoute
@@ -190,5 +193,118 @@ class LingerTest {
             l.step(1.0)
             assertTrue(outside(hall, l.position) < 0.05)
         }
+    }
+
+    @Test fun `custom area wander stays inside radius outdoors and explores widely`() {
+        for (radius in listOf(25.0, 150.0, 500.0)) {
+            val l = Linger(building = null, from = o, random = Random(11), areaRadiusM = radius, paceProfile = LingerPace.ACTIVE, center = o)
+            var maxDist = 0.0
+            var moving = 0
+            var before = l.position
+            repeat(3600) {
+                l.step(1.0)
+                val d = Geo.distance(o, l.position)
+                assertTrue("exceeded $radius m: $d", d <= radius + 0.5)
+                assertFalse("area wander is outdoors", l.indoors)
+                assertTrue(l.speedMps == 0.0 || l.speedMps in LingerPace.ACTIVE.minSpeedMps..LingerPace.ACTIVE.maxSpeedMps)
+                assertTrue(Geo.distance(before, l.position) <= 2.5)
+                before = l.position
+                if (d > maxDist) maxDist = d
+                if (l.speedMps > 0.0) moving++
+            }
+            assertTrue("should move actively", moving > 200)
+            assertTrue("should explore beyond 35% of $radius m, got $maxDist", maxDist > radius * 0.35)
+        }
+    }
+
+    @Test fun `shrinking wander radius walks smoothly back inside anchor circle`() {
+        val outsideStart = at(120.0, 0.0)
+        val l = Linger(building = null, from = outsideStart, random = Random(7), areaRadiusM = 50.0, paceProfile = LingerPace.ACTIVE, center = o)
+        assertTrue(Geo.distance(outsideStart, l.position) < 0.05)
+        repeat(180) { l.step(1.0) }
+        assertTrue("walked back inside 50m circle", Geo.distance(o, l.position) <= 50.5)
+    }
+
+    @Test fun `active pace moves significantly more than calm pace`() {
+        fun movingSeconds(pace: LingerPace) = (1L..5L).sumOf { seed ->
+            val l = Linger(null, o, Random(seed), areaRadiusM = 120.0, paceProfile = pace, center = o)
+            (1..3600).count { l.step(1.0); l.speedMps > 0.0 }
+        }
+        assertTrue(movingSeconds(LingerPace.ACTIVE) > movingSeconds(LingerPace.CALM) * 1.5)
+    }
+
+    @Test fun `linger config clamps radius, maps slider monotonically, and builds bounding box`() {
+        assertEquals(LingerConfig.DEFAULT_RADIUS_M, LingerConfig.clampRadius(Double.NaN), 0.0)
+        assertEquals(LingerConfig.MIN_RADIUS_M, LingerConfig.clampRadius(2.0), 0.0)
+        assertEquals(LingerConfig.MAX_RADIUS_M, LingerConfig.clampRadius(99_999.0), 0.0)
+
+        var prev = 0.0
+        for (i in 0..20) {
+            val r = LingerConfig.sliderToRadius(i / 20f)
+            assertTrue("monotonic at $i: $r >= $prev", r >= prev)
+            assertTrue(r in LingerConfig.MIN_RADIUS_M..LingerConfig.MAX_RADIUS_M)
+            prev = r
+        }
+        for (preset in LingerConfig.RADIUS_PRESETS_M) {
+            val roundTrip = LingerConfig.sliderToRadius(LingerConfig.radiusToSlider(preset))
+            assertEquals(preset, roundTrip, 1e-6)
+        }
+
+        val box = LingerConfig.boundingBox(o, 200.0)
+        assertEquals(4, box.size)
+        box.forEach { pt -> assertEquals(250.0, Geo.distance(o, pt), 2.0) }
+    }
+
+    @Test fun `session starts area wander immediately offline and switches live between area and building`() {
+        val s = MockSession()
+        val areaCfg = LingerConfig(mode = LingerMode.AREA, radiusM = 150.0, pace = LingerPace.ACTIVE)
+        s.teleport("Park", o, linger = true, lingerConfig = areaCfg)
+        assertEquals(MoveMode.LINGER, s.state.value.mode)
+        assertEquals("Wandering area", s.state.value.modeLabel)
+        assertEquals(150.0, s.state.value.lingerRadiusM)
+        assertNull(s.state.value.lingerAt)
+
+        // Stale building response is ignored while in Area mode.
+        s.linger(o, hall)
+        assertNull(s.state.value.building)
+        assertEquals(150.0, s.state.value.lingerRadiusM)
+
+        // Resize radius live without interrupting session or moving anchor.
+        s.updateLinger(areaCfg.copy(radiusM = 300.0, pace = LingerPace.CALM))
+        assertEquals(300.0, s.state.value.lingerRadiusM)
+        assertEquals(o, s.state.value.origin)
+        assertEquals(LingerPace.CALM, s.state.value.lingerConfig.pace)
+        val fix = s.tick(1.0)!!
+        assertFalse(fix.indoors)
+
+        // Switch live from Area to Building -> requests building lookup at origin.
+        s.updateLinger(LingerConfig(mode = LingerMode.BUILDING, radiusM = 300.0, pace = LingerPace.NATURAL))
+        assertEquals(o, s.state.value.lingerAt)
+        assertNull(s.state.value.lingerRadiusM)
+        s.linger(o, hall)
+        assertEquals("Lingering inside", s.state.value.modeLabel)
+        assertNotNull(s.state.value.building)
+        assertTrue(s.tick(1.0)!!.indoors)
+
+        // Switch back from Building to Area -> drops building and sets radius immediately.
+        s.updateLinger(LingerConfig(mode = LingerMode.AREA, radiusM = 75.0, pace = LingerPace.NATURAL))
+        assertEquals("Wandering area", s.state.value.modeLabel)
+        assertEquals(75.0, s.state.value.lingerRadiusM)
+        assertNull(s.state.value.building)
+    }
+
+    @Test fun `route ending in area linger transitions immediately without building lookup`() {
+        val start = at(-120.0, 0.0)
+        val path = listOf(RoutePoint(start.lat, start.lng), RoutePoint(o.lat, o.lng, name = "Central Park"))
+        val areaCfg = LingerConfig(mode = LingerMode.AREA, radiusM = 200.0, pace = LingerPace.NATURAL)
+        val s = MockSession()
+        s.startRoute(SavedRoute("", "Walk to Park", path = path, speedKmh = 36.0, linger = true), areaCfg)
+        s.tick(20.0)
+        assertEquals(MoveMode.LINGER, s.state.value.mode)
+        assertEquals("Central Park", s.state.value.name)
+        assertEquals(200.0, s.state.value.lingerRadiusM)
+        assertNull(s.state.value.lingerAt)
+        assertNull(s.state.value.route)
+        assertFalse(s.tick(1.0)!!.indoors)
     }
 }

@@ -63,6 +63,7 @@ data class WidgetSyncKey(
     val routeFinished: Boolean,
     val joystickSpeedRounded: Int,
     val joystickCruise: Boolean,
+    val lingerRadiusRounded: Int?,
     val lastPlaceId: String?,
     val lastPlaceName: String?,
     val lastLinger: Boolean,
@@ -248,6 +249,7 @@ object WidgetState {
             routeFinished = state.route?.finished == true,
             joystickSpeedRounded = speedRounded,
             joystickCruise = state.joystick.cruise,
+            lingerRadiusRounded = state.lingerRadiusM?.roundToInt(),
             lastPlaceId = prefs.lastPlace?.id,
             lastPlaceName = prefs.lastPlace?.name,
             lastLinger = prefs.lastLinger,
@@ -288,7 +290,9 @@ object WidgetState {
                 val speed = Format.speedFine(state.joystick.speedKmh, units)
                 if (state.joystick.cruise) "Cruise · $speed" else "Joystick · $speed"
             }
-            MoveMode.LINGER -> state.modeLabel
+            MoveMode.LINGER -> state.lingerRadiusM?.let {
+                "${state.modeLabel} · ${Format.radius(it, units)}"
+            } ?: state.modeLabel
             MoveMode.PINNED -> "Pinned"
         }
     }

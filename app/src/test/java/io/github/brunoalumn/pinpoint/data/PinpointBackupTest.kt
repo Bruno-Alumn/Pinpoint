@@ -7,6 +7,9 @@ import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.auto.Travel
 import io.github.brunoalumn.pinpoint.core.Halt
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
+import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.TravelMode
@@ -373,5 +376,26 @@ class PinpointBackupTest {
         assertEquals("Dec 25, 2025", Format.backupDate(millis, ZoneOffset.UTC, Locale.US))
         assertNull(Format.backupDate(0L, ZoneOffset.UTC, Locale.US))
         assertNotNull(PinpointBackup.librarySummary(Library()))
+    }
+
+    @Test fun `linger config round trips and clamps out of range radius in backups`() {
+        val encoded = PinpointBackup.encode(
+            BackupDocument(
+                format = PinpointBackup.FORMAT,
+                version = 1,
+                settings = Settings(
+                    linger = LingerConfig(mode = LingerMode.AREA, radiusM = 250.0, pace = LingerPace.ACTIVE),
+                ),
+            ),
+        )
+        val decoded = PinpointBackup.parse(encoded)
+        assertEquals(LingerMode.AREA, decoded.settings!!.linger.mode)
+        assertEquals(250.0, decoded.settings.linger.radiusM, 0.0)
+        assertEquals(LingerPace.ACTIVE, decoded.settings.linger.pace)
+
+        val clamped = PinpointBackup.sanitizeSettings(
+            Settings(linger = LingerConfig(mode = LingerMode.AREA, radiusM = 50_000.0, pace = LingerPace.CALM)),
+        )
+        assertEquals(LingerConfig.MAX_RADIUS_M, clamped.linger.radiusM, 0.0)
     }
 }

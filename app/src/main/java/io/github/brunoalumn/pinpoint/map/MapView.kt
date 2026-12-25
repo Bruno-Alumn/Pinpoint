@@ -81,6 +81,15 @@ enum class DirectionMarkerKind { ORIGIN, STOP, DESTINATION }
 @Immutable
 data class DirectionMarker(val at: LatLng, val kind: DirectionMarkerKind, val stopNumber: Int = 0)
 
+/** Circular wander area rendered around the linger anchor on the map. */
+@Immutable
+data class WanderZone(
+    val center: LatLng,
+    val radiusM: Double,
+    val label: String? = null,
+    val preview: Boolean = false,
+)
+
 /** What to draw on top of the tiles. */
 @Immutable
 data class MapMarkers(
@@ -97,6 +106,8 @@ data class MapMarkers(
     val ends: List<DirectionMarker> = emptyList(),
     /** The outline of a building to highlight. */
     val building: List<LatLng> = emptyList(),
+    /** Circular custom wander zone for outdoor Linger. */
+    val wanderZone: WanderZone? = null,
     /** Where the phone really is. */
     val you: RealMarker? = null,
     /** Saved favorite places rendered as tappable star markers on the map. */
@@ -177,6 +188,12 @@ private class MarkerScratch(density: Float, style: MapStyle) {
     val solidLine = Stroke(5f * density, cap = StrokeCap.Round, join = StrokeJoin.Round)
     val dottedLine = Stroke(6f * density, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dotEffect)
     val buildingStroke = Stroke(2f * density, join = StrokeJoin.Round)
+    val wanderStroke = Stroke(2.25f * density)
+    val wanderPreviewStroke = Stroke(
+        2.25f * density,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * density, 6f * density)),
+    )
+    val wanderCasing = Stroke(4.5f * density)
     val thinStroke = Stroke(1f * density)
     val crosshairHaloRing = Stroke(3.2f * density)
     val crosshairInkRing = Stroke(1.2f * density)
@@ -278,6 +295,9 @@ fun MapView(
         Canvas(Modifier.fillMaxSize()) {
             val currentLive = live()
             drawBuilding(state, markers.building, style, paused = currentLive?.paused == true, scratch = scratch)
+            markers.wanderZone?.let {
+                drawWanderZone(state, it, style, paused = currentLive?.paused == true, text = text, scratch = scratch)
+            }
             for (line in lines) drawLine(state, line, style, scratch)
             if (projectedFavorites.isNotEmpty()) {
                 val vp = FavoriteClusters.viewportOf(state, density)
@@ -478,6 +498,63 @@ private fun DrawScope.drawBuilding(
     val color = if (paused) style.paused else style.simulated
     drawPath(path, color.copy(alpha = if (style.onDark) 0.22f else 0.16f))
     drawPath(path, color, style = scratch.buildingStroke)
+}
+
+/** Custom circular wander zone: Signal Orange while active, Amber while paused, dashed Teal in preview. */
+private fun DrawScope.drawWanderZone(
+    state: MapState,
+    zone: WanderZone,
+    style: MapStyle,
+    paused: Boolean,
+    text: TextMeasurer,
+    scratch: MarkerScratch,
+) {
+    val mpp = Mercator.metersPerPixel(zone.center.lat, state.worldPx)
+    if (!mpp.isFinite() || mpp <= 0.0) return
+    val radiusPx = (zone.radiusM / mpp).toFloat()
+    if (!radiusPx.isFinite() || radiusPx < 2f) return
+    val o = state.toScreen(zone.center)
+    val pad = 40f
+    if (o.x + radiusPx < -pad || o.x - radiusPx > size.width + pad || o.y + radiusPx < -pad || o.y - radiusPx > size.height + pad) {
+        return
+    }
+    val color = when {
+        zone.preview -> style.pin
+        paused -> style.paused
+        else -> style.simulated
+    }
+    val fillAlpha = when {
+        zone.preview -> if (style.onDark) 0.16f else 0.10f
+        else -> if (style.onDark) 0.20f else 0.13f
+    }
+    drawCircle(color.copy(alpha = fillAlpha), radiusPx, o)
+    if (style.satellite) {
+        drawCircle(Color(0xFF0A0D10).copy(alpha = 0.65f), radiusPx, o, style = scratch.wanderCasing)
+    }
+    drawCircle(color, radiusPx, o, style = if (zone.preview) scratch.wanderPreviewStroke else scratch.wanderStroke)
+    if (!zone.preview && radiusPx >= 18.dp.toPx()) {
+        drawCircle(Color.White.copy(alpha = 0.9f), 3.75.dp.toPx(), o)
+        drawCircle(color, 2.25.dp.toPx(), o)
+    }
+    val labelText = zone.label
+    if (labelText != null && radiusPx >= 28.dp.toPx() && radiusPx < size.maxDimension * 0.9f) {
+        val topY = o.y - radiusPx
+        if (topY in 18.dp.toPx()..(size.height - 18.dp.toPx()) && o.x in -60f..(size.width + 60f)) {
+            val measured = text.measure(
+                labelText,
+                TextStyle(color = style.pillInk, fontSize = 11.sp, fontWeight = FontWeight.SemiBold).tabular,
+            )
+            val padX = 7.dp.toPx()
+            val padY = 2.5.dp.toPx()
+            val boxW = measured.size.width + padX * 2
+            val boxH = measured.size.height + padY * 2
+            val corner = Offset(o.x - boxW / 2f, topY - boxH / 2f)
+            val radius = CornerRadius(boxH / 2f)
+            drawRoundRect(style.pillFill, corner, Size(boxW, boxH), radius)
+            drawRoundRect(color.copy(alpha = 0.72f), corner, Size(boxW, boxH), radius, style = scratch.thinStroke)
+            drawText(measured, topLeft = corner + Offset(padX, padY))
+        }
+    }
 }
 
 /** Distinct origin (hollow Teal ring), numbered intermediate stops, and destination (solid Teal badge). */

@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.14.0
+
+Custom-radius Area Wander and live Linger controls for realistic outdoor and indoor movement anywhere.
+
+- **Custom-radius Area Wander**: switch **Linger** between automatic OpenStreetMap **Building** footprints and an outdoor **Area** zone (`15 m` to `1 km`, with one-tap `25 m`, `50 m`, `100 m`, `250 m`, `500 m`, and `1 km` presets or Imperial equivalents) that works 100% offline with zero network lookups.
+- **Interactive wander zone ring on the map**: active Area Wander renders an exact-scale translucent Signal Orange zone circle (Amber while paused) with a center anchor and radius badge across Light, Dark, Satellite, and Terrain layers, framing automatically as you resize.
+- **Live Linger controls & pace tuning**: expand the Linger bar right inside the active map dock to switch between **Building** and **Area**, resize the wander radius smoothly without restarting your session (walking smoothly back inside if you shrink the ring), and tune movement rhythm across **Calm**, **Natural**, and **Active** paces.
+- **Unified across the app**: configure your default Linger mode, radius, and pace in **Settings › Linger**—automatically honored by Pin Linger, Route **Linger on arrival**, Routines, notifications, the home-screen widget, and portable JSON backups.
+
 ## 1.13.0
 
 Interactive saved favorite pins directly on the map, with smart proximity clustering, zoom-aware labels, and map tag filtering.

@@ -64,6 +64,13 @@ class FormatTest {
         assertEquals("9.5", Format.speedNumber(9.5, Units.METRIC))
         assertEquals("60", Format.speedNumber(60.0, Units.METRIC))
         assertEquals("0 km/h", Format.speedFine(Double.NaN, Units.METRIC))
+        assertEquals("25 m", Format.radius(25.0, Units.METRIC))
+        assertEquals("500 m", Format.radius(500.0, Units.METRIC))
+        assertEquals("1 km", Format.radius(1_000.0, Units.METRIC))
+        assertEquals("80 ft", Format.radius(25.0, Units.IMPERIAL))
+        assertEquals("330 ft", Format.radius(100.0, Units.IMPERIAL))
+        assertTrue(Format.radius(500.0, Units.IMPERIAL).endsWith("mi"))
+        assertEquals("0 m", Format.radius(Double.NaN, Units.METRIC))
         assertTrue(Format.bytes(-100L).startsWith("0"))
     }
 

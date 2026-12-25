@@ -4,6 +4,7 @@ import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.auto.RoutineRun
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Trip
@@ -131,6 +132,8 @@ data class Settings(
     val joystickPresets: List<JoystickSpeedPreset> = JoystickSpeedPresets.DEFAULTS,
     /** Show saved favorite places as tappable star pins on the map. */
     val showFavoritesOnMap: Boolean = true,
+    /** Default behavior for Linger (building footprint or custom outdoor area radius + pace). */
+    val linger: LingerConfig = LingerConfig(),
 )
 
 /** How deeply to pre-cache tiles for a visible map area. */
