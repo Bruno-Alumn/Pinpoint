@@ -2,6 +2,16 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.12.1
+
+UI/UX craft, fluid motion, visual polish, and foldable ergonomics across the app.
+
+- **Fluid spring transitions & dock ergonomics**: added critically-damped spring sizing and crossfades across the map top bar, multi-stop Directions bar, bottom dock modes, floating status pills, and expandable sections—so the right-edge map capsule, attribution, and crosshair glide smoothly in lockstep instead of snapping.
+- **Subtle live-broadcast beacon & tactile controls**: active Signal Orange status dots now breathe gently while broadcasting (and rest still when paused), paired with light haptic ticks on segmented control and map layer switches.
+- **Refined empty, loading & error states**: upgraded empty states across Library and Search with matte-ceramic icon badges and inline actions, added calm pulsing skeleton rows while online search loads, added descriptive inline loading and semantic state badges in Directions, and surfaced an inline spinner when opening shared map links.
+- **Unfolded & half-open foldable polish**: expanded hinge awareness to clear full vertical fold creases in book mode, center the map in the upper half with controls tucked below the crease in tabletop/flex posture, and remove duplicate bottom navigation-bar padding inside wide-screen floating side rails.
+- **Light, Dark & Satellite visual craft**: fixed bottom navigation bar / gesture pill contrast over Dark and Satellite map layers in Light theme, strengthened route casing and crosshair legibility over Satellite imagery while eliminating per-frame marker allocations, and added animated checkmark selection badges in the Map layer picker.
+
 ## 1.12.0
 
 Custom speed presets and finer speed ergonomics for the floating Joystick.

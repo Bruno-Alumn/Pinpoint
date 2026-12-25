@@ -3,6 +3,7 @@ package io.github.brunoalumn.pinpoint.ui
 import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -92,9 +93,16 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
         if (uri != null) vm.loadBackup(uri)
     }
 
-    Column(Modifier.statusBarsPadding().imePadding()) {
+    val inRail = LocalInSideRail.current
+    Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
         ScreenHeader("Settings", { vm.screen = Screen.MAP })
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 24.dp)) {
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .then(if (inRail) Modifier else Modifier.navigationBarsPadding())
+                .padding(bottom = if (inRail) 16.dp else 24.dp),
+        ) {
             Group("Setup") {
                 if (allowed) {
                     StatusRow("Mock location app", "Pinpoint is selected", true) { MockAccess.openDeveloperOptions(context) }
@@ -166,7 +174,11 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     onCheckedChange = { v -> set { it.copy(autoAltitude = v) } },
                     detail = "Matches the ground height at each spot",
                 )
-                if (!settings.autoAltitude) {
+                AnimatedVisibility(
+                    visible = !settings.autoAltitude,
+                    enter = PinpointMotion.expandEnter,
+                    exit = PinpointMotion.expandExit,
+                ) {
                     AltitudeField(settings.altitudeM, settings.units) { v -> set { it.copy(altitudeM = v) } }
                 }
                 Line()
@@ -214,9 +226,15 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     onCheckedChange = { v -> set { it.copy(commands = v) } },
                     detail = "Lets apps like Tasker, or a computer over adb, move your location and run routines",
                 )
-                if (settings.commands) {
-                    Line()
-                    TextRow("How to send commands", "Every action and an example of each", onClick = { uri.openUri("$SOURCE_URL#automation") })
+                AnimatedVisibility(
+                    visible = settings.commands,
+                    enter = PinpointMotion.expandEnter,
+                    exit = PinpointMotion.expandExit,
+                ) {
+                    Column {
+                        Line()
+                        TextRow("How to send commands", "Every action and an example of each", onClick = { uri.openUri("$SOURCE_URL#automation") })
+                    }
                 }
             }
 

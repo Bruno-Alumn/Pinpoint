@@ -1,6 +1,8 @@
 package io.github.brunoalumn.pinpoint.ui
 
 import android.text.format.DateFormat
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,6 +30,8 @@ import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsBoat
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Train
 import androidx.compose.material.icons.rounded.Tram
@@ -91,7 +96,7 @@ fun DirectionsBar(vm: MainViewModel, modifier: Modifier) {
     val firstEmpty = waypoints.indexOfFirst { it == null }
     val multiStop = waypoints.size > 2
     Panel(modifier, MaterialTheme.shapes.extraLarge) {
-        Column {
+        Column(Modifier.animateContentSize(PinpointMotion.dockSizeSpec)) {
             Row(verticalAlignment = Alignment.Top) {
                 Column(
                     Modifier.padding(start = 2.dp, top = 1.dp, bottom = 1.dp),
@@ -334,7 +339,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
     when (val state = vm.directions) {
         DirectionsState.Idle -> {
             val (title, detail) = DirectionsStops.idlePrompt(waypoints)
-            Message(title, detail)
+            Message(title, detail, Icons.Rounded.Directions, MaterialTheme.colorScheme.primary)
             val startHere = rememberWithReal(vm, vm::startFrom)
             if (waypoints.firstOrNull() == null) SecondaryButton(
                 if (vm.locating) "Finding you…" else "Start from current location",
@@ -343,11 +348,41 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 Icons.Rounded.MyLocation,
             )
         }
-        DirectionsState.Loading -> Box(Modifier.fillMaxWidth().height(72.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp)
+        DirectionsState.Loading -> Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    Modifier.size(20.dp),
+                    strokeWidth = 2.25.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (vm.directionsMode == DirectionsMode.TRANSIT) "Checking timetables…" else "Finding routes…",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    if (stopCount > 0) "Connecting ${waypoints.size} stops by ${vm.directionsMode.label.lowercase()}"
+                    else "Planning ${vm.directionsMode.label.lowercase()} route",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         DirectionsState.Offline -> {
-            Message("Directions are out of reach", "Check your connection, then try again")
+            Message("Directions are out of reach", "Check your connection, then try again", Icons.Rounded.CloudOff)
             SecondaryButton("Try again", vm::findDirections, Modifier.fillMaxWidth())
         }
         is DirectionsState.Found -> {
@@ -356,11 +391,15 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                     Message(
                         "No public transport found",
                         if (stopCount > 0) "No timetable connects all stops right now" else "It may not run now, or walking may be quicker",
+                        Icons.Rounded.DirectionsBus,
+                        MaterialTheme.extra.paused,
                     )
                 } else {
                     Message(
                         "No way found",
                         if (stopCount > 0) "No road or path connects all these stops" else "No road or path connects these two places",
+                        Icons.Rounded.Route,
+                        MaterialTheme.extra.paused,
                     )
                 }
                 return
@@ -415,9 +454,35 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
 }
 
 @Composable
-private fun Message(title: String, detail: String) = Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
-    Text(title, style = MaterialTheme.typography.titleMedium)
-    Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+private fun Message(
+    title: String,
+    detail: String,
+    icon: ImageVector? = null,
+    accent: Color? = null,
+) = Row(
+    Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+) {
+    if (icon != null) {
+        val fill = accent?.copy(alpha = if (MaterialTheme.extra.dark) 0.18f else 0.12f)
+            ?: MaterialTheme.colorScheme.surfaceContainerHigh
+        val stroke = accent?.copy(alpha = 0.35f) ?: MaterialTheme.colorScheme.outlineVariant
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(fill)
+                .border(1.dp, stroke, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, null, Modifier.size(20.dp), tint = accent ?: MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Column(Modifier.weight(1f)) {
+        Text(title, style = MaterialTheme.typography.titleMedium)
+        Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -433,15 +498,20 @@ private fun Option(
 ) {
     val shape = MaterialTheme.shapes.medium
     val stopCount = DirectionsStops.intermediateStopCount(waypoints)
+    val rowBg by animateColorAsState(
+        if (on) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
+        label = "optionBg",
+    )
+    val rowBorder by animateColorAsState(
+        if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else Color.Transparent,
+        label = "optionBorder",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (on) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent)
-            .then(
-                if (on) Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), shape)
-                else Modifier,
-            )
+            .background(rowBg)
+            .border(1.dp, rowBorder, shape)
             .selectable(on, role = Role.RadioButton, onClick = onClick)
             .heightIn(min = 54.dp)
             .padding(horizontal = 12.dp, vertical = 7.dp),

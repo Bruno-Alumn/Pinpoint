@@ -141,7 +141,7 @@ fun RouteProfileSection(
             Icon(Icons.Rounded.ExpandMore, null, Modifier.size(22.dp).rotate(turn), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        AnimatedVisibility(open) {
+        AnimatedVisibility(open, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
             Surface(
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 shape = MaterialTheme.shapes.medium,

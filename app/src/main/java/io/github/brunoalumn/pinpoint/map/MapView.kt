@@ -104,14 +104,24 @@ data class MapMarkers(
 @Immutable
 data class RealMarker(val at: LatLng, val accuracyM: Double, val live: Boolean)
 
-/** Map overlay colors derived strictly from Pinpoint's design tokens for the active map brightness. */
-private class MapStyle(val onDark: Boolean) {
+/** Map overlay colors derived strictly from Pinpoint's design tokens for the active map layer. */
+private class MapStyle(layer: MapLayer) {
+    val onDark: Boolean = layer.isDark
+    val satellite: Boolean = layer == MapLayer.SATELLITE
     private val scheme = pinpointColorScheme(onDark)
     private val extra = pinpointExtraColors(onDark)
 
     val route: Color = scheme.primary
-    val routeAlternative: Color = scheme.onSurfaceVariant.copy(alpha = if (onDark) 0.56f else 0.52f)
-    val routeCasing: Color = if (onDark) scheme.surfaceContainerLowest.copy(alpha = 0.86f) else Color.White
+    val routeAlternative: Color = if (satellite) {
+        Color(0xFFD5DAE3).copy(alpha = 0.68f)
+    } else {
+        scheme.onSurfaceVariant.copy(alpha = if (onDark) 0.56f else 0.52f)
+    }
+    val routeCasing: Color = when {
+        satellite -> Color(0xFF0A0D10).copy(alpha = 0.90f)
+        onDark -> scheme.surfaceContainerLowest.copy(alpha = 0.86f)
+        else -> Color.White
+    }
     val pin: Color = scheme.primary
     val stopFill: Color = scheme.primary
     val stopInk: Color = scheme.onPrimary
@@ -120,12 +130,22 @@ private class MapStyle(val onDark: Boolean) {
     val simulated: Color = extra.simulated
     val paused: Color = extra.paused
     val real: Color = extra.real
-    val pillFill: Color = scheme.surfaceContainer.copy(alpha = 0.94f)
+    val pillFill: Color = scheme.surfaceContainer.copy(alpha = if (satellite) 0.96f else 0.94f)
     val pillBorder: Color = scheme.outlineVariant
     val pillInk: Color = scheme.onSurface
-    val crosshairInk: Color = scheme.onSurface
-    val crosshairHalo: Color = if (onDark) scheme.surfaceContainerLowest.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.92f)
+    val crosshairInk: Color = if (satellite) Color.White else scheme.onSurface
+    val crosshairHalo: Color = when {
+        satellite -> Color(0xFF0A0D10).copy(alpha = 0.88f)
+        onDark -> scheme.surfaceContainerLowest.copy(alpha = 0.78f)
+        else -> Color.White.copy(alpha = 0.92f)
+    }
 }
+
+private val PinTickDirections = arrayOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, -1f))
+private val CrosshairDirections = arrayOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))
+private val PinOutlineStroke = Stroke(4.2f, join = StrokeJoin.Round)
+private val PinHeadCenter = Offset(36f, 32f)
+private val PinScalePivot = Offset(36f, 56f)
 
 /** Pre-allocated drawing scratchpad so 60–120 Hz marker frames avoid per-frame Path/Stroke allocations. */
 private class MarkerScratch(density: Float) {
@@ -176,7 +196,7 @@ fun MapView(
         }
     }
 
-    val style = remember(layer.isDark) { MapStyle(layer.isDark) }
+    val style = remember(layer) { MapStyle(layer) }
     val scratch = remember(density) { MarkerScratch(density) }
     val lines = remember(markers.path, markers.trip, markers.alternatives, style) { strokes(markers, style) }
     val text = rememberTextMeasurer(cacheSize = 32)
@@ -565,18 +585,17 @@ private fun DrawScope.drawPin(tip: Offset, style: MapStyle) {
     val s = 0.92.dp.toPx()
     drawOval(Color.Black.copy(alpha = 0.26f), tip - Offset(6.5.dp.toPx(), 2.5.dp.toPx()), Size(13.dp.toPx(), 5.dp.toPx()))
     translate(tip.x - 36f, tip.y - 56f) {
-        scale(s, Offset(36f, 56f)) {
-            val head = Offset(36f, 32f)
+        scale(s, PinScalePivot) {
             // Subtle precision reticle ticks echoing the launcher icon.
-            for (d in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, -1f))) {
-                drawLine(Color.White.copy(alpha = 0.9f), head + d * 18.5f, head + d * 23f, 4.2f, StrokeCap.Round)
-                drawLine(style.pin, head + d * 18.5f, head + d * 23f, 2.2f, StrokeCap.Round)
+            for (d in PinTickDirections) {
+                drawLine(Color.White.copy(alpha = 0.9f), PinHeadCenter + d * 18.5f, PinHeadCenter + d * 23f, 4.2f, StrokeCap.Round)
+                drawLine(style.pin, PinHeadCenter + d * 18.5f, PinHeadCenter + d * 23f, 2.2f, StrokeCap.Round)
             }
-            drawPath(PinShape, Color.White, style = Stroke(4.2f, join = StrokeJoin.Round))
+            drawPath(PinShape, Color.White, style = PinOutlineStroke)
             drawPath(PinShape, style.pin)
             // Concentric reticle ring + center dot inside pin head.
-            drawCircle(Color.White, 8.2f, head)
-            drawCircle(style.pin, 3.6f, head)
+            drawCircle(Color.White, 8.2f, PinHeadCenter)
+            drawCircle(style.pin, 3.6f, PinHeadCenter)
         }
     }
 }
@@ -585,12 +604,15 @@ private fun DrawScope.drawCrosshair(o: Offset, style: MapStyle, scratch: MarkerS
     val inner = 9.dp.toPx()
     val outer = 18.dp.toPx()
     val ring = 11.5.dp.toPx()
+    val haloWidth = 4.2.dp.toPx()
+    val inkWidth = 1.9.dp.toPx()
     drawCircle(style.crosshairHalo, ring, o, style = scratch.crosshairHaloRing)
     drawCircle(style.crosshairInk.copy(alpha = 0.45f), ring, o, style = scratch.crosshairInkRing)
-    for ((width, color) in listOf(4.2.dp.toPx() to style.crosshairHalo, 1.9.dp.toPx() to style.crosshairInk)) {
-        for (d in listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))) {
-            drawLine(color, o + d * inner, o + d * outer, width, StrokeCap.Round)
-        }
+    for (d in CrosshairDirections) {
+        drawLine(style.crosshairHalo, o + d * inner, o + d * outer, haloWidth, StrokeCap.Round)
+    }
+    for (d in CrosshairDirections) {
+        drawLine(style.crosshairInk, o + d * inner, o + d * outer, inkWidth, StrokeCap.Round)
     }
     drawCircle(style.crosshairHalo, 4.75.dp.toPx(), o)
     drawCircle(style.pin, 3.25.dp.toPx(), o)

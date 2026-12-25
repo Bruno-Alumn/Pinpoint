@@ -122,7 +122,8 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
         previousStepCount = routine.steps.size
     }
 
-    Column(Modifier.statusBarsPadding().imePadding()) {
+    val inRail = LocalInSideRail.current
+    Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
         ScreenHeader(if (routine.id.isEmpty()) "New routine" else "Edit routine", vm::closeScreen) {
             if (routine.id.isNotEmpty()) {
                 PlainIconButton(Icons.Rounded.ContentCopy, "Duplicate routine", vm::duplicateEditingRoutine)
@@ -130,7 +131,11 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
             AccentTextButton("Save", vm::saveRoutine, routine.isReady)
         }
         Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).navigationBarsPadding().padding(bottom = 24.dp),
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .then(if (inRail) Modifier else Modifier.navigationBarsPadding())
+                .padding(bottom = if (inRail) 16.dp else 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             PinpointTextField(
@@ -369,7 +374,7 @@ private fun TimelineStepRow(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            AnimatedVisibility(expanded) {
+            AnimatedVisibility(expanded, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
                 Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(

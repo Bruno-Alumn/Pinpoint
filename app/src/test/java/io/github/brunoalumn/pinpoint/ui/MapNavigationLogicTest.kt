@@ -87,6 +87,33 @@ class MapNavigationLogicTest {
     }
 
     @Test
+    fun navBarFollowsMapLayerOnMapAndWideLayoutsAndAppThemeOnPhoneOverlays() {
+        // Light theme over Satellite or Dark map -> light gesture pill / nav icons.
+        assertTrue(isNavBarDark(appDark = false, layer = MapLayer.SATELLITE, screen = Screen.MAP, wide = false))
+        assertTrue(isNavBarDark(appDark = false, layer = MapLayer.DARK, screen = Screen.MAP, wide = false))
+        // Dark theme over Standard or Terrain map -> dark gesture pill / nav icons.
+        assertFalse(isNavBarDark(appDark = true, layer = MapLayer.STANDARD, screen = Screen.MAP, wide = false))
+        assertFalse(isNavBarDark(appDark = true, layer = MapLayer.TERRAIN, screen = Screen.MAP, wide = false))
+        // Full-screen phone overlays follow the app theme.
+        for (overlay in listOf(Screen.SEARCH, Screen.LIBRARY, Screen.ROUTINE, Screen.SETTINGS)) {
+            assertFalse(isNavBarDark(appDark = false, layer = MapLayer.SATELLITE, screen = overlay, wide = false))
+            assertTrue(isNavBarDark(appDark = true, layer = MapLayer.STANDARD, screen = overlay, wide = false))
+            // Wide layouts expose the map along the bottom edge behind the floating rail.
+            assertTrue(isNavBarDark(appDark = false, layer = MapLayer.SATELLITE, screen = overlay, wide = true))
+            assertFalse(isNavBarDark(appDark = true, layer = MapLayer.STANDARD, screen = overlay, wide = true))
+        }
+    }
+
+    @Test
+    fun dockModeResolvesDistinctStatesForSmoothCrossfades() {
+        assertEquals(DockMode.DIRECTIONS, resolveDockMode(directionsOpen = true, tab = PanelTab.PIN, hasActiveRoute = false))
+        assertEquals(DockMode.DIRECTIONS, resolveDockMode(directionsOpen = true, tab = PanelTab.ROUTE, hasActiveRoute = true))
+        assertEquals(DockMode.PIN, resolveDockMode(directionsOpen = false, tab = PanelTab.PIN, hasActiveRoute = true))
+        assertEquals(DockMode.ROUTE_EDITOR, resolveDockMode(directionsOpen = false, tab = PanelTab.ROUTE, hasActiveRoute = false))
+        assertEquals(DockMode.ROUTE_PLAYER, resolveDockMode(directionsOpen = false, tab = PanelTab.ROUTE, hasActiveRoute = true))
+    }
+
+    @Test
     fun activeMapLayerResolvesAutoFromThemeAndPreservesExplicitChoice() {
         assertEquals(MapLayer.STANDARD, activeMapLayer(null, appDark = false))
         assertEquals(MapLayer.DARK, activeMapLayer(null, appDark = true))
