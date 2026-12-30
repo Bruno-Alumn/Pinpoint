@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,38 +82,43 @@ fun ExportBackupDialog(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.Star,
-                    title = "Favorites",
-                    detail = if (library.favorites.isEmpty()) "None saved" else countLabel(library.favorites.size, "place"),
-                    checked = selection.favorites && library.favorites.isNotEmpty(),
-                    enabled = library.favorites.isNotEmpty(),
-                    onToggle = { selection = selection.copy(favorites = it) },
-                )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.Route,
-                    title = "Saved routes",
-                    detail = if (library.routes.isEmpty()) "None saved" else countLabel(library.routes.size, "route"),
-                    checked = selection.routes && library.routes.isNotEmpty(),
-                    enabled = library.routes.isNotEmpty(),
-                    onToggle = { selection = selection.copy(routes = it) },
-                )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.EventRepeat,
-                    title = "Routines",
-                    detail = if (library.routines.isEmpty()) "None saved" else countLabel(library.routines.size, "routine"),
-                    checked = selection.routines && library.routines.isNotEmpty(),
-                    enabled = library.routines.isNotEmpty(),
-                    onToggle = { selection = selection.copy(routines = it) },
-                )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.Tune,
-                    title = "Settings",
-                    detail = "Theme, units, linger, accuracy, intervals & joystick",
-                    checked = selection.settings,
-                    enabled = true,
-                    onToggle = { selection = selection.copy(settings = it) },
-                )
+                Column {
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.Star,
+                        title = "Favorites",
+                        detail = if (library.favorites.isEmpty()) "None saved" else countLabel(library.favorites.size, "place"),
+                        checked = selection.favorites && library.favorites.isNotEmpty(),
+                        enabled = library.favorites.isNotEmpty(),
+                        onToggle = { selection = selection.copy(favorites = it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.Route,
+                        title = "Saved routes",
+                        detail = if (library.routes.isEmpty()) "None saved" else countLabel(library.routes.size, "route"),
+                        checked = selection.routes && library.routes.isNotEmpty(),
+                        enabled = library.routes.isNotEmpty(),
+                        onToggle = { selection = selection.copy(routes = it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.EventRepeat,
+                        title = "Routines",
+                        detail = if (library.routines.isEmpty()) "None saved" else countLabel(library.routines.size, "routine"),
+                        checked = selection.routines && library.routines.isNotEmpty(),
+                        enabled = library.routines.isNotEmpty(),
+                        onToggle = { selection = selection.copy(routines = it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.Tune,
+                        title = "Settings",
+                        detail = "Theme, units, linger, accuracy, intervals & joystick",
+                        checked = selection.settings,
+                        enabled = true,
+                        onToggle = { selection = selection.copy(settings = it) },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -215,55 +220,53 @@ fun RestoreBackupDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.Star,
-                    title = "Favorites",
-                    detail = if (document.favorites.isEmpty()) "Not in backup" else countLabel(document.favorites.size, "place"),
-                    checked = selection.favorites && document.favorites.isNotEmpty(),
-                    enabled = document.favorites.isNotEmpty(),
-                    onToggle = { selection = selection.copy(favorites = it) },
-                )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.Route,
-                    title = "Saved routes",
-                    detail = if (document.routes.isEmpty()) "Not in backup" else countLabel(document.routes.size, "route"),
-                    checked = selection.routes && document.routes.isNotEmpty(),
-                    enabled = document.routes.isNotEmpty(),
-                    onToggle = { selection = selection.copy(routes = it) },
-                )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.EventRepeat,
-                    title = "Routines",
-                    detail = if (document.routines.isEmpty()) "Not in backup" else countLabel(document.routines.size, "routine"),
-                    checked = selection.routines && document.routines.isNotEmpty(),
-                    enabled = document.routines.isNotEmpty(),
-                    onToggle = { selection = selection.copy(routines = it) },
-                )
-                BackupCategoryRow(
-                    icon = Icons.Rounded.Tune,
-                    title = "Settings",
-                    detail = if (document.settings == null) "Not in backup" else "Theme, units, linger, accuracy, intervals & joystick",
-                    checked = selection.settings && document.settings != null,
-                    enabled = document.settings != null,
-                    onToggle = { selection = selection.copy(settings = it) },
-                )
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Text(
-                        text = if (canRestore) plan.previewSummary() else "Select at least one item to restore",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        style = MaterialTheme.typography.labelLarge.tabular,
-                        color = if (canRestore && plan.hasChanges) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
+                Column {
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.Star,
+                        title = "Favorites",
+                        detail = if (document.favorites.isEmpty()) "Not in backup" else countLabel(document.favorites.size, "place"),
+                        checked = selection.favorites && document.favorites.isNotEmpty(),
+                        enabled = document.favorites.isNotEmpty(),
+                        onToggle = { selection = selection.copy(favorites = it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.Route,
+                        title = "Saved routes",
+                        detail = if (document.routes.isEmpty()) "Not in backup" else countLabel(document.routes.size, "route"),
+                        checked = selection.routes && document.routes.isNotEmpty(),
+                        enabled = document.routes.isNotEmpty(),
+                        onToggle = { selection = selection.copy(routes = it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.EventRepeat,
+                        title = "Routines",
+                        detail = if (document.routines.isEmpty()) "Not in backup" else countLabel(document.routines.size, "routine"),
+                        checked = selection.routines && document.routines.isNotEmpty(),
+                        enabled = document.routines.isNotEmpty(),
+                        onToggle = { selection = selection.copy(routines = it) },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BackupCategoryRow(
+                        icon = Icons.Rounded.Tune,
+                        title = "Settings",
+                        detail = if (document.settings == null) "Not in backup" else "Theme, units, linger, accuracy, intervals & joystick",
+                        checked = selection.settings && document.settings != null,
+                        enabled = document.settings != null,
+                        onToggle = { selection = selection.copy(settings = it) },
                     )
                 }
+                Text(
+                    text = if (canRestore) plan.previewSummary() else "Select at least one item to restore",
+                    modifier = Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelLarge.tabular,
+                    color = if (canRestore && plan.hasChanges) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
             }
         },
         confirmButton = {
@@ -287,59 +290,49 @@ private fun BackupCategoryRow(
     onToggle: (Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.medium
-    Surface(
-        modifier = Modifier
+    Row(
+        Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.5f)
-            .clip(shape)
             .toggleable(
                 value = checked,
                 enabled = enabled,
                 role = Role.Checkbox,
                 onValueChange = onToggle,
-            ),
-        shape = shape,
-        color = if (checked) colors.primaryContainer.copy(alpha = 0.55f) else colors.surfaceContainerLow,
-        border = BorderStroke(
-            1.dp,
-            if (checked) colors.primary.copy(alpha = 0.45f) else colors.outlineVariant,
-        ),
-    ) {
-        Row(
-            Modifier.heightIn(min = 52.dp).padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                modifier = Modifier.size(20.dp),
-                tint = if (checked) colors.primary else colors.onSurfaceVariant,
             )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodySmall.tabular,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Icon(
-                if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp),
-                tint = if (checked) colors.primary else colors.outline,
+            .heightIn(min = 56.dp)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = colors.onSurfaceVariant,
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall.tabular,
+                color = colors.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
+        Icon(
+            if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = if (checked) colors.primary else colors.outline,
+        )
     }
 }
 

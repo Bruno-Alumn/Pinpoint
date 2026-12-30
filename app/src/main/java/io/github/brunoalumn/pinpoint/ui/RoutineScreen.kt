@@ -255,7 +255,7 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                 }
             }
             if (routine.steps.isNotEmpty()) {
-                SectionCard(contentPadding = PaddingValues(14.dp)) {
+                Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
                     Text("At the end", style = MaterialTheme.typography.titleSmall)
                     Segmented(
                         AtEnd.entries.map { it to it.label },
@@ -548,7 +548,7 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
 }
 
 @Composable
-private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = SectionCard(contentPadding = PaddingValues(14.dp)) {
+private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
     var picking by remember { mutableStateOf(false) }
     val on = schedule?.on == true
     val wrapDays = LocalDensity.current.fontScale >= 1.35f

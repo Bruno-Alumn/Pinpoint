@@ -2,6 +2,25 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.1
+
+Smoother routines after wandering, unsaved imports that survive, and calmer screens.
+
+### Routines and Linger
+- **No more jump at departure**: after wandering, a routine sets off from where you actually are instead of where you were when the trip was looked up.
+- **In time for the bus**: when you wander before a bus or train, the routine walks back to the stop early and waits there. You can still skip the wait or pause it.
+- **Connections are kept**: if the timetable is out of reach at departure, the connection found earlier is used instead of switching to a drive.
+- **Repeating routines**: if Android restarts Pinpoint on the way back to the first place, the routine keeps travelling instead of jumping there.
+- **Pausing after arrival**: resuming no longer sends the pin back to the start of a finished route.
+- **Paused stays mocked**: dragging a paused route to its end no longer lets the real location through when it lingers on arrival.
+- **Undisturbed rests**: changing the wander radius no longer cuts a rest short.
+
+### Routes
+- **Unsaved imports are kept**: an imported track you have not saved yet is still there after Android closes Pinpoint in the background.
+
+### Design
+- **Fewer boxes**: Settings, routine options, backup dialogs, and the elevation and speed chart use plain rows and spacing instead of nested outlines, and the routine preview no longer repeats its totals.
+
 ## 1.15.0
 
 KML and GeoJSON routes, sharper recovery after interruptions, and a broad reliability and accessibility pass.

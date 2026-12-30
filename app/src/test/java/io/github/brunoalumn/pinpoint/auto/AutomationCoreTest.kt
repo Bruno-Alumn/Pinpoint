@@ -94,7 +94,7 @@ class AutomationCoreTest {
             session.teleport(place.name, place.at, linger)
             return true
         }
-        override fun play(route: SavedRoute): Boolean {
+        override fun play(route: SavedRoute, listed: Boolean): Boolean {
             if (route.path.size < 2) return false
             session.startRoute(route)
             return true
@@ -261,7 +261,7 @@ class AutomationCoreTest {
                 stage.session.teleport(place.name, place.at, linger, areaCfg)
                 return true
             }
-            override fun play(route: SavedRoute): Boolean {
+            override fun play(route: SavedRoute, listed: Boolean): Boolean {
                 if (route.path.size < 2) return false
                 stage.session.startRoute(route, areaCfg)
                 return true

@@ -629,6 +629,21 @@ fun AccentTextButton(text: String, onClick: () -> Unit, enabled: Boolean = true)
     onClick, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
 ) { Text(text, style = MaterialTheme.typography.labelLarge) }
 
+/** An [AccentTextButton] ending a row. Its text, not its invisible padding, lines up with the row's edge. */
+@Composable
+fun RowAction(text: String, onClick: () -> Unit, enabled: Boolean = true) = TextButton(
+    onClick, Modifier.offset(x = 12.dp), enabled,
+    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
+) {
+    // As wide as the narrowest button, so that short words end at the edge too.
+    Text(
+        text,
+        Modifier.widthIn(min = ButtonDefaults.MinWidth - 24.dp),
+        textAlign = TextAlign.End,
+        style = MaterialTheme.typography.labelLarge,
+    )
+}
+
 @Composable
 fun PlainIconButton(
     icon: ImageVector,

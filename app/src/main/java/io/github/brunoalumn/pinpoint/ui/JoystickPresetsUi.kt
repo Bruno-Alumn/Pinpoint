@@ -66,7 +66,7 @@ fun JoystickPresetsContent(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f).padding(end = 4.dp)) {
@@ -80,7 +80,7 @@ fun JoystickPresetsContent(
         if (customized) {
             AccentTextButton("Reset", { onChange(JoystickSpeedPresets.DEFAULTS) })
         }
-        AccentTextButton(
+        RowAction(
             "Add",
             { dialogTarget = PresetDialogMode.Add },
             enabled = clean.size < JoystickSpeedPresets.MAX_PRESETS,

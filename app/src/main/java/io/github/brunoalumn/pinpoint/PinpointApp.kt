@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import io.github.brunoalumn.pinpoint.auto.Automation
 import io.github.brunoalumn.pinpoint.auto.RoutineRunner
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
+import io.github.brunoalumn.pinpoint.data.DraftTrackFile
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.RealLocation
 import io.github.brunoalumn.pinpoint.map.OfflineMapCache
@@ -43,6 +44,7 @@ class PinpointApp : Application() {
     val store by lazy {
         PinpointStore(File(filesDir, "store"), Executors.newSingleThreadExecutor { Thread(it, "store") })
     }
+    val draftTrack by lazy { DraftTrackFile(File(noBackupFilesDir, "draft-track.json")) }
     val session = MockSession()
 
     // Losing access mid-session leaves the last fix behind, and only an app with access may remove it.
@@ -118,6 +120,14 @@ class PinpointApp : Application() {
     /** Runs short broadcast/widget work off the main thread so cold-start store I/O never blocks UI. */
     internal fun runInBackground(block: () -> Unit) {
         scope.launch(Dispatchers.IO) { block() }
+    }
+
+    /** One at a time and in order, so an older draft can never overwrite a newer one. */
+    internal val draftDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    /** Outlives the screen, which is stopping when the draft is written. */
+    internal fun updateDraftTrack(block: DraftTrackFile.() -> Unit) {
+        scope.launch(draftDispatcher) { draftTrack.block() }
     }
 
     /** Refreshes pinned widgets off the main thread, deduplicated against the last pushed snapshot. */

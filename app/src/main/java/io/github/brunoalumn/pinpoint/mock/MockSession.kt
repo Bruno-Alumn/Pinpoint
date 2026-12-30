@@ -456,14 +456,15 @@ class MockSession {
         }
     }
 
-    /** Picks up where [pause] left off. */
+    /** Picks up where [pause] left off. A finished route stays at its end, see [resumeRoute] to replay it. */
     @Synchronized
     fun resume() {
         if (_state.value.run != RunState.PAUSED) return
         lookupGeneration++
-        if (_state.value.mode == MoveMode.ROUTE) {
+        if (_state.value.mode == MoveMode.ROUTE && simulator?.finished != true) {
             resumeRoute()
         } else {
+            simulator?.takeIf { _state.value.mode == MoveMode.ROUTE }?.resume()
             publish { it.copy(run = RunState.RUNNING) }
         }
     }
@@ -772,7 +773,9 @@ class MockSession {
             now.mode == MoveMode.ROUTE && sim != null -> {
                 val r = sim.step(dt, now.route?.let { pace(it.route) })
                 val routeStatus = now.route
-                if (r.finished && routeStatus != null && routeStatus.route.linger && now.lingerConfig.mode == LingerMode.AREA) {
+                val wanders = now.lingerConfig.mode == LingerMode.AREA
+                // Paused wandering gives the real location back, so a paused route waits at its end instead.
+                if (r.finished && !sim.paused && routeStatus != null && routeStatus.route.linger && wanders) {
                     lookupGeneration++
                     val clean = now.lingerConfig.sanitized()
                     simulator = null
@@ -802,7 +805,7 @@ class MockSession {
                     )
                     return MockFix(r.position, nextLinger.bearing, nextLinger.speedMps, r.elevation)
                 }
-                val triggerBuildingLinger = r.finished && now.route?.route?.linger == true
+                val triggerBuildingLinger = r.finished && now.route?.route?.linger == true && !wanders
                 if (triggerBuildingLinger && now.lingerAt != r.position) lookupGeneration++
                 _state.value = now.copy(
                     position = r.position,

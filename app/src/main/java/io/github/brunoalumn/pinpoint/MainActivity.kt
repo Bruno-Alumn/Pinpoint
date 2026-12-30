@@ -83,6 +83,11 @@ class MainActivity : ComponentActivity() {
         vm.onResume()
     }
 
+    override fun onPause() {
+        vm.onPause()
+        super.onPause()
+    }
+
     override fun onStop() {
         vm.saveCamera()
         vm.onStop()

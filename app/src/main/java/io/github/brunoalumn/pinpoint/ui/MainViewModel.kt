@@ -78,6 +78,7 @@ import io.github.brunoalumn.pinpoint.net.Suggestion
 import java.io.File
 import java.io.IOException
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -193,6 +194,11 @@ data class RouteDraft(
         SavedRoute(id, name, stops, track, path, snap, profile, loop, speedKmh, trip = trip, realistic = realistic, linger = linger)
 }
 
+internal fun SavedRoute.toDraft() = RouteDraft(
+    id, name.ifEmpty { null }, stops, track, snap, loop, speedKmh, path,
+    snapped = snap && stops.size > 1, suggested = trip, realistic = realistic, linger = linger,
+)
+
 @Immutable
 sealed interface SearchState {
     data object Idle : SearchState
@@ -238,6 +244,9 @@ class MainViewModel(
     val access = graph.access
     val tiles = graph.tiles
     private val controller = graph.controller
+
+    /** The draft last written to [PinpointApp.draftTrack], with the token that finds it again. */
+    private var storedTrack: Pair<RouteDraft, String>? = null
 
     /** Guards against overwriting [savedState] while restoring state in [init]. */
     private var restoring = true
@@ -496,8 +505,14 @@ class MainViewModel(
             }
         }
         restoring = false
+        if (restored?.draftTrackToken == null) graph.updateDraftTrack { clear() }
         if (restored != null) {
-            if (!routeActive && draft.stops.size >= 2 && draft.track.isEmpty()) replan()
+            val trackToken = restored.draftTrackToken
+            if (trackToken != null) {
+                restoreDraftTrack(trackToken)
+            } else if (!routeActive && draft.stops.size >= 2 && draft.track.isEmpty()) {
+                replan()
+            }
             if (directionsOpen && DirectionsStops.readyCoords(waypoints) != null) findDirections()
             if (screen == Screen.SEARCH && query.isNotBlank()) onQuery(query)
         }
@@ -505,6 +520,42 @@ class MainViewModel(
             val first = real.fix.filterNotNull().first()
             if (homing && pin == null && !session.state.value.active) map.flyTo(first.at, 15.0)
             homing = false
+        }
+    }
+
+    /** Keeps a recorded track across process death. Saved instance state is too small to carry one. */
+    private fun storeDraftTrack() {
+        val current = draft
+        val last = storedTrack
+        if (last?.first === current) return
+        if (current.track.isEmpty()) {
+            if (last != null) graph.updateDraftTrack { clear() }
+            storedTrack = null
+            return
+        }
+        // Added stops may settle between pausing and stopping, after the token has already been saved.
+        val token = last?.takeIf { it.first.track === current.track }?.second ?: UUID.randomUUID().toString()
+        storedTrack = current to token
+        graph.updateDraftTrack { save(token, current.toRoute(current.name.orEmpty()), current.snapped) }
+    }
+
+    private fun restoreDraftTrack(token: String) {
+        val placeholder = draft
+        // Keeps the token if the app stops again before the file is read.
+        storedTrack = placeholder to token
+        viewModelScope.launch {
+            val saved = withContext(graph.draftDispatcher) { graph.draftTrack.load(token) }
+            // Anything opened or edited in the meantime wins.
+            if (draft !== placeholder) return@launch
+            if (saved == null) {
+                storedTrack = null
+                if (!routeActive && draft.stops.size >= 2 && draft.track.isEmpty()) replan()
+                return@launch
+            }
+            draft = saved.route.toDraft().copy(snapped = saved.snapped)
+            storedTrack = draft to token
+            // The way along roads was still being looked up when the app went away.
+            if (!routeActive && draft.snap && !draft.snapped && legs(draft).size > 1 && draft.path.size == straightPath(draft).size) replan()
         }
     }
 
@@ -519,6 +570,7 @@ class MainViewModel(
         draftName = draft.name,
         draftStops = draft.stops,
         draftHasTrack = draft.track.isNotEmpty(),
+        draftTrackToken = storedTrack?.takeIf { it.first === draft }?.second,
         draftSnap = draft.snap,
         draftLoop = draft.loop,
         draftSpeedKmh = draft.speedKmh,
@@ -537,7 +589,14 @@ class MainViewModel(
         if (!restoring) UiStateBundle.save(savedState, snapshotUiState())
     }
 
+    /** Before Android 9 the state is saved between pausing and stopping, so stopping is too late for it. */
+    fun onPause() {
+        storeDraftTrack()
+        persistSavedState()
+    }
+
     fun onStop() {
+        storeDraftTrack()
         persistSavedState()
         real.stop()
     }
@@ -1026,7 +1085,7 @@ class MainViewModel(
             persistSavedState()
             replan()
         } else {
-            draft = draft.copy(path = draft.track + RoutePlanner.straight(legs(draft)).drop(if (draft.track.isEmpty()) 0 else 1), snapped = false)
+            draft = draft.copy(path = straightPath(draft), snapped = false)
         }
     }
 
@@ -1190,6 +1249,10 @@ class MainViewModel(
         return if (closes) open + start else open
     }
 
+    private fun straightPath(d: RouteDraft): List<RoutePoint> =
+        // The first leg starts on the track's last point, which is already in the line.
+        d.track + RoutePlanner.straight(legs(d)).drop(if (d.track.isEmpty()) 0 else 1)
+
     private fun replan() {
         val gen = ++planGen
         elevationGen++
@@ -1200,9 +1263,8 @@ class MainViewModel(
         planning = false
         val d = draft
         val legs = legs(d)
-        // The first leg starts on the track's last point, which is already in the line.
         val skip = if (d.track.isEmpty()) 0 else 1
-        draft = d.copy(path = d.track + RoutePlanner.straight(legs).drop(skip), snapped = false)
+        draft = d.copy(path = straightPath(d), snapped = false)
         if (!d.snap || legs.size < 2) {
             if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
             return
@@ -1255,10 +1317,7 @@ class MainViewModel(
         screen = Screen.MAP
         choose(PanelTab.ROUTE)
         following = false
-        draft = RouteDraft(
-            route.id, route.name, route.stops, route.track, route.snap, route.loop, route.speedKmh, route.path,
-            snapped = route.snap && route.stops.size > 1, suggested = route.trip, realistic = route.realistic, linger = route.linger,
-        )
+        draft = route.toDraft()
         persistSavedState()
         if (play) play() else map.fit(route.path.map { it.latLng })
     }
@@ -2127,6 +2186,8 @@ internal data class SavedUiState(
     val draftName: String? = null,
     val draftStops: List<RoutePoint> = emptyList(),
     val draftHasTrack: Boolean = false,
+    /** Finds the recorded track in its own file. */
+    val draftTrackToken: String? = null,
     val draftSnap: Boolean = true,
     val draftLoop: LoopMode = LoopMode.ONCE,
     val draftSpeedKmh: Double = Pace.WALK.kmh,
@@ -2171,6 +2232,7 @@ internal object UiStateBundle {
     private const val KEY_DRAFT_ID = "ui_draft_id"
     private const val KEY_DRAFT_NAME = "ui_draft_name"
     private const val KEY_DRAFT_HAS_TRACK = "ui_draft_has_track"
+    private const val KEY_DRAFT_TRACK_TOKEN = "ui_draft_track_token"
     private const val KEY_DRAFT_STOPS_LAT = "ui_draft_stops_lat"
     private const val KEY_DRAFT_STOPS_LNG = "ui_draft_stops_lng"
     private const val KEY_DRAFT_SNAP = "ui_draft_snap"
@@ -2227,6 +2289,7 @@ internal object UiStateBundle {
         handle[KEY_DRAFT_ID] = if (keepIdentity) state.draftId.take(MAX_TAG_CHARS) else ""
         handle[KEY_DRAFT_NAME] = if (keepIdentity) state.draftName?.take(MAX_LABEL_CHARS) else null
         handle[KEY_DRAFT_HAS_TRACK] = state.draftHasTrack
+        handle[KEY_DRAFT_TRACK_TOKEN] = state.draftTrackToken
         handle[KEY_DRAFT_STOPS_LAT] = DoubleArray(validStops.size) { validStops[it].lat }
         handle[KEY_DRAFT_STOPS_LNG] = DoubleArray(validStops.size) { validStops[it].lng }
         handle[KEY_DRAFT_SNAP] = state.draftSnap
@@ -2343,6 +2406,7 @@ internal object UiStateBundle {
             draftName = draftName,
             draftStops = draftStops,
             draftHasTrack = draftHasTrack,
+            draftTrackToken = handle.get<String>(KEY_DRAFT_TRACK_TOKEN),
             draftSnap = draftSnap,
             draftLoop = draftLoop,
             draftSpeedKmh = draftSpeed,

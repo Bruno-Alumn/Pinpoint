@@ -10,14 +10,22 @@ import io.github.brunoalumn.pinpoint.auto.Stage
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.auto.Travel
 import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.Halt
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
+import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.TravelMode
+import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.TripBuilder
+import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
 import io.github.brunoalumn.pinpoint.data.Library
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.mock.MockSession
+import io.github.brunoalumn.pinpoint.mock.MoveMode
+import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.Suggestion
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -28,6 +36,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -51,20 +60,27 @@ class RoutineTest {
         val asked = ArrayList<Pair<DirectionsMode, Long>>()
         var allowed = true
         var online = true
+        /** Numbers of the lookups that fail, counted from 1. */
+        var outages: IntRange? = null
         var busAt: Long? = null
         var run: RoutineRun? = null
         var alarm: Long? = null
+        /** The same for the timetable alone. */
+        var timetableOutages: IntRange? = null
         var failures = 0
+        val history = ArrayList<SavedRoute>()
+        var wander = LingerConfig()
         override val state get() = session.state
         override val zone get() = this@RoutineTest.zone
         override fun now() = monday.toInstant().toEpochMilli() + scope.currentTime
-        override fun teleport(place: Place, linger: Boolean) = allowed.also { if (it) session.teleport(place.name, place.at, linger) }
-        override fun play(route: SavedRoute) = allowed.also { if (it) session.startRoute(route) }
+        override fun teleport(place: Place, linger: Boolean) = allowed.also { if (it) session.teleport(place.name, place.at, linger, wander) }
+        override fun play(route: SavedRoute, listed: Boolean) = allowed.also { if (it) { session.startRoute(route, wander); if (listed) history += route } }
         override fun stop() = session.stop()
         override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> {
             asked += mode to departAt
             delay(500)
-            if (!online) throw IOException()
+            if (!online || (outages != null && asked.size in outages!!)) throw IOException()
+            if (mode == DirectionsMode.TRANSIT && timetableOutages?.contains(asked.size) == true) throw IOException()
             if (mode == DirectionsMode.TRANSIT && busAt == null) return emptyList()
             val line = listOf(from.toRoutePoint(), to.toRoutePoint())
             val trip = TripBuilder().apply { road(TravelMode.WALK, line, listOf(1.35), emptySet()) }.build()!!
@@ -140,6 +156,156 @@ class RoutineTest {
         assertTrue(near(stage, home))
         minutes(600)
         assertNotNull(runner.status.value)
+    }
+
+    /** The furthest the mocked position moves in any one second over [m] minutes. */
+    private fun TestScope.longestJump(stage: FakeStage, m: Int): Double {
+        var longest = 0.0
+        var last = stage.state.value.position!!
+        repeat(m * 60) {
+            advanceTimeBy(1_000)
+            runCurrent()
+            val at = stage.state.value.position!!
+            longest = maxOf(longest, Geo.distance(last, at))
+            last = at
+        }
+        return longest
+    }
+
+    private val wandering = Routine(
+        "r", "Wander",
+        listOf(Step(home, minutes = 40), Step(work, by = Travel.WALK, minutes = 30), Step(gym, by = Travel.WALK, minutes = 30)),
+    )
+
+    @Test fun `leaves from wherever wandering ended`() = day { stage, runner ->
+        stage.wander = LingerConfig(LingerMode.AREA, 500.0, LingerPace.ACTIVE)
+        runner.start(wandering)
+        val jump = longestJump(stage, 180)
+        assertTrue("moved $jump m in a second", jump < 5)
+        assertNull("got to the end", stage.run)
+        assertTrue(Geo.distance(stage.state.value.position!!, gym.at) <= 505)
+    }
+
+    @Test fun `a dead spot at departure keeps the way found earlier`() = day { stage, runner ->
+        stage.wander = LingerConfig(LingerMode.AREA, 500.0, LingerPace.ACTIVE)
+        stage.outages = 2..100
+        runner.start(wandering.copy(steps = wandering.steps.take(2)))
+        var jump = longestJump(stage, 45)
+        assertNotNull("follows the way found earlier, not a straight line", stage.state.value.route!!.route.trip)
+        jump = maxOf(jump, longestJump(stage, 45))
+        assertTrue("moved $jump m in a second", jump < 5)
+        assertTrue(Geo.distance(stage.state.value.position!!, work.at) <= 505)
+    }
+
+    @Test fun `a bus is caught without a jump after wandering`() = day { stage, runner ->
+        stage.wander = LingerConfig(LingerMode.AREA, 60.0, LingerPace.ACTIVE)
+        stage.busAt = monday.plusMinutes(55).toInstant().toEpochMilli()
+        runner.start(Routine("r", "Bus", listOf(Step(home, minutes = 40), Step(work, by = Travel.TRANSIT))))
+        val jump = longestJump(stage, 90)
+        assertTrue("moved $jump m in a second", jump < 5)
+        assertTrue(Geo.distance(stage.state.value.position!!, work.at) <= 65)
+    }
+
+    @Test fun `a bus found earlier beats driving when the timetable is out of reach`() = day { stage, runner ->
+        stage.wander = LingerConfig(LingerMode.AREA, 1_000.0, LingerPace.ACTIVE)
+        val bus = monday.plusMinutes(95).toInstant().toEpochMilli()
+        stage.busAt = bus
+        stage.timetableOutages = 2..100
+        runner.start(Routine("r", "Bus", listOf(Step(home, minutes = 40), Step(work, by = Travel.TRANSIT))))
+        minutes(43)
+        assertEquals("Leaving for Work at 09:35", runner.status.value!!.text)
+    }
+
+    @Test fun `gets to the stop in time for the bus`() = day { stage, runner ->
+        // Out of reach of the wandering, so that the ride is not over at once.
+        val far = work.copy(at = Geo.destination(home.at, 90.0, 5_000.0))
+        stage.wander = LingerConfig(LingerMode.AREA, 1_000.0, LingerPace.ACTIVE)
+        stage.busAt = monday.plusMinutes(100).toInstant().toEpochMilli()
+        runner.start(Routine("r", "Bus", listOf(Step(home, minutes = 30), Step(far, by = Travel.TRANSIT))))
+        minutes(99)
+        assertEquals("Leaving for Work at 09:40", runner.status.value!!.text)
+        assertTrue("can still be skipped", runner.status.value!!.staying)
+        val stop = stage.state.value.route!!.route.path.last().latLng
+        assertTrue("at the stop", Geo.distance(stage.state.value.position!!, stop) < 100)
+        assertTrue("the walk over is not a trip of its own", stage.history.isEmpty())
+        minutes(4)
+        assertEquals("On the way to Work", runner.status.value!!.text)
+        assertTrue("on the bus", stage.state.value.route!!.travelled > 50)
+        assertTrue(stage.history.single().trip!!.halts.isEmpty())
+    }
+
+    /** Lets a wandering routine reach the wait at the stop for a bus at 09:40. */
+    private fun TestScope.waitAtStop(stage: FakeStage, runner: RoutineRunner) {
+        stage.wander = LingerConfig(LingerMode.AREA, 100.0, LingerPace.ACTIVE)
+        stage.busAt = monday.plusMinutes(100).toInstant().toEpochMilli()
+        runner.start(Routine("r", "Bus", listOf(Step(home, minutes = 30), Step(work, by = Travel.TRANSIT))))
+        minutes(92)
+        assertEquals("waits at the stop", MoveMode.ROUTE, stage.state.value.mode)
+        assertTrue(runner.status.value!!.staying)
+    }
+
+    @Test fun `a walk of no length arrives at once`() {
+        val session = MockSession()
+        val spot = home.at.toRoutePoint()
+        session.startRoute(SavedRoute("", "To the stop", track = listOf(spot, spot), path = listOf(spot, spot)))
+        repeat(3) { session.tick(1.0) }
+        assertTrue(session.state.value.route!!.finished)
+        assertTrue(Geo.distance(session.state.value.position!!, home.at) < 1)
+    }
+
+    @Test fun `the wait at the stop can be skipped`() = day { stage, runner ->
+        waitAtStop(stage, runner)
+        runner.skip()
+        minutes(1)
+        assertEquals("On the way to Work", runner.status.value!!.text)
+        assertTrue(stage.state.value.route!!.travelled > 20)
+    }
+
+    @Test fun `a pause at the stop does not delay the bus`() = day { stage, runner ->
+        waitAtStop(stage, runner)
+        val stop = stage.state.value.position!!
+        assertTrue(stage.state.value.route!!.finished)
+        stage.session.pause()
+        minutes(4)
+        stage.session.resume()
+        minutes(3)
+        assertEquals("does not walk over again", 0.0, Geo.distance(stop, stage.state.value.position!!), 0.5)
+        assertTrue(runner.status.value!!.staying)
+        minutes(2)
+        assertEquals("On the way to Work", runner.status.value!!.text)
+    }
+
+    @Test fun `a pause before walking to the stop is kept`() = day { stage, runner ->
+        stage.wander = LingerConfig(LingerMode.AREA, 100.0, LingerPace.ACTIVE)
+        stage.busAt = monday.plusMinutes(45).toInstant().toEpochMilli()
+        runner.start(Routine("r", "Bus", listOf(Step(home, minutes = 30), Step(work, by = Travel.TRANSIT))))
+        minutes(20)
+        // Straying far from where the way was looked up makes the runner ask again, which leaves time to pause.
+        stage.session.teleport("Home", Geo.destination(home.at, 0.0, 400.0), true, stage.wander)
+        minutes(10)
+        advanceTimeBy(200)
+        stage.session.pause()
+        minutes(3)
+        assertEquals(RunState.PAUSED, stage.state.value.run)
+        assertEquals(MoveMode.LINGER, stage.state.value.mode)
+        stage.session.resume()
+        minutes(1)
+        assertEquals(MoveMode.ROUTE, stage.state.value.mode)
+    }
+
+    @Test fun `somewhere around the corner is walked to`() = day { stage, runner ->
+        val corner = Place("", "Corner", Geo.destination(home.at, 90.0, 30.0))
+        runner.start(Routine("r", "Near", listOf(Step(home, minutes = 5, linger = false), Step(corner, by = Travel.WALK, linger = false))))
+        val jump = longestJump(stage, 10)
+        assertTrue("moved $jump m in a second", jump < 5)
+        assertTrue(near(stage, corner))
+        assertTrue(stage.asked.isEmpty())
+    }
+
+    @Test fun `a run saved by an older version still loads`() {
+        val json = Json.encodeToString(RoutineRun.serializer(), RoutineRun(commute, 1, 5L))
+        assertFalse("defaults are left out, as in older files", "lap" in json || "\"at\":null" in json)
+        assertEquals(RoutineRun(commute, 1, 5L, lap = 0, at = null), Json.decodeFromString(RoutineRun.serializer(), json))
     }
 
     @Test fun `a routine of nothing but jumps does not spin`() = day { _, runner ->
@@ -239,6 +405,42 @@ class RoutineTest {
         assertEquals("At Work until 08:10", runner.status.value!!.text)
         minutes(2)
         assertEquals("On the way to Gym", runner.status.value!!.text)
+    }
+
+    @Test fun `a restart on the way back keeps travelling back`() = day { stage, runner ->
+        val loop = Routine("r", "Loop", listOf(Step(home, minutes = 5, linger = false), Step(work, by = Travel.WALK, minutes = 5, linger = false)), AtEnd.REPEAT)
+        runner.start(loop)
+        minutes(5 + 15 + 5 + 3)
+        val run = stage.run!!
+        assertEquals(0, run.step)
+        assertEquals("On the way to Home", runner.status.value!!.text)
+        assertTrue("remembers where the way back began", Geo.distance(run.at!!, work.at) < 5)
+
+        // Android restarts the app, which puts the user back where the trip began.
+        stage.session.teleport("Work", run.at)
+        runner.start(run.routine, run.step, run.until, run.lap)
+        minutes(1)
+        assertEquals("On the way to Home", runner.status.value!!.text)
+        assertFalse(near(stage, home))
+    }
+
+    @Test fun `walking to the start of a trip leaves the trip itself alone`() {
+        val a = home.at.toRoutePoint()
+        val b = work.at.toRoutePoint("Work")
+        val away = Geo.destination(home.at, 180.0, 30.0)
+        for (mode in listOf(TravelMode.WALK, TravelMode.DRIVE)) {
+            val trip = Trip(listOf(TripLeg(mode, 0, 1, seconds = 100.0)), listOf(mode.cruise), listOf(Halt(0, 5.0)))
+            val route = SavedRoute("", "To work", track = listOf(a, b), path = listOf(a, b), trip = trip)
+            val joined = RoutineRunner.startingFrom(away, route)
+            assertEquals(listOf(away.toRoutePoint(), a, b), joined.path)
+            assertEquals(joined.path, joined.track)
+            assertTrue(joined.trip!!.fits(joined.path))
+            assertEquals(listOf(Halt(1, 5.0)), joined.trip.halts)
+            assertEquals(if (mode == TravelMode.WALK) 1 else 2, joined.trip.legs.size)
+            assertEquals("already there", route, RoutineRunner.startingFrom(home.at, route))
+        }
+        val plain = SavedRoute("", "Line", track = listOf(a, b), path = listOf(a, b))
+        assertEquals(3, RoutineRunner.startingFrom(away, plain).path.size)
     }
 
     @Test fun `says so when it may not start`() = day { stage, runner ->

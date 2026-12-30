@@ -101,7 +101,6 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
         Column(
             Modifier
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
                 .then(if (inRail) Modifier else Modifier.navigationBarsPadding())
                 .padding(bottom = if (inRail) 16.dp else 24.dp),
         ) {
@@ -109,7 +108,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 if (allowed) {
                     StatusRow("Mock location app", "Pinpoint is selected", true) { MockAccess.openDeveloperOptions(context) }
                 } else {
-                    SetupCard(vm.access, context, Modifier.padding(10.dp))
+                    SetupCard(vm.access, context, Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
                 Line()
                 var overlay by remember { mutableStateOf(vm.access.canDrawOverlays()) }
@@ -171,7 +170,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     onClick = if (widgetPinSupported) vm::pinHomeWidget else null,
                 ) {
                     when {
-                        widgetPinSupported -> AccentTextButton(
+                        widgetPinSupported -> RowAction(
                             if (widgetCount > 0) "Add another" else "Add",
                             vm::pinHomeWidget,
                         )
@@ -279,7 +278,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     detail = backupDetail,
                     onClick = if (vm.backupBusy) null else ({ showExportDialog = true }),
                 ) {
-                    AccentTextButton("Export", { showExportDialog = true }, enabled = !vm.backupBusy)
+                    RowAction("Export", { showExportDialog = true }, enabled = !vm.backupBusy)
                 }
                 Line()
                 val launchImport = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }
@@ -288,7 +287,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     detail = "Restore favorites, routes, routines or settings from JSON",
                     onClick = if (vm.backupBusy) null else launchImport,
                 ) {
-                    AccentTextButton(if (vm.backupBusy) "Wait" else "Import", launchImport, enabled = !vm.backupBusy)
+                    RowAction(if (vm.backupBusy) "Wait" else "Import", launchImport, enabled = !vm.backupBusy)
                 }
             }
 
@@ -340,32 +339,32 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
 private fun UpdateRow(vm: MainViewModel) {
     when (val state = vm.updateState) {
         UpdateState.Idle -> TextRow("App updates", "Signed releases from GitHub") {
-            AccentTextButton("Check", { vm.checkForUpdates(manual = true) })
+            RowAction("Check", { vm.checkForUpdates(manual = true) })
         }
         UpdateState.Checking -> TextRow("App updates", "Checking GitHub Releases…") {
-            AccentTextButton("Checking", {}, enabled = false)
+            RowAction("Checking", {}, enabled = false)
         }
         UpdateState.UpToDate -> TextRow("App updates", "You are on the latest version") {
-            AccentTextButton("Check", { vm.checkForUpdates(manual = true) })
+            RowAction("Check", { vm.checkForUpdates(manual = true) })
         }
         is UpdateState.Available -> TextRow(
             "Pinpoint ${state.update.version} available",
             if (state.update.apkSize > 0) "Signed APK (${Format.bytes(state.update.apkSize)})" else "Signed APK from GitHub",
         ) {
-            AccentTextButton("Update", { vm.downloadAndInstallUpdate(state.update) })
+            RowAction("Update", { vm.downloadAndInstallUpdate(state.update) })
         }
         is UpdateState.Downloading -> {
             val pct = if (state.total > 0) ((state.downloaded * 100) / state.total).coerceIn(0, 100) else -1
             val detail = if (pct >= 0) "Downloading… $pct%" else "Downloading ${Format.bytes(state.downloaded)}…"
             TextRow("Pinpoint ${state.update.version}", detail) {
-                AccentTextButton("Wait", {}, enabled = false)
+                RowAction("Wait", {}, enabled = false)
             }
         }
         is UpdateState.ReadyToInstall -> TextRow("Pinpoint ${state.update.version} ready", "Tap Install to update in place") {
-            AccentTextButton("Install", { vm.installDownloadedApk(state.apk) })
+            RowAction("Install", { vm.installDownloadedApk(state.apk) })
         }
         is UpdateState.Error -> TextRow("App updates", state.message) {
-            AccentTextButton("Retry", { vm.checkForUpdates(manual = true) })
+            RowAction("Retry", { vm.checkForUpdates(manual = true) })
         }
     }
 }
@@ -373,10 +372,10 @@ private fun UpdateRow(vm: MainViewModel) {
 @Composable
 private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     Text(
-        title, Modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp).semantics { heading() },
-        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        title, Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 4.dp).semantics { heading() },
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
     )
-    SectionCard(content = content)
+    Column(Modifier.fillMaxWidth(), content = content)
 }
 
 @Composable

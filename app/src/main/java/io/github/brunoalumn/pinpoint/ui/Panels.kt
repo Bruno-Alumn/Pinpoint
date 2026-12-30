@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.SwapVert
@@ -578,6 +579,7 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
 
 @Composable
 private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings: Settings) {
+    val routine by vm.runner.status.collectAsStateWithLifecycle()
     val units = settings.units
     val extra = MaterialTheme.extra
     val context = LocalContext.current
@@ -806,6 +808,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                 Modifier.weight(1f),
             )
         }
+        if (routine?.staying == true) PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", vm.runner::skip)
         PrimaryButton(
             text = "Stop",
             icon = Icons.Rounded.Stop,

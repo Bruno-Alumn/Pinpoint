@@ -239,4 +239,23 @@ class LingerPhysicsTest {
         assertEquals(Double.POSITIVE_INFINITY, Linger.distanceTo(corruptOutline, origin), 0.0)
         assertEquals(0.0, Linger.area(corruptOutline), 0.0)
     }
+
+    @Test
+    fun `resizing the zone never cuts a rest short`() {
+        val origin = LatLng(43.3183, -1.9812)
+        fun restLeft(l: Linger): Int {
+            var seconds = 0
+            while (l.speedMps == 0.0 && seconds < 2_000) {
+                l.step(1.0)
+                seconds++
+            }
+            return seconds
+        }
+        for (seed in 1L..40L) {
+            val untouched = Linger(null, origin, Random(seed), areaRadiusM = 100.0)
+            val resized = Linger(null, origin, Random(seed), areaRadiusM = 100.0)
+            repeat(30) { resized.reconfigure(null, 100.0 + it, LingerPace.NATURAL) }
+            assertEquals("seed $seed", restLeft(untouched), restLeft(resized))
+        }
+    }
 }

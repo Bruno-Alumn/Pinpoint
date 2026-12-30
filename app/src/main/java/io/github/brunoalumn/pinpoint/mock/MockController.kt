@@ -37,13 +37,13 @@ class MockController(
         startService()
     }
 
-    fun playRoute(route: SavedRoute, byRoutine: Boolean = false): Boolean = synchronized(controlLock) {
+    fun playRoute(route: SavedRoute, byRoutine: Boolean = false, listed: Boolean = true): Boolean = synchronized(controlLock) {
         if (!access.refresh()) return@synchronized false
         val firstValid = route.path.firstOrNull { Geo.isValid(it.lat, it.lng) } ?: return@synchronized false
         if (route.path.count { Geo.isValid(it.lat, it.lng) } < 2) return@synchronized false
         if (!byRoutine) onManual()
         session.startRoute(route, store.prefs.value.settings.linger)
-        store.recordRoute(route)
+        if (listed) store.recordRoute(route)
         store.updatePrefs { it.copy(lastPlace = Place("last", route.name, firstValid.latLng), lastLinger = false) }
         startService()
     }

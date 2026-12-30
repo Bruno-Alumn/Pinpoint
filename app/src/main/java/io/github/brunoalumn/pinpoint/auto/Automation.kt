@@ -47,7 +47,7 @@ class Automation(private val app: PinpointApp) : Stage {
     override val zone: ZoneId get() = ZoneId.systemDefault()
     override fun now(): Long = System.currentTimeMillis()
     override fun teleport(place: Place, linger: Boolean) = app.controller.teleport(place.name, place.at, linger, byRoutine = true)
-    override fun play(route: SavedRoute) = app.controller.playRoute(route, byRoutine = true)
+    override fun play(route: SavedRoute, listed: Boolean) = app.controller.playRoute(route, byRoutine = true, listed = listed)
     override fun stop() = app.session.stop()
     override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> =
         app.directions.suggest(from, to, mode, departAt)
@@ -78,9 +78,10 @@ class Automation(private val app: PinpointApp) : Stage {
         }
         val prefs = app.store.prefs.value
         if (run.until == null) {
-            prefs.lastPlace?.let { app.session.teleport(it.name, it.at, lingerConfig = prefs.settings.linger) }
+            val last = prefs.lastPlace
+            (run.at ?: last?.at)?.let { app.session.teleport(last?.name.orEmpty(), it, lingerConfig = prefs.settings.linger) }
         }
-        app.runner.start(run.routine, run.step, run.until)
+        app.runner.start(run.routine, run.step, run.until, run.lap)
     }
 
     /** Reconciles any active routine against [routines] and sets the alarm for whichever routine is due next. */

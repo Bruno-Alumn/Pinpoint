@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.auto
 
 import androidx.compose.runtime.Immutable
+import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
@@ -90,7 +91,15 @@ data class Routine(
 /** A routine under way, kept on disk so that it survives the process. */
 @Immutable
 @Serializable
-data class RoutineRun(val routine: Routine, val step: Int, val until: Long? = null)
+data class RoutineRun(
+    val routine: Routine,
+    val step: Int,
+    val until: Long? = null,
+    /** How often it has started over. After the first time, the way to the first step is travelled too. */
+    val lap: Int = 0,
+    /** Where the way to [step] began. */
+    val at: LatLng? = null,
+)
 
 private fun localTime(minute: Int): LocalTime {
     val normalized = Math.floorMod(minute, 24 * 60)

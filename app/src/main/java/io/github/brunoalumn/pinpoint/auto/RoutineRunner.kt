@@ -3,7 +3,10 @@ package io.github.brunoalumn.pinpoint.auto
 import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.TravelMode
+import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
@@ -43,7 +46,9 @@ interface Stage {
     val zone: ZoneId
     fun now(): Long
     fun teleport(place: Place, linger: Boolean): Boolean
-    fun play(route: SavedRoute): Boolean
+
+    /** Only a [listed] route shows up in the history. */
+    fun play(route: SavedRoute, listed: Boolean = true): Boolean
     fun stop()
     suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion>
 
@@ -65,7 +70,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
     @Volatile private var generation = 0L
 
     /** Runs up to the first wait before returning, so that Android sees the service start in time. */
-    fun start(routine: Routine, from: Int = 0, until: Long? = null) {
+    fun start(routine: Routine, from: Int = 0, until: Long? = null, lap: Int = 0) {
         cancel()
         if (from !in routine.steps.indices) return
         if (!routine.isReady) {
@@ -75,7 +80,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         val runId = synchronized(this) { ++generation }
         val launched = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                run(routine, from, until, runId)
+                run(routine, from, until, lap, runId)
             } finally {
                 finish(runId)
             }
@@ -161,12 +166,14 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         }
     }
 
-    private suspend fun run(routine: Routine, from: Int, until: Long?, runId: Long) = coroutineScope {
+    private suspend fun run(routine: Routine, from: Int, until: Long?, startLap: Int, runId: Long) = coroutineScope {
         var index = from
         var deadline = until
         var plan: Plan? = null
+        // Found earlier, but from too far away. Still better than nothing in a dead spot.
+        var spare: Plan? = null
         var before = stage.state.value.name
-        var lap = 0
+        var lap = startLap
         // Once mocking is on, stopping it or steering by hand means the user has taken over.
         var watch: Job? = null
         var watchingLoop = false
@@ -189,20 +196,48 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             // The way back to the start is travelled like the last stretch.
             if (lap > 0 && index == 0) step = step.copy(by = routine.steps.last().by)
             if (deadline == null) {
-                if (plan == null) plan = plan(step, before, stage.now())
+                if (plan == null) {
+                    plan = plan(step, before, stage.now())
+                    val found = plan
+                    val kept = spare
+                    if (found != null && kept != null && kept.quality < found.quality) plan = kept
+                }
                 // Buses do not leave early. Whoever is in a hurry can skip this wait too.
                 val departs = plan?.departs
                 if (departs != null && departs > stage.now()) {
-                    stage.remember(RoutineRun(routine, index, null))
+                    stage.remember(RoutineRun(routine, index, null, lap, stage.state.value.position))
                     show(routine, index, "Leaving for ${step.name} at ${clock(departs)}", staying = true)
-                    waitUntil(
-                        initialTarget = departs,
-                        onTargetUpdated = { show(routine, index, "Leaving for ${step.name} at ${clock(it)}", staying = true) },
-                    )
+                    val waiting = { _: Long -> show(routine, index, "Leaving for ${step.name} at ${clock(departs)}", staying = true) }
+                    val start = plan.route.path.firstOrNull()?.latLng
+                    // Wandering goes on while waiting, so set off early enough to walk to the stop.
+                    while (true) {
+                        val now = stage.state.value
+                        if (now.run == RunState.PAUSED) {
+                            if (waitUntil(stage.now())) break
+                            continue
+                        }
+                        val gap = now.position?.let { at -> start?.let { Geo.distance(at, it) } } ?: 0.0
+                        val slack = departs - stage.now() - (gap / TravelMode.WALK.cruise * 1_000).toLong()
+                        if (slack <= 0) break
+                        val last = now.mode != MoveMode.LINGER
+                        // Walk over and wait at the stop. A sleeping phone could miss checks any closer together.
+                        if (!last && slack <= WAIT_AT_STOP_MS) {
+                            val at = now.position
+                            if (at != null && start != null) stage.play(walk(at, start, "To the stop"), listed = false)
+                            waitUntil(departs, onTargetUpdated = waiting)
+                            break
+                        }
+                        // Look again before even the briskest wandering could have made it too far.
+                        val hurried = waitUntil(
+                            initialTarget = stage.now() + if (last) slack else (slack / WANDER_MARGIN).toLong(),
+                            onTargetUpdated = waiting,
+                        )
+                        if (hurried || last) break
+                    }
                 }
             }
             show(routine, index, if (plan == null) "At ${step.name}" else "On the way to ${step.name}")
-            stage.remember(RoutineRun(routine, index, deadline))
+            stage.remember(RoutineRun(routine, index, deadline, lap, stage.state.value.position))
             if (!go(step, plan, resumed = deadline != null)) {
                 watch?.cancel()
                 stage.failed(routine)
@@ -210,6 +245,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             }
             watch(includeLoop = true)
             plan = null
+            spare = null
             before = step.name
             stage.state.first { it.route == null || it.route.finished }
 
@@ -217,7 +253,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             if (next == null && routine.atEnd == AtEnd.STAY) break
             val leave = deadline ?: step.leaveAt(stage.now(), stage.zone).coerceAtLeast(stage.now() + 1_000)
             deadline = null
-            stage.remember(RoutineRun(routine, index, leave))
+            stage.remember(RoutineRun(routine, index, leave, lap))
             show(routine, index, "At ${step.name} until ${clock(leave)}", staying = true)
             // Asking ahead means a sleeping phone, or a dead spot, does not hold up the departure.
             val ahead = async {
@@ -230,7 +266,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 onTimezoneChange = if (step.until != null) { now, zone, _ -> step.leaveAt(now, zone) } else null,
                 onTargetUpdated = { updatedTarget ->
                     if (updatedTarget != leave) targetAdjusted = true
-                    stage.remember(RoutineRun(routine, index, updatedTarget))
+                    stage.remember(RoutineRun(routine, index, updatedTarget, lap))
                     show(routine, index, "At ${step.name} until ${clock(updatedTarget)}", staying = true)
                 },
             )
@@ -238,7 +274,11 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 val prepared = ahead.await()
                 val expiredTransit = prepared?.departs != null && prepared.departs + STALE_DEPARTURE_MS < stage.now()
                 // If planning ahead only produced an offline straight-line fallback or an expired transit leg, retry now.
-                if (prepared != null && !prepared.fallback && !expiredTransit) plan = prepared
+                if (prepared != null && prepared.quality != Quality.STRAIGHT && !expiredTransit) {
+                    // Wandering went on after the way was looked up, so it may start a good walk from here.
+                    val strayed = stage.state.value.position?.let { Geo.distance(it, prepared.from) } ?: 0.0
+                    if (strayed <= STRAYED_M) plan = prepared else spare = prepared
+                }
             }
             ahead.cancel()
             if (next == null) {
@@ -256,7 +296,10 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         watch?.cancel()
     }
 
-    private class Plan(val route: SavedRoute, val departs: Long?, val fallback: Boolean = false)
+    /** Best first. A [SUBSTITUTE] is a walk or drive because no public transport was found. */
+    private enum class Quality { ASKED_FOR, SUBSTITUTE, STRAIGHT }
+
+    private class Plan(val from: LatLng, val route: SavedRoute, val departs: Long?, val quality: Quality = Quality.ASKED_FOR)
 
     private fun go(step: Step, plan: Plan?, resumed: Boolean): Boolean {
         val now = stage.state.value
@@ -267,7 +310,10 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 stage.teleport(Place("", step.name, end.latLng), step.linger)
             }
             step.place == null -> false
-            plan != null && now.active -> stage.play(plan.route.copy(linger = step.linger))
+            plan != null && now.active -> {
+                val route = now.position?.let { startingFrom(it, plan.route) } ?: plan.route
+                stage.play(route.copy(linger = step.linger))
+            }
             else -> stage.teleport(step.place, step.linger)
         }
     }
@@ -278,16 +324,18 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         val to = step.place ?: return null
         val from = stage.state.value.position ?: return null
         val far = Geo.distance(from, to.at)
-        if (far < 40) return null
+        if (far < 1) return null
         val name = "${before.ifEmpty { "Here" }} to ${to.name}"
-        find(from, to.at, mode, departAt)?.let { s -> return Plan(s.toRoute(name, to.name), s.startsAt) }
+        val line = RoutePlanner.straight(listOf(from.toRoutePoint(), to.at.toRoutePoint(to.name)))
+        // Around the corner. Not worth looking up a way.
+        if (far < 40) return Plan(from, SavedRoute("", name, track = line, path = line, speedKmh = DirectionsMode.WALK.kmh), null)
+        find(from, to.at, mode, departAt)?.let { s -> return Plan(from, s.toRoute(name, to.name), s.startsAt) }
         if (mode == DirectionsMode.TRANSIT) {
             val instead = if (far < 2_500) DirectionsMode.WALK else DirectionsMode.DRIVE
-            find(from, to.at, instead, departAt)?.let { return Plan(it.toRoute(name, to.name), null) }
+            find(from, to.at, instead, departAt)?.let { return Plan(from, it.toRoute(name, to.name), null, Quality.SUBSTITUTE) }
         }
         // Better a straight line than no trip at all.
-        val line = RoutePlanner.straight(listOf(from.toRoutePoint(), to.at.toRoutePoint(to.name)))
-        return Plan(SavedRoute("", name, track = line, path = line, speedKmh = mode.kmh), null, fallback = true)
+        return Plan(from, SavedRoute("", name, track = line, path = line, speedKmh = mode.kmh), null, Quality.STRAIGHT)
     }
 
     private suspend fun find(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): Suggestion? {
@@ -357,11 +405,50 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
 
     private fun clock(time: Long) = Instant.ofEpochMilli(time).atZone(stage.zone).format(CLOCK)
 
-    private companion object {
-        const val TRIES = 3
-        const val LONGEST_WAIT_MS = 2 * 3_600_000L
-        const val STALE_DEPARTURE_MS = 15 * 60_000L
-        const val CLOCK_JUMP_THRESHOLD_MS = 60_000L
-        val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+    companion object {
+        private fun walk(from: LatLng, to: LatLng, name: String): SavedRoute {
+            val line = RoutePlanner.straight(listOf(from.toRoutePoint(), to.toRoutePoint()))
+            return SavedRoute("", name, track = line, path = line, speedKmh = DirectionsMode.WALK.kmh)
+        }
+
+        /** [route], walked to from [at] rather than jumped to. */
+        internal fun startingFrom(at: LatLng, route: SavedRoute): SavedRoute {
+            val start = route.path.firstOrNull() ?: return route
+            val gap = Geo.distance(at, start.latLng)
+            if (!gap.isFinite() || gap < 1.0) return route
+            val here = at.toRoutePoint()
+            val path = listOf(here) + route.path
+            val trip = route.trip?.takeIf { it.fits(route.path) }?.let { trip ->
+                val walk = TravelMode.WALK
+                val seconds = gap / walk.cruise
+                val moved = trip.legs.map { it.copy(from = it.from + 1, to = it.to + 1) }
+                val first = moved.first()
+                trip.copy(
+                    legs = if (first.mode == walk) {
+                        listOf(first.copy(from = 0, seconds = first.seconds + seconds)) + moved.drop(1)
+                    } else {
+                        listOf(TripLeg(walk, 0, 1, seconds = seconds)) + moved
+                    },
+                    limits = listOf(walk.cruise) + trip.limits,
+                    halts = trip.halts.map { it.copy(at = it.at + 1) },
+                )
+            }
+            return route.copy(
+                path = path,
+                track = if (route.track.isEmpty()) emptyList() else listOf(here) + route.track,
+                trip = trip,
+            )
+        }
+
+        /** Beyond this, another way may be better than walking back to the start of the one found. */
+        private const val STRAYED_M = 150.0
+        /** Every second spent wandering straight away from a stop costs up to this many seconds of slack. */
+        private val WANDER_MARGIN = 1 + LingerPace.entries.maxOf { it.maxSpeedMps } / TravelMode.WALK.cruise
+        private const val WAIT_AT_STOP_MS = 20 * 60_000L
+        private const val TRIES = 3
+        private const val LONGEST_WAIT_MS = 2 * 3_600_000L
+        private const val STALE_DEPARTURE_MS = 15 * 60_000L
+        private const val CLOCK_JUMP_THRESHOLD_MS = 60_000L
+        private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
 }

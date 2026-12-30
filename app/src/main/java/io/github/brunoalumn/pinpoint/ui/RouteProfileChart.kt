@@ -2,10 +2,8 @@ package io.github.brunoalumn.pinpoint.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -30,7 +28,6 @@ import androidx.compose.material.icons.rounded.Terrain
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -148,126 +145,119 @@ fun RouteProfileSection(
         }
 
         AnimatedVisibility(open, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            ) {
-                Column(Modifier.padding(12.dp)) {
-                    if (inspectedPoint != null) {
-                        InspectReadoutRow(
-                            point = inspectedPoint,
-                            metric = if (activeMetric == ProfileMetric.ELEVATION && profile.hasElevation) ProfileMetric.ELEVATION else ProfileMetric.SPEED,
-                            units = units,
-                            accentColor = accentColor,
-                        )
-                    } else {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                Modifier.selectableGroup(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MetricPill(
-                                    label = "Elevation",
-                                    icon = Icons.Rounded.Terrain,
-                                    selected = activeMetric == ProfileMetric.ELEVATION,
-                                    accentColor = accentColor,
-                                    onClick = { onSelectMetric(ProfileMetric.ELEVATION) },
-                                )
-                                MetricPill(
-                                    label = "Speed",
-                                    icon = Icons.Rounded.Speed,
-                                    selected = activeMetric == ProfileMetric.SPEED,
-                                    accentColor = accentColor,
-                                    onClick = { onSelectMetric(ProfileMetric.SPEED) },
-                                )
-                            }
-                            if (LocalDensity.current.fontScale < 1.5f) {
-                                Text(
-                                    if (liveProgress != null) "Drag to scrub" else "Drag to inspect",
-                                    Modifier.weight(1f),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.End,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(10.dp))
-
-                    val showElevationUnavailable = activeMetric == ProfileMetric.ELEVATION && !profile.hasElevation
-                    if (showElevationUnavailable) {
-                        ElevationStatusBox(
-                            loading = loadingElevation,
-                            failed = elevationFailed,
-                            accentColor = accentColor,
-                            onRetry = onRetryElevation,
-                        )
-                    } else {
-                        val plotMetric = if (activeMetric == ProfileMetric.ELEVATION && profile.hasElevation) {
-                            ProfileMetric.ELEVATION
-                        } else {
-                            ProfileMetric.SPEED
-                        }
-                        InteractiveProfileCanvas(
-                            profile = profile,
-                            metric = plotMetric,
-                            units = units,
-                            accentColor = accentColor,
-                            progressFraction = liveProgress,
-                            returning = returning,
-                            inspectFraction = inspectFraction,
-                            onTapFraction = { fraction ->
-                                if (liveProgress != null) {
-                                    // In Player mode, tapping jumps immediately.
-                                    localScrub = null
-                                    profile.sampleAt(fraction)?.let { pt -> onScrub?.invoke(fraction, pt) }
-                                    onScrubEnd?.invoke(fraction)
-                                } else {
-                                    // In Editor mode, tapping pins the inspection readout & map marker; tapping near it again clears.
-                                    val prev = localScrub
-                                    if (prev != null && kotlin.math.abs(prev - fraction) < 0.04f) {
-                                        localScrub = null
-                                        onScrubCancel?.invoke()
-                                    } else {
-                                        localScrub = fraction
-                                        profile.sampleAt(fraction)?.let { pt -> onScrub?.invoke(fraction, pt) }
-                                    }
-                                }
-                            },
-                            onScrubChange = { fraction ->
-                                localScrub = fraction
-                                profile.sampleAt(fraction)?.let { pt -> onScrub?.invoke(fraction, pt) }
-                            },
-                            onScrubDone = { fraction ->
-                                localScrub = null
-                                onScrubEnd?.invoke(fraction)
-                            },
-                            onScrubAbort = {
-                                localScrub = null
-                                onScrubCancel?.invoke()
-                            },
-                        )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-                    ProfileStatsFooter(
-                        profile = profile,
-                        metric = activeMetric,
+            Column(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp)) {
+                if (inspectedPoint != null) {
+                    InspectReadoutRow(
+                        point = inspectedPoint,
+                        metric = if (activeMetric == ProfileMetric.ELEVATION && profile.hasElevation) ProfileMetric.ELEVATION else ProfileMetric.SPEED,
                         units = units,
-                        loadingElevation = loadingElevation,
-                        elevationFailed = elevationFailed,
+                        accentColor = accentColor,
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            Modifier.selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MetricPill(
+                                label = "Elevation",
+                                icon = Icons.Rounded.Terrain,
+                                selected = activeMetric == ProfileMetric.ELEVATION,
+                                accentColor = accentColor,
+                                onClick = { onSelectMetric(ProfileMetric.ELEVATION) },
+                            )
+                            MetricPill(
+                                label = "Speed",
+                                icon = Icons.Rounded.Speed,
+                                selected = activeMetric == ProfileMetric.SPEED,
+                                accentColor = accentColor,
+                                onClick = { onSelectMetric(ProfileMetric.SPEED) },
+                            )
+                        }
+                        if (LocalDensity.current.fontScale < 1.5f) {
+                            Text(
+                                if (liveProgress != null) "Drag to scrub" else "Drag to inspect",
+                                Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.End,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                val showElevationUnavailable = activeMetric == ProfileMetric.ELEVATION && !profile.hasElevation
+                if (showElevationUnavailable) {
+                    ElevationStatusBox(
+                        loading = loadingElevation,
+                        failed = elevationFailed,
+                        accentColor = accentColor,
+                        onRetry = onRetryElevation,
+                    )
+                } else {
+                    val plotMetric = if (activeMetric == ProfileMetric.ELEVATION && profile.hasElevation) {
+                        ProfileMetric.ELEVATION
+                    } else {
+                        ProfileMetric.SPEED
+                    }
+                    InteractiveProfileCanvas(
+                        profile = profile,
+                        metric = plotMetric,
+                        units = units,
+                        accentColor = accentColor,
+                        progressFraction = liveProgress,
+                        returning = returning,
+                        inspectFraction = inspectFraction,
+                        onTapFraction = { fraction ->
+                            if (liveProgress != null) {
+                                // In Player mode, tapping jumps immediately.
+                                localScrub = null
+                                profile.sampleAt(fraction)?.let { pt -> onScrub?.invoke(fraction, pt) }
+                                onScrubEnd?.invoke(fraction)
+                            } else {
+                                // In Editor mode, tapping pins the inspection readout & map marker; tapping near it again clears.
+                                val prev = localScrub
+                                if (prev != null && kotlin.math.abs(prev - fraction) < 0.04f) {
+                                    localScrub = null
+                                    onScrubCancel?.invoke()
+                                } else {
+                                    localScrub = fraction
+                                    profile.sampleAt(fraction)?.let { pt -> onScrub?.invoke(fraction, pt) }
+                                }
+                            }
+                        },
+                        onScrubChange = { fraction ->
+                            localScrub = fraction
+                            profile.sampleAt(fraction)?.let { pt -> onScrub?.invoke(fraction, pt) }
+                        },
+                        onScrubDone = { fraction ->
+                            localScrub = null
+                            onScrubEnd?.invoke(fraction)
+                        },
+                        onScrubAbort = {
+                            localScrub = null
+                            onScrubCancel?.invoke()
+                        },
                     )
                 }
+
+                Spacer(Modifier.height(8.dp))
+                ProfileStatsFooter(
+                    profile = profile,
+                    metric = activeMetric,
+                    units = units,
+                    loadingElevation = loadingElevation,
+                    elevationFailed = elevationFailed,
+                )
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -283,15 +273,13 @@ private fun MetricPill(
     onClick: () -> Unit,
 ) {
     val dark = MaterialTheme.extra.dark
-    val fill = if (selected) accentColor.copy(alpha = if (dark) 0.22f else 0.14f) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val fill = if (selected) accentColor.copy(alpha = if (dark) 0.22f else 0.14f) else Color.Transparent
     val ink = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
-    val border = if (selected) accentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
     Row(
         Modifier
             .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(fill)
-            .border(1.dp, border, CircleShape)
             .semantics { stateDescription = if (selected) "Selected" else "Not selected" }
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -354,8 +342,6 @@ private fun ElevationStatusBox(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 96.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surface)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -422,8 +408,6 @@ private fun InteractiveProfileCanvas(
         Modifier
             .fillMaxWidth()
             .height(104.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surface)
             .semantics { contentDescription = chartLabel }
             .pointerInput(profile, metric) {
                 detectTapGestures { offset ->

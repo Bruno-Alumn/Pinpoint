@@ -2,6 +2,8 @@ package io.github.brunoalumn.pinpoint
 
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.SavedRoute
@@ -59,6 +61,35 @@ class MockSessionTest {
         session.resume()
         session.tick(1.0)
         assertEquals(110.0, state.route!!.travelled, 1e-6)
+    }
+
+    @Test fun `dragging a paused route to its end keeps the mock position`() {
+        session.startRoute(route.copy(linger = true), LingerConfig(LingerMode.AREA, 100.0))
+        session.pause()
+        session.seekRoute(1.0)
+        session.tick(1.0)
+        assertTrue(state.injecting)
+        assertEquals(MoveMode.ROUTE, state.mode)
+        assertNull(state.lingerAt)
+        session.resume()
+        session.tick(1.0)
+        assertEquals("wanders once resumed", MoveMode.LINGER, state.mode)
+        assertTrue(state.injecting)
+    }
+
+    @Test fun `a finished route stays at its end after a pause`() {
+        session.startRoute(route)
+        session.seekRoute(1.0)
+        val end = state.position
+        session.pause()
+        session.tick(1.0)
+        session.resume()
+        session.tick(1.0)
+        assertEquals(RunState.RUNNING, state.run)
+        assertEquals(end, state.position)
+        assertTrue(state.route!!.finished)
+        session.resumeRoute()
+        assertEquals("playing again starts over", 0.0, state.route!!.travelled, 1e-6)
     }
 
     @Test fun `speed and loop change while playing`() {

@@ -227,7 +227,7 @@ class Linger(
         goal = null
         speedMps = 0.0
         if (prevPatience > 0.0 && rest > 0.0) {
-            rest = (rest * (patience / prevPatience)).coerceAtMost(stay())
+            rest = (rest * (patience / prevPatience)).coerceAtMost(patience * LONGEST_STAY_S)
         }
         if (rest <= 0.0) walkTo(next(), preserveHeading = true)
     }
@@ -402,7 +402,7 @@ class Linger(
         return patience * when {
             dice < 0.35 -> 15 + 45 * r
             dice < 0.85 -> 60 + 300 * r
-            else -> 360 + 540 * r
+            else -> 360 + (LONGEST_STAY_S - 360) * r
         }
     }
 
@@ -570,6 +570,7 @@ class Linger(
         private const val OPEN_RADIUS_M = 10.0
         private const val MIN_BUILDING_AREA_M2 = 1.0
         private const val WALL_M = 1.5
+        private const val LONGEST_STAY_S = 900.0
         private const val ACCEL_RAMP_M = 2.0
         private const val DECEL_RAMP_M = 2.5
         private const val STRIDE_VARIATION = 0.05

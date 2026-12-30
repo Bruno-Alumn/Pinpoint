@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -357,10 +356,25 @@ fun RoutinePreviewSheet(
             } ?: "Runs manually"
             Text(
                 "Dry-run timeline  ·  $scheduleSummary",
-                Modifier.padding(top = 2.dp, bottom = 14.dp),
+                Modifier.padding(top = 2.dp),
                 style = MaterialTheme.typography.bodySmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            val totals = listOfNotNull(
+                timeline.totalDurationSeconds.takeIf { it > 0.0 }?.let {
+                    "~${Format.duration(it)} ${if (timeline.atEnd == AtEnd.REPEAT) "per round" else "in total"}"
+                },
+                timeline.totalTravelMeters.takeIf { it >= 40.0 }?.let { Format.distance(it, units) },
+            )
+            if (totals.isNotEmpty()) {
+                Text(
+                    totals.joinToString("  ·  "),
+                    Modifier.padding(top = 2.dp),
+                    style = MaterialTheme.typography.bodySmall.tabular,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
             RoutineTimelineBody(
                 timeline = timeline,
                 units = units,
@@ -410,38 +424,6 @@ private fun RoutineTimelineBody(
             onSelect = onToggleStartMode,
             modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
         )
-    }
-
-    FlowRow(
-        Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (timeline.totalDurationSeconds > 0.0) {
-            PreviewBadge(
-                text = if (timeline.atEnd == AtEnd.REPEAT) {
-                    "~${Format.duration(timeline.totalDurationSeconds)} cycle"
-                } else {
-                    "~${Format.duration(timeline.totalDurationSeconds)} total"
-                },
-                container = MaterialTheme.colorScheme.primaryContainer,
-                content = MaterialTheme.colorScheme.onPrimaryContainer,
-            )
-        }
-        if (timeline.totalTravelMeters >= 40.0) {
-            PreviewBadge(
-                text = "${Format.distance(timeline.totalTravelMeters, units)} · ~${Format.duration(timeline.totalTravelSeconds)}",
-                container = MaterialTheme.colorScheme.surfaceContainerHigh,
-                content = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (timeline.totalStaySeconds > 0.0) {
-            PreviewBadge(
-                text = "Stay ${Format.duration(timeline.totalStaySeconds)}",
-                container = MaterialTheme.colorScheme.surfaceContainerHigh,
-                content = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
     }
 
     val fontScale = LocalDensity.current.fontScale

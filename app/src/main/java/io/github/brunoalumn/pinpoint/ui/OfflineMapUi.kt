@@ -375,7 +375,7 @@ fun StorageAndOfflineContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            AccentTextButton("Clear all", onClearAll, enabled = stats.totalBytes > 0L)
+            RowAction("Clear all", onClearAll, enabled = stats.totalBytes > 0L)
         }
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
@@ -399,7 +399,7 @@ fun StorageAndOfflineContent(
             val bucketBytes = bucket.bytesIn(stats)
             val bucketCount = bucket.countIn(stats)
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
@@ -412,7 +412,7 @@ fun StorageAndOfflineContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                AccentTextButton("Clear", { onClearBucket(bucket) })
+                RowAction("Clear", { onClearBucket(bucket) })
             }
         }
     }
@@ -453,7 +453,7 @@ fun StorageAndOfflineContent(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        AccentTextButton("Download", vm::openOfflineDownload)
+        RowAction("Download", vm::openOfflineDownload)
     }
 
     if (regions.isNotEmpty()) {
