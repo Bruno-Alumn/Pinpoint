@@ -2,6 +2,7 @@ package io.github.brunoalumn.pinpoint.core
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 /**
  * A way of getting around and how it handles. Speeds are m/s and accelerations m/s².
@@ -34,7 +35,7 @@ enum class TravelMode(
 @Immutable
 @Serializable
 data class TripLeg(
-    val mode: TravelMode,
+    val mode: TravelMode = TravelMode.WALK,
     val from: Int,
     val to: Int,
     val line: String? = null,
@@ -49,7 +50,7 @@ data class TripLeg(
     val departs: String? = null,
 ) {
     /** "bus 25", or "metro" for a line without a name. */
-    val vehicle: String get() = listOfNotNull(mode.label.lowercase(), line?.takeIf { it.isNotBlank() }).joinToString(" ")
+    val vehicle: String get() = listOfNotNull(mode.label.lowercase(Locale.ROOT), line?.takeIf { it.isNotBlank() }).joinToString(" ")
 }
 
 /** Standing still at a point of the path. */
@@ -64,6 +65,12 @@ data class Trip(val legs: List<TripLeg>, val limits: List<Double>, val halts: Li
     fun fits(path: List<RoutePoint>): Boolean {
         val last = path.lastIndex
         if (last < 1 || limits.size != last || legs.isEmpty()) return false
+        for (p in path) {
+            if (!Geo.isValid(p.lat, p.lng)) return false
+        }
+        for (limit in limits) {
+            if (limit.isInfinite() || limit <= 0.0) return false
+        }
         var expected = 0
         for (leg in legs) {
             if (leg.from != expected || leg.to <= leg.from || leg.to > last) return false

@@ -11,11 +11,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -51,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -68,12 +71,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LoopMode
@@ -83,6 +90,7 @@ import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.mock.BuildingLookupState
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.mock.MoveMode
@@ -116,42 +124,101 @@ private fun TabRow(vm: MainViewModel) = Segmented(
     mapOf(PanelTab.PIN to Icons.Rounded.Place, PanelTab.ROUTE to Icons.Rounded.Route),
 )
 
+/**
+ * Low-frequency projection of [MockState] for [PinPanel], [RouteEditorPanel], and [ActiveSession]
+ * so 2–5 Hz position/bearing jitter ticks never recompose static dock controls.
+ */
+@Immutable
+internal data class DockSessionState(
+    val active: Boolean,
+    val injecting: Boolean,
+    val paused: Boolean,
+    val mode: MoveMode,
+    val modeLabel: String,
+    val name: String,
+    val buildingLookup: BuildingLookupState,
+    val hasBuilding: Boolean,
+    val lingerActive: Boolean,
+    val lingerRadiusM: Double?,
+    val lingerReturning: Boolean,
+    val moving: Boolean,
+    val formattedSpeed: String?,
+) {
+    companion object {
+        fun from(s: MockState, units: Units): DockSessionState {
+            val returningToZone = s.lingerReturning || (
+                s.mode == MoveMode.LINGER &&
+                    s.origin != null &&
+                    s.lingerRadiusM != null &&
+                    s.position != null &&
+                    Geo.distance(s.origin, s.position) > s.lingerRadiusM + 2.0
+                )
+            val speed = if (s.speedMps > 0.0 && s.mode != MoveMode.LINGER) {
+                if (s.mode == MoveMode.JOYSTICK) Format.speedFine(s.speedMps * 3.6, units)
+                else Format.speed(s.speedMps * 3.6, units)
+            } else {
+                null
+            }
+            return DockSessionState(
+                active = s.active,
+                injecting = s.injecting,
+                paused = s.run == RunState.PAUSED,
+                mode = s.mode,
+                modeLabel = s.modeLabel,
+                name = s.name,
+                buildingLookup = s.buildingLookup,
+                hasBuilding = s.building != null,
+                lingerActive = s.active && (s.mode == MoveMode.LINGER || s.lingerAt != null),
+                lingerRadiusM = s.lingerRadiusM,
+                lingerReturning = returningToZone,
+                moving = s.speedMps > 0.0,
+                formattedSpeed = speed,
+            )
+        }
+    }
+}
+
+private fun currentInjectingPosition(vm: MainViewModel): io.github.brunoalumn.pinpoint.core.LatLng? =
+    vm.session.state.value.let { if (it.injecting) it.position else null }
+
 /** Unified active-session bar promoted above planning controls so live spoofing is unmistakable. */
 @Composable
-private fun ActiveSession(vm: MainViewModel, mock: MockState, units: Units, modifier: Modifier = Modifier) {
-    val paused = mock.run == RunState.PAUSED
+private fun ActiveSession(vm: MainViewModel, session: DockSessionState, units: Units, modifier: Modifier = Modifier) {
+    val paused = session.paused
     val routine by vm.runner.status.collectAsStateWithLifecycle()
     val detail = when {
-        paused && mock.mode != MoveMode.ROUTE -> "Paused · Real location in use"
-        paused && mock.mode == MoveMode.ROUTE -> "Paused · Holding position"
+        paused && session.mode != MoveMode.ROUTE -> "Paused · Real location in use"
+        paused && session.mode == MoveMode.ROUTE -> "Paused · Holding position"
         routine != null -> routine?.text.orEmpty()
-        mock.lingerAt != null -> "Finding building outline…"
-        mock.mode == MoveMode.LINGER -> {
+        (session.lingerActive && session.mode != MoveMode.LINGER) || session.buildingLookup == BuildingLookupState.SEARCHING ->
+            "Finding building outline…"
+        session.mode == MoveMode.LINGER -> {
             val movement = when {
-                mock.speedMps <= 0 -> "Resting"
-                mock.building != null -> "Walking inside"
+                session.lingerReturning -> "Returning to zone"
+                !session.moving -> "Resting"
+                session.hasBuilding -> "Walking inside"
                 else -> "Walking"
             }
-            val zone = mock.lingerRadiusM?.let { Format.radius(it, units) }
-            listOfNotNull(mock.modeLabel, zone, movement).joinToString(" · ")
+            val zone = session.lingerRadiusM?.let { Format.radius(it, units) }
+            listOfNotNull(session.modeLabel, zone, movement).joinToString(" · ")
         }
-        mock.speedMps > 0 -> "${mock.modeLabel} · ${if (mock.mode == MoveMode.JOYSTICK) Format.speedFine(mock.speedMps * 3.6, units) else Format.speed(mock.speedMps * 3.6, units)}"
-        else -> mock.modeLabel
+        session.formattedSpeed != null -> "${session.modeLabel} · ${session.formattedSpeed}"
+        else -> session.modeLabel
     }
     LiveSessionBar(
-        title = mock.name,
+        title = session.name,
         detail = detail,
         paused = paused,
         onRecenter = vm::focusMock,
         onTogglePause = { if (paused) vm.session.resume() else vm.session.pause() },
-        onStop = vm.session::stop,
+        onStop = vm::stop,
         modifier = modifier,
         onSkip = if (routine?.staying == true) vm.runner::skip else null,
     )
 }
 
 @Composable
-fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
+internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Settings) {
     val allowed by vm.access.allowed.collectAsStateWithLifecycle()
     val library by vm.store.library.collectAsStateWithLifecycle()
     val target by remember { derivedStateOf { vm.target } }
@@ -160,20 +227,23 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
 
-    val lingeringNow = mock.active && (mock.mode == MoveMode.LINGER || mock.lingerAt != null)
+    val lingeringNow = session.lingerActive
 
     // Focused live dock: keep chrome compact around LiveSessionBar while centered on the active mock dot.
-    if (mock.injecting && pin == null && vm.following && allowed) {
-        ActiveSession(vm, mock, settings.units)
+    if (session.injecting && pin == null && vm.following && allowed) {
+        ActiveSession(vm, session, settings.units)
         if (lingeringNow) {
             LingerControls(
                 config = settings.linger,
                 open = vm.lingerOptionsOpen,
                 onToggleOpen = { vm.lingerOptionsOpen = !vm.lingerOptionsOpen },
-                searchingBuilding = mock.lingerAt != null,
-                hasBuilding = mock.building != null,
-                paused = mock.run == RunState.PAUSED,
+                buildingLookup = session.buildingLookup,
+                hasBuilding = session.hasBuilding,
+                returning = session.lingerReturning,
+                paused = session.paused,
                 units = settings.units,
+                previewRadiusM = vm.lingerRadiusPreviewM,
+                onPreviewRadius = vm::previewLingerRadius,
                 onChange = vm::updateLinger,
                 modifier = Modifier.padding(top = 10.dp),
             )
@@ -188,17 +258,20 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
         return
     }
 
-    if (mock.active) {
-        ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
+    if (session.active) {
+        ActiveSession(vm, session, settings.units, Modifier.padding(bottom = 10.dp))
         if (lingeringNow) {
             LingerControls(
                 config = settings.linger,
                 open = vm.lingerOptionsOpen,
                 onToggleOpen = { vm.lingerOptionsOpen = !vm.lingerOptionsOpen },
-                searchingBuilding = mock.lingerAt != null,
-                hasBuilding = mock.building != null,
-                paused = mock.run == RunState.PAUSED,
+                buildingLookup = session.buildingLookup,
+                hasBuilding = session.hasBuilding,
+                returning = session.lingerReturning,
+                paused = session.paused,
                 units = settings.units,
+                previewRadiusM = vm.lingerRadiusPreviewM,
+                onPreviewRadius = vm::previewLingerRadius,
                 onChange = vm::updateLinger,
                 modifier = Modifier.padding(bottom = 10.dp),
             )
@@ -206,7 +279,9 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     }
     TabRow(vm)
 
-    val favorite = remember(library.favorites, target) { vm.store.favoriteAt(target) }
+    val favorite = remember(library.favorites, target, pin?.favoriteId) {
+        pin?.favoriteId?.let { id -> library.favorites.firstOrNull { it.id == id } } ?: vm.store.favoriteAt(target)
+    }
     val saved = favorite != null
     Row(Modifier.padding(top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
@@ -229,19 +304,27 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Text(
-                Format.coordinates(target),
-                Modifier.clip(MaterialTheme.shapes.extraSmall).clickable(onClickLabel = "Copy coordinates", role = Role.Button) {
-                    scope.launch {
-                        clipboard.setClipEntry(ClipData.newPlainText("Coordinates", Format.coordinates(target)).toClipEntry())
-                        // From Android 13 the system shows its own confirmation.
-                        if (Build.VERSION.SDK_INT < 33) vm.notices.trySend(Notice("Coordinates copied"))
+            Box(
+                Modifier
+                    .clip(MaterialTheme.shapes.extraSmall)
+                    .heightIn(min = 32.dp)
+                    .clickable(onClickLabel = "Copy coordinates", role = Role.Button) {
+                        scope.launch {
+                            clipboard.setClipEntry(ClipData.newPlainText("Coordinates", Format.coordinates(target)).toClipEntry())
+                            // From Android 13 the system shows its own confirmation.
+                            if (Build.VERSION.SDK_INT < 33) vm.notices.trySend(Notice("Coordinates copied"))
+                        }
                     }
-                }.padding(vertical = 2.dp),
-                style = MaterialTheme.typography.bodyMedium.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+                    .padding(vertical = 4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    Format.coordinates(target),
+                    style = MaterialTheme.typography.bodyMedium.tabular,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
             if (favorite != null && favorite.tags.isNotEmpty()) {
                 TagBadgeRow(
                     tags = favorite.tags,
@@ -264,21 +347,48 @@ fun PinPanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     }
 
     if (allowed) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PrimaryButton(
-                if (mock.active) "Move here" else "Teleport",
-                Icons.Rounded.NearMe,
-                { vm.teleport() },
-                Modifier.weight(1f),
-                enabled = !vm.opening,
-            )
-            SecondaryButton(
-                "Linger",
-                { vm.teleport(linger = true) },
-                icon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
-                enabled = !vm.opening,
-            )
-            TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, enabled = !vm.opening)
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val primaryLabel = if (session.active) "Move here" else "Teleport"
+            val lingerIcon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment
+            if (shouldStackPinActions(maxWidth.value, fontScale)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        primaryLabel,
+                        Icons.Rounded.NearMe,
+                        { vm.teleport() },
+                        Modifier.fillMaxWidth(),
+                        enabled = !vm.opening,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SecondaryButton(
+                            "Linger",
+                            { vm.teleport(linger = true) },
+                            Modifier.weight(1f),
+                            icon = lingerIcon,
+                            enabled = !vm.opening,
+                        )
+                        TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, enabled = !vm.opening)
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PrimaryButton(
+                        primaryLabel,
+                        Icons.Rounded.NearMe,
+                        { vm.teleport() },
+                        Modifier.weight(1f),
+                        enabled = !vm.opening,
+                    )
+                    SecondaryButton(
+                        "Linger",
+                        { vm.teleport(linger = true) },
+                        icon = lingerIcon,
+                        enabled = !vm.opening,
+                    )
+                    TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, enabled = !vm.opening)
+                }
+            }
         }
     } else {
         SetupCard(vm.access, context)
@@ -323,12 +433,12 @@ fun RoutePanel(vm: MainViewModel, mock: MockState, settings: Settings) {
     if (route != null) {
         Player(vm, route, mock, settings)
     } else {
-        Editor(vm, mock, settings)
+        RouteEditorPanel(vm, DockSessionState.from(mock, settings.units), settings)
     }
 }
 
 @Composable
-private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
+internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, settings: Settings) {
     val draft = vm.draft
     val allowed by vm.access.allowed.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -337,10 +447,10 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
     val export = rememberExporter(vm)
     val addReal = rememberWithReal(vm, vm::addStopHere)
-    // While mocking, a route carries on from the mock position.
-    val addHere = { mock.position?.takeIf { mock.injecting }?.let(vm::addStopHere) ?: addReal() }
+    // While mocking, a route carries on from the mock position without collecting 2–5 Hz ticks in composition.
+    val addHere = { currentInjectingPosition(vm)?.let(vm::addStopHere) ?: addReal() }
 
-    if (mock.active) ActiveSession(vm, mock, settings.units, Modifier.padding(bottom = 10.dp))
+    if (session.active) ActiveSession(vm, session, settings.units, Modifier.padding(bottom = 10.dp))
     TabRow(vm)
 
     val selected = vm.selectedStop
@@ -349,7 +459,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     val draftEta = if (draft.playable && draft.loop == LoopMode.ONCE) {
         Format.arrivalTime(draft.seconds, nowMillis, is24Hour)
     } else null
-    Row(Modifier.padding(top = 10.dp, bottom = 8.dp).height(46.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(top = 10.dp, bottom = 8.dp).heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(start = 4.dp)) {
             Text(
                 when {
@@ -404,7 +514,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
                 PlainIconButton(Icons.Rounded.MoreVert, "More route actions", { menu = true })
                 PinpointMenu(menu, { menu = false }) {
                     MenuItem("Directions", Icons.Rounded.Directions) { menu = false; vm.openDirections() }
-                    MenuItem("Import GPX", Icons.Rounded.FileOpen) { menu = false; open.launch(arrayOf("*/*")) }
+                    MenuItem("Import route", Icons.Rounded.FileOpen) { menu = false; open.launch(arrayOf("*/*")) }
                     MenuItem("Export GPX", Icons.Rounded.SaveAlt, draft.playable) {
                         menu = false
                         export(draft.toRoute(draft.name ?: vm.suggestedName()))
@@ -455,7 +565,7 @@ private fun Editor(vm: MainViewModel, mock: MockState, settings: Settings) {
     if (draft.isEmpty) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             PrimaryButton("Directions", Icons.Rounded.Directions, vm::openDirections, Modifier.weight(1f))
-            TonalIconButton(Icons.Rounded.FileOpen, "Import GPX", { open.launch(arrayOf("*/*")) })
+            TonalIconButton(Icons.Rounded.FileOpen, "Import route", { open.launch(arrayOf("*/*")) })
         }
     } else if (allowed) {
         PrimaryButton("Start route", Icons.Rounded.PlayArrow, vm::play, Modifier.fillMaxWidth(), enabled = draft.playable && !vm.planning)
@@ -477,12 +587,23 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
     val paused = mock.run == RunState.PAUSED
     val away = !r.playing && !r.finished && mock.mode == MoveMode.JOYSTICK
     var scrubbing by remember { mutableStateOf<Float?>(null) }
+    var scrubLegAnchor by remember { mutableStateOf<Float?>(null) }
     var preview by remember { mutableStateOf<RouteFix?>(null) }
     val total = (r.travelled + r.remaining).coerceAtLeast(0.0)
     val liveProgress = if (total > 0.0) (r.travelled / total).toFloat().coerceIn(0f, 1f) else 0f
 
-    LaunchedEffect(r.route.id, r.route.name, r.route.path.size, r.route.path.firstOrNull(), r.route.path.lastOrNull()) {
+    LaunchedEffect(
+        r.route.id,
+        r.route.name,
+        r.route.path.size,
+        r.route.path.firstOrNull(),
+        r.route.path.lastOrNull(),
+        r.route.loop,
+        r.route.realistic,
+        r.route.speedKmh,
+    ) {
         scrubbing = null
+        scrubLegAnchor = null
         preview = null
         vm.cancelScrub()
     }
@@ -501,7 +622,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
         paused -> extra.paused
         else -> extra.simulated
     }
-    val etaClock = if (!shownFinished && shownEta > 0.0 && (!paused || scrubbing != null)) {
+    val etaClock = if (shouldShowArrivalClock(shownFinished, shownEta, paused, away)) {
         Format.arrivalTime(shownEta, nowMillis, is24Hour)
     } else null
 
@@ -585,11 +706,14 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                 style = MaterialTheme.typography.labelSmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            val middle = when {
-                scrubbing != null -> "${Format.distance(shownRemaining, units)} left"
-                r.route.loop != LoopMode.ONCE -> "Lap ${r.lap}"
-                else -> null
-            }
+            val middle = playerMiddleLabel(
+                scrubbing = scrubbing != null,
+                remainingMeters = shownRemaining,
+                units = units,
+                loop = r.route.loop,
+                lap = r.lap,
+                progress = shownProgress,
+            )
             if (middle != null) {
                 Text(
                     middle,
@@ -621,6 +745,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
         val chartExternalScrub = scrubbing?.let {
             RouteProfileBuilder.chartFractionForLap(it, r.route.loop, profile.totalMeters, total)
         }
+        val chartReturning = r.route.loop == LoopMode.PING_PONG && (scrubLegAnchor ?: shownProgress) > 0.5f
         RouteProfileSection(
             profile = profile,
             open = vm.routeProfileOpen,
@@ -633,20 +758,25 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
             elevationFailed = vm.elevationFailed,
             onRetryElevation = vm::retryElevation,
             liveProgress = chartLiveProgress,
+            returning = chartReturning,
             externalScrubFraction = chartExternalScrub,
             onScrub = { chartFrac, _ ->
-                val lapFrac = RouteProfileBuilder.lapFractionFromChart(chartFrac, liveProgress, r.route.loop, profile.totalMeters, total)
+                val anchor = scrubLegAnchor ?: liveProgress.also { scrubLegAnchor = it }
+                val lapFrac = RouteProfileBuilder.lapFractionFromChart(chartFrac, anchor, r.route.loop, profile.totalMeters, total)
                 scrubbing = lapFrac
                 preview = vm.previewScrub(lapFrac.toDouble())
             },
             onScrubEnd = { chartFrac ->
-                val lapFrac = RouteProfileBuilder.lapFractionFromChart(chartFrac, liveProgress, r.route.loop, profile.totalMeters, total)
+                val anchor = scrubLegAnchor ?: liveProgress
+                val lapFrac = RouteProfileBuilder.lapFractionFromChart(chartFrac, anchor, r.route.loop, profile.totalMeters, total)
                 scrubbing = null
+                scrubLegAnchor = null
                 preview = null
                 vm.commitScrub(lapFrac.toDouble())
             },
             onScrubCancel = {
                 scrubbing = null
+                scrubLegAnchor = null
                 preview = null
                 vm.cancelScrub()
             },
@@ -679,7 +809,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
         PrimaryButton(
             text = "Stop",
             icon = Icons.Rounded.Stop,
-            onClick = vm.session::stop,
+            onClick = vm::stop,
             containerColor = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
         )
@@ -705,9 +835,10 @@ private fun RouteOptions(
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
             .clickable(role = Role.Button, onClickLabel = if (open) "Hide options" else "Show options") { vm.routeOptionsOpen = !open }
-            .padding(start = 14.dp, end = 10.dp)
-            .height(44.dp),
+            .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+            .heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -771,6 +902,55 @@ fun MenuItem(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector
         enabled = enabled,
     )
 
+/** Stacks PinPanel primary actions onto two rows at large font scales or narrow widths so labels never clip. */
+internal fun shouldStackPinActions(availableWidthDp: Float, fontScale: Float): Boolean {
+    val safeWidth = if (availableWidthDp.isFinite()) availableWidthDp else 360f
+    val safeScale = if (fontScale.isFinite()) fontScale else 1f
+    return safeScale >= 1.45f || safeWidth < 300f
+}
+
+/** Only shows a ticking wall-clock ETA while the route is actively moving toward an arrival. */
+internal fun shouldShowArrivalClock(
+    finished: Boolean,
+    etaSeconds: Double,
+    paused: Boolean,
+    away: Boolean,
+): Boolean = !finished && etaSeconds.isFinite() && etaSeconds > 0.0 && !paused && !away
+
+/** Center status label beneath the Route Player progress slider. */
+internal fun playerMiddleLabel(
+    scrubbing: Boolean,
+    remainingMeters: Double,
+    units: Units,
+    loop: LoopMode,
+    lap: Int,
+    progress: Float,
+): String? = when {
+    scrubbing -> "${Format.distance(remainingMeters, units)} left"
+    loop == LoopMode.PING_PONG -> {
+        val leg = if (progress.isFinite() && progress > 0.5f) "Returning" else "Outbound"
+        "Lap $lap · $leg"
+    }
+    loop == LoopMode.LOOP -> "Lap $lap"
+    else -> null
+}
+
+/** Sanitizes a route name into a safe export filename stem (no dotfiles, bounded length). */
+internal fun sanitizeExportFileName(name: String): String {
+    var cleaned = name
+        .replace(Regex("[^\\p{L}\\p{N} ._-]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .trimStart('.')
+        .trim()
+        .take(64)
+    if (cleaned.isNotEmpty() && Character.isHighSurrogate(cleaned.last())) {
+        cleaned = cleaned.dropLast(1)
+    }
+    cleaned = cleaned.trimEnd('.', ' ')
+    return cleaned.ifEmpty { "route" }
+}
+
 /** Asks where to save a route, then writes it there. */
 @Composable
 fun rememberExporter(vm: MainViewModel): (SavedRoute) -> Unit {
@@ -782,7 +962,6 @@ fun rememberExporter(vm: MainViewModel): (SavedRoute) -> Unit {
     }
     return { route ->
         pending = route
-        val file = route.name.replace(Regex("[^\\p{L}\\p{N} ._-]"), "").trim().ifEmpty { "route" }
-        launcher.launch("$file.gpx")
+        launcher.launch("${sanitizeExportFileName(route.name)}.gpx")
     }
 }

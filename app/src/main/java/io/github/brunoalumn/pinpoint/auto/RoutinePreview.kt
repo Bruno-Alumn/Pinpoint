@@ -84,7 +84,7 @@ object RoutinePreview {
         return roundDownToMinute(nowMs) to false
     }
 
-    fun roundDownToMinute(epochMs: Long): Long = (epochMs / 60_000L) * 60_000L
+    fun roundDownToMinute(epochMs: Long): Long = Math.floorDiv(epochMs, 60_000L) * 60_000L
 
     fun simulate(
         routine: Routine,
@@ -129,18 +129,20 @@ object RoutinePreview {
                     val (m, s) = routeMetrics(route)
                     travelMeters = m
                     travelSeconds = s
-                    lastPos = route.path.lastOrNull()?.latLng ?: lastPos
+                    lastPos = route.path.lastOrNull { Geo.isValid(it.lat, it.lng) }?.latLng ?: lastPos
                 }
                 place != null -> {
-                    if (i > 0 && step.by != Travel.TELEPORT && lastPos != null) {
-                        val (m, s) = estimateTravel(lastPos, place.at, step.by)
+                    val validAt = place.at.takeIf { Geo.isValid(it.lat, it.lng) }
+                    if (i > 0 && step.by != Travel.TELEPORT && lastPos != null && validAt != null) {
+                        val (m, s) = estimateTravel(lastPos, validAt, step.by)
                         travelMeters = m
                         travelSeconds = s
                         estimated = m > 0.0
                     }
-                    lastPos = place.at
+                    if (validAt != null) lastPos = validAt
                 }
                 else -> {
+                    lastPos = null
                     warnings += PreviewWarning(
                         stepIndex = i,
                         kind = PreviewWarningKind.MISSING_PLACE,
@@ -149,7 +151,7 @@ object RoutinePreview {
                 }
             }
 
-            val arriveMs = departMs + (travelSeconds * 1000.0).roundToLong()
+            val arriveMs = departMs + safeDurationMs(travelSeconds)
             totalTravelMeters += travelMeters
             totalTravelSeconds += travelSeconds
 
@@ -202,14 +204,15 @@ object RoutinePreview {
         if (routine.atEnd == AtEnd.REPEAT && routine.steps.size >= 2) {
             val first = routine.steps.first()
             val lastStep = routine.steps.last()
-            val returnTravel = lastStep.by
-            val targetPos = first.place?.at ?: first.route?.path?.firstOrNull()?.latLng
+            // RoutineRunner replays a route step directly on lap > 0 without travelling to its start.
+            val returnTravel = if (first.route != null) Travel.TELEPORT else lastStep.by
+            val targetPos = if (first.route != null) null else first.place?.at
             val (rm, rs) = if (lastPos != null && targetPos != null && returnTravel != Travel.TELEPORT) {
                 estimateTravel(lastPos, targetPos, returnTravel)
             } else {
                 0.0 to 0.0
             }
-            val backArriveMs = cursorMs + (rs * 1000.0).roundToLong()
+            val backArriveMs = cursorMs + safeDurationMs(rs)
             returnLeg = ReturnLegPreview(
                 toName = first.name,
                 travel = returnTravel,
@@ -246,7 +249,7 @@ object RoutinePreview {
     }
 
     internal fun routeMetrics(route: SavedRoute): Pair<Double, Double> {
-        val meters = Geo.length(route.path)
+        val meters = Geo.length(route.path).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
         val trip = route.realisticTrip
         val seconds = if (trip != null) {
             Timeline(route.path, trip).seconds
@@ -254,8 +257,12 @@ object RoutinePreview {
             val mps = (route.speedKmh.takeIf { it.isFinite() && it > 0.1 } ?: 5.0) / 3.6
             meters / mps
         }
-        return meters to seconds.coerceAtLeast(0.0)
+        val safeSeconds = if (seconds.isFinite() && seconds > 0.0) seconds else 0.0
+        return meters to safeSeconds
     }
+
+    private fun safeDurationMs(seconds: Double): Long =
+        if (seconds.isFinite() && seconds > 0.0) (seconds * 1000.0).coerceAtMost(Long.MAX_VALUE / 4.0).roundToLong() else 0L
 
     internal fun estimateTravel(from: LatLng, to: LatLng, travel: Travel): Pair<Double, Double> {
         if (travel == Travel.TELEPORT) return 0.0 to 0.0

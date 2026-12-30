@@ -111,4 +111,76 @@ class AdaptiveLayoutTest {
             ),
         )
     }
+
+    @Test
+    fun tabletopMapControlsAndCreditsClearHorizontalHinge() {
+        val tabletop = FoldPosture(horizontalTop = 360.dp, horizontalBottom = 384.dp)
+
+        // Tabletop posture raises both controls capsule and attribution credits above the horizontal crease
+        // (maxHeight - horizontalTop = 400 dp) so neither straddles the hinge.
+        assertEquals(
+            408.dp,
+            mapControlsBottomPadding(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = tabletop,
+            ),
+        )
+        assertEquals(
+            404.dp,
+            mapCreditsBottomPadding(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = tabletop,
+            ),
+        )
+
+        // Flat phone preserves standard clearances above the bottom dock (panel + bottom + 20 / 16 dp).
+        assertEquals(
+            264.dp,
+            mapControlsBottomPadding(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = FoldPosture.Flat,
+            ),
+        )
+        assertEquals(
+            260.dp,
+            mapCreditsBottomPadding(
+                maxWidth = 412.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = FoldPosture.Flat,
+            ),
+        )
+
+        // Wide layout keeps controls and credits anchored to bottomInset regardless of panel height.
+        assertEquals(
+            40.dp,
+            mapControlsBottomPadding(
+                maxWidth = 720.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = FoldPosture.Flat,
+            ),
+        )
+        assertEquals(
+            32.dp,
+            mapCreditsBottomPadding(
+                maxWidth = 720.dp,
+                maxHeight = 760.dp,
+                bottomInset = 24.dp,
+                panelHeight = 220.dp,
+                fold = FoldPosture.Flat,
+            ),
+        )
+    }
 }

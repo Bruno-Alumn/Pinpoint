@@ -31,14 +31,30 @@ class Timeline(path: List<RoutePoint>, private val trip: Trip) {
         trip.legs.forEachIndexed { l, leg -> for (i in leg.from until leg.to) legOf[i] = l }
         for (i in 0 until n) at[i + 1] = at[i] + Geo.distance(path[i].latLng, path[i + 1].latLng)
 
+        var prev = 0
+        var next = 1
         for (i in 1 until n) {
             v[i] = min(limit(i - 1), limit(i))
-            val lateral = listOfNotNull(mode(i - 1).lateral, mode(i).lateral).minOrNull() ?: continue
-            var turn = abs(Geo.bearing(path[i].latLng, path[i + 1].latLng) - Geo.bearing(path[i - 1].latLng, path[i].latLng)) % 360
+            val l1 = mode(i - 1).lateral
+            val l2 = mode(i).lateral
+            val lateral = when {
+                l1 != null && l2 != null -> min(l1, l2)
+                l1 != null -> l1
+                l2 != null -> l2
+                else -> continue
+            }
+            // Two-pointer O(N) sliding window skips sub-metre micro-segments / duplicate nodes without O(N^2) backtracking.
+            while (prev + 1 < i && at[i] - at[prev + 1] >= MIN_CORNER_SEG_M) prev++
+            if (next <= i) next = i + 1
+            while (next < n && at[next] - at[i] < MIN_CORNER_SEG_M) next++
+            val inLen = at[i] - at[prev]
+            val outLen = at[next] - at[i]
+            if (inLen < MIN_BEARING_LEN_M || outLen < MIN_BEARING_LEN_M) continue
+            var turn = abs(Geo.bearing(path[i].latLng, path[next].latLng) - Geo.bearing(path[prev].latLng, path[i].latLng)) % 360
             if (turn > 180) turn = 360 - turn
             if (turn < 3) continue
             // The radius of the arc that rounds this corner off over at most 12 m either side.
-            val reach = (min(at[i] - at[i - 1], CORNER_M) + min(at[i + 1] - at[i], CORNER_M)) / 4
+            val reach = (min(inLen, CORNER_M) + min(outLen, CORNER_M)) / 4
             val radius = reach / tan(Math.toRadians(min(turn, 170.0) / 2))
             v[i] = min(v[i], max(sqrt(lateral * radius), min(CRAWL, v[i])))
         }
@@ -161,6 +177,8 @@ class Timeline(path: List<RoutePoint>, private val trip: Trip) {
 
     private companion object {
         const val CORNER_M = 12.0
+        const val MIN_CORNER_SEG_M = 1.0
+        const val MIN_BEARING_LEN_M = 0.5
         const val CRAWL = 2.0
         const val SLOWEST = 0.3
     }

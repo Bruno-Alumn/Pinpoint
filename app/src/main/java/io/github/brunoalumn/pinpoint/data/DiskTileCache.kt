@@ -46,9 +46,14 @@ class DiskTileCache(
         @Synchronized get() = limitBytes
 
     val sizeBytes: Long
-        @Synchronized get() {
-            ensureLoaded()
-            return total
+        get() {
+            val toDelete = ArrayList<File>()
+            val size = synchronized(this) {
+                ensureLoaded(toDelete)
+                total
+            }
+            if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+            return size
         }
 
     /** Updates the disk budget and immediately evicts least-recently-used tiles if over limit. */
@@ -59,104 +64,165 @@ class DiskTileCache(
             val shrinking = bounded < limitBytes
             limitBytes = bounded
             if (!shrinking && (!loaded || total <= limitBytes)) return
-            ensureLoaded()
+            ensureLoaded(toDelete)
             evictToLimit(keepKey = null, out = toDelete)
         }
         deleteFiles(toDelete)
     }
 
     /** Age in milliseconds of a cached key without reading its file or changing LRU order, or null if absent. */
-    @Synchronized
     fun ageMs(key: String): Long? {
-        ensureLoaded()
-        val meta = metaByKey[key] ?: return null
-        return (clock() - meta.storedAt).coerceAtLeast(0L)
+        if (!isSafeKey(key)) return null
+        val toDelete = ArrayList<File>()
+        val age = synchronized(this) {
+            ensureLoaded(toDelete)
+            val meta = metaByKey[key] ?: return@synchronized null
+            (clock() - meta.storedAt).coerceAtLeast(0L)
+        }
+        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        return age
     }
 
-    @Synchronized
     fun contains(key: String): Boolean {
-        ensureLoaded()
-        return key in metaByKey
+        if (!isSafeKey(key)) return false
+        val toDelete = ArrayList<File>()
+        val found = synchronized(this) {
+            ensureLoaded(toDelete)
+            key in metaByKey
+        }
+        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        return found
     }
 
     /** Total cached bytes on disk across [keys] without changing LRU order. */
-    @Synchronized
     fun bytesOf(keys: Collection<String>): Long {
-        ensureLoaded()
-        var sum = 0L
-        for (key in keys) {
-            sum += metaByKey[key]?.size ?: 0L
+        val toDelete = ArrayList<File>()
+        val sum = synchronized(this) {
+            ensureLoaded(toDelete)
+            var s = 0L
+            for (key in keys) {
+                if (isSafeKey(key)) s += metaByKey[key]?.size ?: 0L
+            }
+            s
         }
+        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
         return sum
     }
 
     /** Snapshot of total and per-prefix cache size and tile count. */
-    @Synchronized
     fun stats(): CacheStats {
-        ensureLoaded()
-        if (metaByKey.isEmpty()) return CacheStats.EMPTY
-        val bytesByPrefix = HashMap<String, Long>()
-        val countByPrefix = HashMap<String, Int>()
-        for ((key, meta) in metaByKey) {
-            val prefix = key.substringBefore('/')
-            bytesByPrefix[prefix] = (bytesByPrefix[prefix] ?: 0L) + meta.size
-            countByPrefix[prefix] = (countByPrefix[prefix] ?: 0) + 1
+        val toDelete = ArrayList<File>()
+        val snapshot = synchronized(this) {
+            ensureLoaded(toDelete)
+            if (metaByKey.isEmpty()) return@synchronized CacheStats.EMPTY
+            val bytesByPrefix = HashMap<String, Long>()
+            val countByPrefix = HashMap<String, Int>()
+            for ((key, meta) in metaByKey) {
+                val prefix = key.substringBefore('/')
+                bytesByPrefix[prefix] = (bytesByPrefix[prefix] ?: 0L) + meta.size
+                countByPrefix[prefix] = (countByPrefix[prefix] ?: 0) + 1
+            }
+            val map = LinkedHashMap<String, PrefixStats>(bytesByPrefix.size)
+            for ((prefix, bytes) in bytesByPrefix) {
+                map[prefix] = PrefixStats(bytes, countByPrefix[prefix] ?: 0)
+            }
+            CacheStats(totalBytes = total, tileCount = metaByKey.size, byPrefix = map)
         }
-        val map = LinkedHashMap<String, PrefixStats>(bytesByPrefix.size)
-        for ((prefix, bytes) in bytesByPrefix) {
-            map[prefix] = PrefixStats(bytes, countByPrefix[prefix] ?: 0)
-        }
-        return CacheStats(totalBytes = total, tileCount = metaByKey.size, byPrefix = map)
+        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        return snapshot
     }
 
     fun get(key: String): Entry? {
-        val storedAt = synchronized(this) {
-            ensureLoaded()
-            val meta = metaByKey[key] ?: return null
+        if (!isSafeKey(key)) return null
+        val toDelete = ArrayList<File>()
+        val capturedMeta = synchronized(this) {
+            ensureLoaded(toDelete)
+            val meta = metaByKey[key] ?: return@synchronized null
             if (lru[key] == null) lru[key] = true // Touch access order so this key becomes most recently used.
-            meta.storedAt
+            meta
         }
+        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        if (capturedMeta == null) return null
+        val file = File(dir, key)
         return try {
-            Entry(File(dir, key).readBytes(), (clock() - storedAt).coerceAtLeast(0L))
+            val bytes = file.readBytes()
+            if (bytes.isEmpty()) {
+                val shouldDelete = synchronized(this) {
+                    if (metaByKey[key] === capturedMeta) {
+                        lru.remove(key)
+                        metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldDelete && file.length() == 0L) {
+                    file.delete()
+                    pruneEmptyParents(file.parentFile)
+                }
+                null
+            } else {
+                Entry(bytes, (clock() - capturedMeta.storedAt).coerceAtLeast(0L))
+            }
         } catch (_: IOException) {
             synchronized(this) {
-                lru.remove(key)
-                metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
+                if (metaByKey[key] === capturedMeta) {
+                    lru.remove(key)
+                    metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
+                }
             }
             null
         }
     }
 
     fun put(key: String, bytes: ByteArray) {
+        if (!isSafeKey(key) || bytes.isEmpty()) return
         val (gen, currentLimit) = synchronized(this) { generation to limitBytes }
         if (bytes.size > currentLimit) return
         val file = File(dir, key)
         var temp: File? = null
+        var committed = false
         try {
             file.parentFile?.mkdirs()
             temp = File.createTempFile("tile", ".tmp", file.parentFile)
             temp.writeBytes(bytes)
-            if (!temp.renameTo(file)) {
-                temp.delete()
-                return
+            if (temp.renameTo(file)) {
+                temp = null
+                committed = true
             }
-            temp = null
         } catch (_: IOException) {
+            // Storage-full or transient write failure leaves cache state intact.
+        } finally {
             temp?.delete()
-            return
+            if (!committed) pruneEmptyParents(file.parentFile)
         }
+        if (!committed) return
         val toDelete = ArrayList<File>()
         synchronized(this) {
+            val actualLen = file.length()
             if (gen != generation) {
-                toDelete += file
-            } else {
-                ensureLoaded()
+                // Only remove the file we wrote if another thread has not already stored a newer entry for the same key.
+                if (key !in metaByKey) toDelete += file
+            } else if (actualLen <= 0L) {
+                // File vanished or was truncated externally before index update; drop stale metadata.
+                ensureLoaded(toDelete)
                 metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
                 lru.remove(key)
-                metaByKey[key] = Meta(bytes.size.toLong(), clock())
+            } else if (actualLen > limitBytes) {
+                // Budget shrank while temp was written: drop oversized tile and any stale metadata so total <= limitBytes.
+                ensureLoaded(toDelete)
+                metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
+                lru.remove(key)
+                toDelete += file
+            } else {
+                ensureLoaded(toDelete, keepKey = key)
+                metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
+                lru.remove(key)
+                metaByKey[key] = Meta(actualLen, clock())
                 lru[key] = true
-                total += bytes.size
+                total += actualLen
                 evictToLimit(keepKey = key, out = toDelete)
+                toDelete.removeAll { it == file }
             }
         }
         deleteFiles(toDelete)
@@ -166,25 +232,31 @@ class DiskTileCache(
     fun remove(keys: Collection<String>): Int {
         if (keys.isEmpty()) return 0
         val toDelete = ArrayList<File>()
+        var removed = 0
         synchronized(this) {
-            ensureLoaded()
+            generation++
+            ensureLoaded(toDelete)
             for (key in keys) {
+                if (!isSafeKey(key)) continue
                 val meta = metaByKey.remove(key) ?: continue
                 lru.remove(key)
                 total = (total - meta.size).coerceAtLeast(0L)
                 toDelete += File(dir, key)
+                removed++
             }
         }
         deleteFiles(toDelete)
-        return toDelete.size
+        return removed
     }
 
     /** Removes every cached tile whose top-level prefix is in [prefixes]. */
     fun clearPrefixes(prefixes: Set<String>): Int {
         if (prefixes.isEmpty()) return 0
         val toDelete = ArrayList<File>()
+        var removed = 0
         synchronized(this) {
-            ensureLoaded()
+            generation++
+            ensureLoaded(toDelete)
             val it = metaByKey.entries.iterator()
             while (it.hasNext()) {
                 val (key, meta) = it.next()
@@ -193,11 +265,12 @@ class DiskTileCache(
                     total = (total - meta.size).coerceAtLeast(0L)
                     toDelete += File(dir, key)
                     it.remove()
+                    removed++
                 }
             }
         }
         deleteFiles(toDelete)
-        return toDelete.size
+        return removed
     }
 
     @Synchronized
@@ -239,17 +312,17 @@ class DiskTileCache(
         }
     }
 
-    private fun ensureLoaded() {
+    private fun ensureLoaded(outEvict: MutableList<File>, keepKey: String? = null) {
         if (loaded) return
         loaded = true
         if (!dir.exists()) return
         val entries = ArrayList<Triple<String, Long, Long>>()
         dir.walkTopDown().forEach { f ->
             if (!f.isFile) return@forEach
-            if (f.name.endsWith(".tmp")) {
-                f.delete()
+            val len = f.length()
+            if (f.name.endsWith(".tmp") || len <= 0L) {
+                outEvict += f
             } else {
-                val len = f.length()
                 val mod = f.lastModified()
                 entries += Triple(f.relativeTo(dir).invariantSeparatorsPath, len, mod)
             }
@@ -260,6 +333,14 @@ class DiskTileCache(
             lru[rel] = true
             total += len
         }
+        if (total > limitBytes) {
+            evictToLimit(keepKey = keepKey, out = outEvict)
+        }
+    }
+
+    private fun isSafeKey(key: String): Boolean {
+        if (key.isEmpty() || key.startsWith('/') || key.startsWith('\\') || '\u0000' in key) return false
+        return key.split('/', '\\').none { it == ".." || it == "." || it.isEmpty() }
     }
 
     companion object {

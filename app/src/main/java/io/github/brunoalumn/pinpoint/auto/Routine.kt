@@ -39,14 +39,16 @@ data class Step(
 
     /** When to move on, having arrived at [now]. */
     fun leaveAt(now: Long, zone: ZoneId): Long {
-        val minute = until ?: return now + minutes.coerceAtLeast(0) * 60_000L
+        val minute = until ?: return now + minutes.coerceIn(0, MAX_STAY_MINUTES).toLong() * 60_000L
         val next = nextTime(ZonedDateTime.ofInstant(Instant.ofEpochMilli(now), zone), minute).toInstant().toEpochMilli()
         // Arriving at 17:35 for a stay until 17:30 means running late, not staying till tomorrow.
+        // 19h accommodates a 25-hour DST fall-back day while still catching arrivals 1m..5h late.
         return if (next - now > LATE_MS) now else next
     }
 
     companion object {
-        private const val LATE_MS = 18 * 3_600_000L
+        private const val LATE_MS = 19 * 3_600_000L
+        internal const val MAX_STAY_MINUTES = 7 * 24 * 60
     }
 }
 
@@ -99,5 +101,8 @@ private fun nextTime(now: ZonedDateTime, minute: Int): ZonedDateTime {
     val time = localTime(minute)
     val date = now.toLocalDate()
     val today = ZonedDateTime.of(date, time, now.zone)
-    return if (today.isAfter(now)) today else ZonedDateTime.of(date.plusDays(1), time, now.zone)
+    if (today.isAfter(now)) return today
+    // During a DST fall-back repeated hour, check the later overlap instant on the same day before rolling to tomorrow.
+    val laterOverlap = today.withLaterOffsetAtOverlap()
+    return if (laterOverlap.isAfter(now)) laterOverlap else ZonedDateTime.of(date.plusDays(1), time, now.zone)
 }

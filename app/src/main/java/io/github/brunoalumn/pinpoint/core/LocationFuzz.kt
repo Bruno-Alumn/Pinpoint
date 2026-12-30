@@ -15,6 +15,7 @@ class LocationFuzz(private val random: Random = Random()) {
     private var north = 0.0
     private var accuracyWave = 0.0
     private var altitudeWave = 0.0
+    private var speedWave = 0.0
 
     // Indoors the signal bounces: the error grows, and changes slowly.
     private var driftEast = 0.0
@@ -42,7 +43,10 @@ class LocationFuzz(private val random: Random = Random()) {
         driftNorth = (driftNorth * hold + push * random.nextGaussian()).coerceIn(-DRIFT_MAX_M, DRIFT_MAX_M)
         roof += ((if (indoors) 1.0 else 0.0) - roof) * (1 - exp(-dt / 6))
         accuracyWave = (accuracyWave * keep + kick * random.nextGaussian()).coerceIn(-2.0, 2.0)
-        altitudeWave = (altitudeWave * keep + kick * random.nextGaussian()).coerceIn(-2.0, 2.0)
+        val altKeep = exp(-dt / ALTITUDE_CORRELATION_S)
+        val altKick = sqrt((1.0 - altKeep * altKeep).coerceAtLeast(0.0))
+        altitudeWave = (altitudeWave * altKeep + altKick * random.nextGaussian()).coerceIn(-2.0, 2.0)
+        speedWave = (speedWave * keep + kick * random.nextGaussian()).coerceIn(-2.0, 2.0)
     }
 
     fun position(from: LatLng): LatLng =
@@ -51,15 +55,17 @@ class LocationFuzz(private val random: Random = Random()) {
     /** Within 12 percent of [base] outdoors, about three times that indoors, and always inside the range Pinpoint lets you set. */
     fun accuracy(base: Double): Double = clampAccuracy(base * (1 + roof * (1.8 + 0.4 * accuracyWave)) * (1 + 0.06 * accuracyWave))
 
-    fun altitude(base: Double): Double = clampAltitude(base + 0.4 * altitudeWave)
+    /** Smooth vertical drift: within 0.8 m outdoors, widening gently to ~1.8 m indoors. */
+    fun altitude(base: Double): Double = clampAltitude(base + (0.4 + 0.5 * roof) * altitudeWave)
 
     /** Within 4 percent of [base]. Standing still stays exactly still. */
-    fun speed(base: Double): Double = if (!base.isFinite() || base <= 0.0) 0.0 else base * (1 + 0.02 * altitudeWave)
+    fun speed(base: Double): Double = if (!base.isFinite() || base <= 0.0) 0.0 else base * (1 + 0.02 * speedWave)
 
     companion object {
         const val MAX_OFFSET_M = 1.5
         private const val SIGMA_M = 0.6
         private const val CORRELATION_S = 8.0
+        private const val ALTITUDE_CORRELATION_S = 25.0
         private const val DRIFT_SIGMA_M = 2.6
         private const val DRIFT_MAX_M = 6.0
         private const val DRIFT_CORRELATION_S = 50.0
@@ -69,7 +75,7 @@ class LocationFuzz(private val random: Random = Random()) {
         const val MIN_ALTITUDE_M = -500.0
         const val MAX_ALTITUDE_M = 20_000.0
 
-        fun clampAccuracy(m: Double) = if (m.isNaN()) 5.0 else m.coerceIn(MIN_ACCURACY_M, MAX_ACCURACY_M)
-        fun clampAltitude(m: Double) = if (m.isNaN()) 0.0 else m.coerceIn(MIN_ALTITUDE_M, MAX_ALTITUDE_M)
+        fun clampAccuracy(m: Double) = if (!m.isFinite()) 5.0 else m.coerceIn(MIN_ACCURACY_M, MAX_ACCURACY_M)
+        fun clampAltitude(m: Double) = if (!m.isFinite()) 0.0 else m.coerceIn(MIN_ALTITUDE_M, MAX_ALTITUDE_M)
     }
 }

@@ -100,8 +100,8 @@ internal object DirectionsStops {
 
     fun readyCoords(waypoints: List<Endpoint?>): List<LatLng>? {
         val base = normalize(waypoints)
-        if (base.any { it == null }) return null
-        return base.map { it!!.at }
+        val coords = base.mapNotNull { it?.at }
+        return if (coords.size == base.size) coords else null
     }
 
     fun totalDirectMeters(waypoints: List<Endpoint?>): Double {

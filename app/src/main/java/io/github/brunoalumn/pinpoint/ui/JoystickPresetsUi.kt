@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -154,18 +153,18 @@ private fun PresetSettingsRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClickLabel = "Edit ${preset.label} preset", onClick = onEdit)
+            .clickable(role = Role.Button, onClickLabel = "Edit ${preset.label} preset", onClick = onEdit)
             .heightIn(min = 56.dp)
             .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
-            modifier = Modifier.widthIn(min = 82.dp).height(32.dp),
+            modifier = Modifier.widthIn(min = 82.dp).heightIn(min = 32.dp),
             shape = MaterialTheme.shapes.small,
             color = colors.surfaceContainerHigh,
             border = BorderStroke(1.dp, colors.outlineVariant),
         ) {
-            Box(Modifier.padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
                 Text(
                     speedLabel,
                     style = MaterialTheme.typography.labelLarge.tabular,
@@ -207,7 +206,7 @@ private fun ReorderButton(
     val tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.28f)
     Box(
         Modifier
-            .size(36.dp)
+            .size(44.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,

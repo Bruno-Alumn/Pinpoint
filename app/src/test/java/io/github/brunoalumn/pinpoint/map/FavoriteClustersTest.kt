@@ -169,4 +169,60 @@ class FavoriteClustersTest {
         assertTrue(Geo.distance(p1.at, p2.at) <= FavoriteClusters.INSEPARABLE_METERS)
         assertNotNull(Mercator.toLatLng(0.5, 0.5))
     }
+
+    @Test fun `opposite-side cluster is separable and max-zoom or co-located clusters select directly without looping`() {
+        val center = Place("c", "Center", LatLng(40.4168, -3.7038))
+        val north = Place("n", "North", LatLng(40.41691, -3.7038)) // ~12.2 m north of center
+        val south = Place("s", "South", LatLng(40.41669, -3.7038)) // ~12.2 m south of center (~24.4 m from north)
+
+        // Pairwise spread between north and south exceeds 15 m, so zooming can still separate them.
+        assertFalse(FavoriteClusters.isInseparable(listOf(center, north, south)))
+        assertFalse(FavoriteClusters.shouldSelectDirectly(listOf(center, north, south), currentZoom = 15.0))
+        // Once at MAX_EXPAND_ZOOM, tapping selects directly instead of looping uselessly.
+        assertTrue(FavoriteClusters.shouldSelectDirectly(listOf(center, north, south), currentZoom = FavoriteClusters.MAX_EXPAND_ZOOM))
+        assertTrue(FavoriteClusters.shouldSelectDirectly(listOf(center, north, south), currentZoom = Double.NaN))
+
+        // Identical coordinates are inseparable and cycle cleanly via pickNext.
+        val floor1 = Place("f1", "Office 1F", LatLng(40.4168, -3.7038))
+        val floor2 = Place("f2", "Office 2F", LatLng(40.4168, -3.7038))
+        val sameSpot = listOf(floor1, floor2)
+        assertTrue(FavoriteClusters.isInseparable(sameSpot))
+        assertTrue(FavoriteClusters.shouldSelectDirectly(sameSpot, currentZoom = 12.0))
+        assertEquals(floor1, FavoriteClusters.pickNext(sameSpot, currentSelectedId = null))
+        assertEquals(floor2, FavoriteClusters.pickNext(sameSpot, currentSelectedId = "f1"))
+        assertEquals(floor1, FavoriteClusters.pickNext(sameSpot, currentSelectedId = "f2"))
+    }
+
+    @Test fun `spatial grid scales cleanly to 1000 favorites with accurate totals and fast isInseparable`() {
+        val places = List(1_000) { i ->
+            val row = i / 40
+            val col = i % 40
+            Place(
+                id = "p$i",
+                name = "Place $i",
+                at = LatLng(40.39 + row * 0.0022, -3.74 + col * 0.0022),
+            )
+        }
+        val projected = FavoriteClusters.project(places)
+        val vp = viewport(center = LatLng(40.4168, -3.7038), zoom = 13.0)
+        val items = FavoriteClusters.layout(projected, vp)
+
+        assertTrue(items.isNotEmpty())
+        val represented = items.sumOf {
+            when (it) {
+                is FavoriteMapItem.Single -> 1
+                is FavoriteMapItem.Cluster -> it.places.size
+            }
+        }
+        assertTrue("Expected visible favorites to be accounted for, got $represented", represented > 0)
+        assertTrue(represented <= places.size)
+
+        // 1,000 co-located favorites use the O(M) triangle-inequality fast path.
+        val colocated = List(1_000) { i ->
+            Place("c$i", "Tower $i", LatLng(40.4168 + (i % 5) * 0.000005, -3.7038))
+        }
+        assertTrue(FavoriteClusters.isInseparable(colocated))
+        // Adding a single distant point immediately short-circuits in O(M).
+        assertFalse(FavoriteClusters.isInseparable(colocated + Place("far", "Far", LatLng(40.4200, -3.7038))))
+    }
 }

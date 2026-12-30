@@ -32,6 +32,7 @@ fun LatLng.toRoutePoint(name: String? = null) = RoutePoint(lat, lng, name = name
 object Geo {
     /** Mean Earth radius in metres (IUGG). */
     const val EARTH_RADIUS_M = 6_371_008.8
+    internal const val MAX_BETWEEN_STEPS = 2_000
 
     fun isValid(lat: Double, lng: Double): Boolean =
         lat.isFinite() && lng.isFinite() && abs(lat) <= 90.0 && abs(lng) <= 180.0
@@ -42,7 +43,7 @@ object Geo {
         return lng - 360.0 * floor((lng + 180.0) / 360.0)
     }
 
-    fun normalizeBearing(deg: Double): Double = ((deg % 360.0) + 360.0) % 360.0
+    fun normalizeBearing(deg: Double): Double = if (deg.isFinite()) ((deg % 360.0) + 360.0) % 360.0 else 0.0
 
     /** Haversine distance in metres. */
     fun distance(a: LatLng, b: LatLng): Double = distance(a.lat, a.lng, b.lat, b.lng)
@@ -67,7 +68,7 @@ object Geo {
 
     /** The point [meters] away from [from] along [bearing]. */
     fun destination(from: LatLng, bearing: Double, meters: Double): LatLng {
-        if (!meters.isFinite() || !bearing.isFinite() || meters == 0.0) return from
+        if (!isValid(from.lat, from.lng) || !meters.isFinite() || !bearing.isFinite() || meters == 0.0) return from
         val d = meters / EARTH_RADIUS_M
         val t = Math.toRadians(bearing)
         val p1 = Math.toRadians(from.lat)
@@ -78,9 +79,11 @@ object Geo {
 
     /** Linear interpolation that takes the short way across the antimeridian. */
     fun interpolate(a: LatLng, b: LatLng, t: Double): LatLng {
-        var dl = b.lng - a.lng
-        if (dl > 180) dl -= 360 else if (dl < -180) dl += 360
-        return LatLng(a.lat + (b.lat - a.lat) * t, normalizeLng(a.lng + dl * t))
+        val f = if (t.isFinite()) t.coerceIn(0.0, 1.0) else 0.0
+        var dl = normalizeLng(b.lng - a.lng)
+        if (dl < -180.0) dl += 360.0
+        val lat = (a.lat + (b.lat - a.lat) * f).coerceIn(-90.0, 90.0)
+        return LatLng(lat, normalizeLng(a.lng + dl * f))
     }
 
     /**
@@ -88,10 +91,10 @@ object Geo {
      * straight legs need these so the simulated path and the drawn line agree.
      */
     fun between(a: LatLng, b: LatLng, maxStepM: Double = 25_000.0): List<LatLng> {
-        if (!maxStepM.isFinite() || maxStepM <= 0.0) return emptyList()
+        if (!isValid(a.lat, a.lng) || !isValid(b.lat, b.lng) || !maxStepM.isFinite() || maxStepM <= 0.0) return emptyList()
         val d = distance(a, b) / EARTH_RADIUS_M
         if (!d.isFinite()) return emptyList()
-        val steps = ceil(d * EARTH_RADIUS_M / maxStepM).toInt()
+        val steps = ceil(d * EARTH_RADIUS_M / maxStepM).coerceAtMost(MAX_BETWEEN_STEPS.toDouble()).toInt()
         if (steps <= 1) return emptyList()
         val p1 = Math.toRadians(a.lat); val l1 = Math.toRadians(a.lng)
         val p2 = Math.toRadians(b.lat); val l2 = Math.toRadians(b.lng)
@@ -112,7 +115,11 @@ object Geo {
     fun length(points: List<RoutePoint>): Double {
         var sum = 0.0
         for (i in 1 until points.size) {
-            sum += distance(points[i - 1].lat, points[i - 1].lng, points[i].lat, points[i].lng)
+            val a = points[i - 1]
+            val b = points[i]
+            if (!isValid(a.lat, a.lng) || !isValid(b.lat, b.lng)) continue
+            val d = distance(a.lat, a.lng, b.lat, b.lng)
+            if (d.isFinite()) sum += d
         }
         return sum
     }

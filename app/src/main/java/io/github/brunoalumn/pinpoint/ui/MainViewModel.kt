@@ -8,16 +8,19 @@ import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.CancellationSignal
+import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.core.content.edit
 import androidx.core.location.LocationCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.github.brunoalumn.pinpoint.BuildConfig
 import io.github.brunoalumn.pinpoint.app
@@ -48,7 +51,9 @@ import io.github.brunoalumn.pinpoint.data.BackupMode
 import io.github.brunoalumn.pinpoint.data.BackupSelection
 import io.github.brunoalumn.pinpoint.data.CacheStats
 import io.github.brunoalumn.pinpoint.data.CameraPosition
+import io.github.brunoalumn.pinpoint.data.FavoriteTagFilter
 import io.github.brunoalumn.pinpoint.data.HistoryEntry
+import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.data.OfflineDetail
 import io.github.brunoalumn.pinpoint.data.OfflineRegion
@@ -71,6 +76,8 @@ import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SearchResult
 import io.github.brunoalumn.pinpoint.net.Suggestion
 import java.io.File
+import java.io.IOException
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,10 +85,14 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 enum class Screen { MAP, SEARCH, LIBRARY, ROUTINE, SETTINGS }
 
@@ -143,7 +154,7 @@ internal fun resolveDirectionsEnds(
 }
 
 @Immutable
-data class Pin(val at: LatLng, val name: String? = null)
+data class Pin(val at: LatLng, val name: String? = null, val favoriteId: String? = null)
 
 /** A route being drawn. */
 @Immutable
@@ -169,7 +180,7 @@ data class RouteDraft(
         trip?.takeIf { realistic }?.let { Timeline(path, it).seconds } ?: (meters / (speedKmh / 3.6))
     }
     val isEmpty: Boolean get() = stops.isEmpty() && track.isEmpty()
-    val playable: Boolean get() = path.size > 1
+    val playable: Boolean get() = path.size > 1 && meters >= 1.0
     val meters: Double by lazy { Geo.length(path) }
     val profile: TravelProfile
         get() = when (Pace.nearest(speedKmh)) {
@@ -217,13 +228,19 @@ sealed interface UpdateState {
 
 class Notice(val text: String, val action: String? = null, val onAction: () -> Unit = {})
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel(
+    application: Application,
+    private val savedState: SavedStateHandle,
+) : AndroidViewModel(application) {
     private val graph = application.app
     val store = graph.store
     val session = graph.session
     val access = graph.access
     val tiles = graph.tiles
     private val controller = graph.controller
+
+    /** Guards against overwriting [savedState] while restoring state in [init]. */
+    private var restoring = true
 
     /** Set when mocking was already running, started by a routine or the tile, before this screen opened. */
     private val underway = session.state.value.let { if (it.injecting) it.position else null }
@@ -240,7 +257,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** A first start has no last view to return to, so it opens on the real location once that is known. */
     private var homing = store.prefs.value.camera == null && underway == null
 
-    var screen by mutableStateOf(Screen.MAP)
+    private var _screen by mutableStateOf(Screen.MAP)
+    var screen: Screen
+        get() = _screen
+        set(value) {
+            if (_screen == value) return
+            _screen = value
+            persistSavedState()
+        }
     var tab by mutableStateOf(PanelTab.PIN)
         private set
     var pin by mutableStateOf<Pin?>(null)
@@ -255,6 +279,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var routeOptionsOpen by mutableStateOf(false)
     var routeProfileOpen by mutableStateOf(false)
     var lingerOptionsOpen by mutableStateOf(false)
+    /** Transient wander radius shown on the map while dragging the live Linger slider before commit. */
+    var lingerRadiusPreviewM by mutableStateOf<Double?>(null)
+        private set
     var profileMetric by mutableStateOf(ProfileMetric.ELEVATION)
     var loadingElevation by mutableStateOf(false)
         private set
@@ -265,7 +292,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     /** Favorite currently open in the edit/tag dialog from the map or library. */
-    var editingFavoriteId by mutableStateOf<String?>(null)
+    private var _editingFavoriteId by mutableStateOf<String?>(null)
+    var editingFavoriteId: String?
+        get() = _editingFavoriteId
+        set(value) {
+            if (_editingFavoriteId == value) return
+            _editingFavoriteId = value
+            persistSavedState()
+        }
 
     /** Target point shown on the map while dragging the route scrubber. */
     var scrubPreview by mutableStateOf<LatLng?>(null)
@@ -302,11 +336,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var picking by mutableStateOf<Picking?>(null)
         private set
 
-    var shelf by mutableStateOf(Shelf.FAVORITES)
+    private var _shelf by mutableStateOf(Shelf.FAVORITES)
+    var shelf: Shelf
+        get() = _shelf
+        set(value) {
+            if (_shelf == value) return
+            _shelf = value
+            persistSavedState()
+        }
     val runner = graph.runner
 
     /** The routine being put together. */
-    var routine by mutableStateOf<Routine?>(null)
+    private var _routine by mutableStateOf<Routine?>(null)
+    var routine: Routine?
+        get() = _routine
+        set(value) {
+            if (_routine == value) return
+            _routine = value
+            persistSavedState()
+        }
 
     var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
         private set
@@ -318,10 +366,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     /** Controls the Map Layers & Offline Download bottom sheet (also reachable from Settings). */
-    var layersSheetOpen by mutableStateOf(false)
+    private var _layersSheetOpen by mutableStateOf(false)
+    var layersSheetOpen: Boolean
+        get() = _layersSheetOpen
+        set(value) {
+            if (_layersSheetOpen == value) return
+            _layersSheetOpen = value
+            persistSavedState()
+        }
     /** Optional tag filter restricting which saved favorite pins appear on the map (null = all). */
-    var mapFavoriteTag by mutableStateOf<String?>(null)
-    var offlineDetail by mutableStateOf(OfflineDetail.STREETS)
+    private var _mapFavoriteTag by mutableStateOf<String?>(null)
+    var mapFavoriteTag: String?
+        get() = _mapFavoriteTag
+        set(value) {
+            if (_mapFavoriteTag == value) return
+            _mapFavoriteTag = value
+            persistSavedState()
+        }
+    private var _offlineDetail by mutableStateOf(OfflineDetail.STREETS)
+    var offlineDetail: OfflineDetail
+        get() = _offlineDetail
+        set(value) {
+            if (_offlineDetail == value) return
+            _offlineDetail = value
+            persistSavedState()
+        }
     var offlineDownload by mutableStateOf<OfflineDownloadProgress?>(null)
         private set
     var cacheStats by mutableStateOf(CacheStats.EMPTY)
@@ -330,13 +399,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val notices = Channel<Notice>(Channel.BUFFERED)
 
     private var planJob: Job? = null
+    private var planGen = 0
     private var elevationJob: Job? = null
+    private var elevationGen = 0
     private var searchJob: Job? = null
+    private var searchGen = 0
     private var nameJob: Job? = null
+    private var waypointNameJob: Job? = null
     private var openJob: Job? = null
+    private var openGen = 0
     private var directionsJob: Job? = null
+    private var directionsGen = 0
+    private var importGpxJob: Job? = null
+    private var importGpxGen = 0
     private var updateJob: Job? = null
+    private var updateGen = 0
     private var offlineJob: Job? = null
+    private var offlineGen = 0
+    private var offlineCancelSilent = false
+    @Volatile
+    private var activeOfflinePaths: Set<String> = emptySet()
+    private val cacheOpMutex = Mutex()
+    private var cacheStatsGen = 0
     private var locateJob: Job? = null
     private var locateCancel: CancellationSignal? = null
     private var pendingInstallApk: File? = null
@@ -353,8 +437,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (after != before) session.updateLinger(after)
     }
 
+    /** Previews a wander radius on the map during slider drag without persisting or mutating the session. */
+    fun previewLingerRadius(radiusM: Double?) {
+        lingerRadiusPreviewM = radiusM?.let(LingerConfig::clampRadius)
+    }
+
     /** Updates linger config live (persisted in Settings) and optionally reframes the map around an area zone. */
     fun updateLinger(next: LingerConfig, reframe: Boolean = false) {
+        lingerRadiusPreviewM = null
         val clean = next.sanitized()
         store.updateSettings { it.copy(linger = clean) }
         session.updateLinger(clean)
@@ -379,6 +469,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Lifecycle
 
     init {
+        val restored = UiStateBundle.restore(savedState)
+        if (restored != null) {
+            homing = false
+            _screen = restored.screen
+            tab = restored.tab
+            _shelf = restored.shelf
+            _mapFavoriteTag = reconcileMapFavoriteTag(store.library.value.favorites, restored.mapFavoriteTag)
+            pin = restored.pin?.let { p ->
+                if (p.name == null) Pin(p.at, store.favoriteAt(p.at)?.name) else p
+            }
+            query = restored.query
+            typedLocation = parseTypedQuery(restored.query.trim())
+            directionsOpen = restored.directionsOpen
+            directionsMode = restored.directionsMode
+            waypoints = restored.waypoints
+            _routine = restored.routine?.let { UiStateBundle.rehydrateRoutine(it, store.library.value.routes) }
+            if (_screen == Screen.ROUTINE && _routine == null) _screen = Screen.MAP
+            _editingFavoriteId = restored.editingFavoriteId?.takeIf { id ->
+                store.library.value.favorites.any { it.id == id }
+            }
+            _layersSheetOpen = restored.layersSheetOpen
+            _offlineDetail = restored.offlineDetail
+            if (!routeActive) {
+                draft = UiStateBundle.buildRestoredDraft(restored, store.library.value.routes)
+            }
+        }
+        restoring = false
+        if (restored != null) {
+            if (!routeActive && draft.stops.size >= 2 && draft.track.isEmpty()) replan()
+            if (directionsOpen && DirectionsStops.readyCoords(waypoints) != null) findDirections()
+            if (screen == Screen.SEARCH && query.isNotBlank()) onQuery(query)
+        }
         viewModelScope.launch {
             val first = real.fix.filterNotNull().first()
             if (homing && pin == null && !session.state.value.active) map.flyTo(first.at, 15.0)
@@ -386,11 +508,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onStop() = real.stop()
+    private fun snapshotUiState(): SavedUiState = SavedUiState(
+        screen = _screen,
+        tab = tab,
+        shelf = _shelf,
+        mapFavoriteTag = _mapFavoriteTag,
+        query = query,
+        pin = pin,
+        draftId = draft.id,
+        draftName = draft.name,
+        draftStops = draft.stops,
+        draftHasTrack = draft.track.isNotEmpty(),
+        draftSnap = draft.snap,
+        draftLoop = draft.loop,
+        draftSpeedKmh = draft.speedKmh,
+        draftRealistic = draft.realistic,
+        draftLinger = draft.linger,
+        directionsOpen = directionsOpen,
+        directionsMode = directionsMode,
+        waypoints = waypoints,
+        routine = _routine,
+        editingFavoriteId = _editingFavoriteId,
+        layersSheetOpen = _layersSheetOpen,
+        offlineDetail = _offlineDetail,
+    )
+
+    private fun persistSavedState() {
+        if (!restoring) UiStateBundle.save(savedState, snapshotUiState())
+    }
+
+    fun onStop() {
+        persistSavedState()
+        real.stop()
+    }
+
+    override fun onCleared() {
+        locateCancel?.cancel()
+        locateCancel = null
+        super.onCleared()
+    }
 
     fun onResume() {
         access.refresh()
         real.start()
+        if (tiles.offline) tiles.retryNow()
         if (joystickWaiting) {
             joystickWaiting = false
             if (access.canDrawOverlays()) toggleJoystick()
@@ -400,7 +561,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingInstallApk = null
             try {
                 AppUpdater.installApk(graph, waitingApk)
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
             }
         }
         maybeAutoCheckUpdates()
@@ -409,40 +570,119 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveCamera() {
         val camera = map.camera
         store.updatePrefs { it.copy(camera = camera) }
+        persistSavedState()
     }
 
     fun onIntent(intent: Intent) {
-        val file = intent.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "content" }
-        if (file != null) {
-            val isJson = intent.type?.contains("json", ignoreCase = true) == true ||
-                file.toString().endsWith(".json", ignoreCase = true)
-            if (isJson) loadBackup(file) else importGpx(file)
+        val sharedExtraText = if (intent.action == Intent.ACTION_SEND) {
+            intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val file = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data?.takeIf { it.scheme == "content" }
+            Intent.ACTION_SEND -> (
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                    ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+                )?.takeIf { it.scheme == "content" }
+            else -> null
+        }
+        val preferTextOverStream = intent.action == Intent.ACTION_SEND &&
+            shouldPreferSharedText(intent.type, hasStream = file != null, text = sharedExtraText)
+        if (file != null && !preferTextOverStream) {
+            clearExternalOverlays()
+            if (isSelfFileProviderUri(file.authority, graph.packageName)) {
+                say("This file cannot be opened")
+                return
+            }
+            val mime = intent.type
+            when (classifySharedUri(file.toString(), mime, null)) {
+                SharedUriKind.ROUTE_FILE -> importGpx(file)
+                SharedUriKind.BACKUP_JSON -> loadBackup(file)
+                SharedUriKind.INSPECT_JSON -> viewModelScope.launch {
+                    val kind = withContext(Dispatchers.IO) {
+                        val displayName = queryDisplayName(file)
+                        when (val byName = classifySharedUri(file.toString(), mime, displayName)) {
+                            SharedUriKind.INSPECT_JSON -> peekSharedUriKind(file)
+                            else -> byName
+                        }
+                    }
+                    if (kind == SharedUriKind.BACKUP_JSON) loadBackup(file) else importGpx(file)
+                }
+            }
             return
         }
         val text = when (intent.action) {
-            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
-            Intent.ACTION_VIEW -> intent.dataString
+            Intent.ACTION_SEND -> sharedExtraText
+                ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { it.isNotBlank() }
             else -> null
         } ?: return
+        clearExternalOverlays()
         openText(text)
+    }
+
+    private fun clearExternalOverlays() {
+        picking = null
+        layersSheetOpen = false
+        editingFavoriteId = null
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = try {
+        graph.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0)?.takeIf { it.isNotBlank() } else null
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun peekSharedUriKind(uri: Uri): SharedUriKind = try {
+        graph.contentResolver.openInputStream(uri)?.use { input ->
+            val buf = ByteArray(JSON_PEEK_BYTES)
+            var total = 0
+            while (total < buf.size) {
+                val n = input.read(buf, total, buf.size - total)
+                if (n <= 0) break
+                total += n
+            }
+            if (total <= 0) SharedUriKind.ROUTE_FILE
+            else classifyJsonPrefix(decodePrefixBytes(buf, total))
+        } ?: SharedUriKind.ROUTE_FILE
+    } catch (_: Exception) {
+        SharedUriKind.ROUTE_FILE
     }
 
     /** Opens anything that points at a place: coordinates, a geo URI or a map link. */
     fun openText(text: String) {
+        val safeText = text.take(MAX_SHARED_TEXT_CHARS)
+        val requestedZoom = extractGeoZoom(safeText)
         screen = Screen.MAP
-        CoordinateParser.find(text)?.let { return show(it.label, it.latLng) }
+        val gen = ++openGen
         openJob?.cancel()
+        openJob = null
+        opening = false
+        CoordinateParser.find(safeText)?.let { return show(it.label, it.latLng, zoom = requestedZoom) }
         opening = true
         openJob = viewModelScope.launch {
             try {
-                val found = graph.shares.resolve(text)
-                if (found != null) show(found.label, found.latLng) else say("No location found in that text")
+                val found = graph.shares.resolve(safeText)
+                if (openGen != gen) return@launch
+                if (found != null) show(found.label, found.latLng, zoom = requestedZoom) else say("No location found in that text")
             } catch (_: IOException) {
-                say("Opening this link needs a connection", "Retry") { openText(text) }
+                if (openGen == gen) say("Opening this link needs a connection", "Retry") { openText(safeText) }
             } finally {
-                opening = false
+                if (openGen == gen) {
+                    opening = false
+                    openJob = null
+                }
             }
         }
+    }
+
+    /** Stops the active mock session and cancels any running or pending routine cleanly. */
+    fun stop() {
+        lingerRadiusPreviewM = null
+        controller.stop()
     }
 
     // Pins
@@ -456,10 +696,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         routeOptionsOpen = false
         routeProfileOpen = false
         lingerOptionsOpen = false
+        lingerRadiusPreviewM = null
         cancelScrub()
+        persistSavedState()
     }
 
-    fun show(name: String?, at: LatLng) {
+    fun show(name: String?, at: LatLng, zoom: Double? = null) {
         screen = Screen.MAP
         picking?.let {
             picking = null
@@ -470,7 +712,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         choose(PanelTab.PIN)
         following = false
         dropPin(at, name)
-        map.flyTo(at, map.zoom.coerceAtLeast(15.0))
+        val targetZoom = zoom?.takeIf { it.isFinite() }?.coerceIn(3.0, 19.0) ?: map.zoom.coerceAtLeast(15.0)
+        map.flyTo(at, targetZoom)
     }
 
     fun dropPinAt(at: LatLng) = dropPin(at, null)
@@ -478,7 +721,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Selects a saved favorite tapped directly on the map without moving the camera unexpectedly. */
     fun selectFavoriteOnMap(place: Place) {
         following = false
-        dropPin(place.at, place.name)
+        dropPin(place.at, place.name, place.id)
     }
 
     /** Smoothly zooms into a tapped favorite cluster so individual places separate cleanly. */
@@ -506,14 +749,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun dropPin(at: LatLng, name: String?) {
-        pin = Pin(at, name ?: store.favoriteAt(at)?.name)
+    private fun dropPin(at: LatLng, name: String?, favoriteId: String? = null) {
+        val matchedFav = if (favoriteId != null) {
+            store.library.value.favorites.firstOrNull { it.id == favoriteId }
+        } else {
+            store.favoriteAt(at)
+        }
+        val resolvedName = name ?: matchedFav?.name
+        val resolvedId = favoriteId ?: matchedFav?.id?.takeIf { resolvedName == matchedFav.name }
+        pin = Pin(at, resolvedName, resolvedId)
+        persistSavedState()
         nameJob?.cancel()
         if (pin?.name == null) {
             nameJob = viewModelScope.launch {
                 delay(300)
                 val found = graph.geocoder.nameOf(at) ?: return@launch
-                if (pin?.at == at) pin = Pin(at, found)
+                if (pin?.at == at) {
+                    pin = Pin(at, found, pin?.favoriteId)
+                    persistSavedState()
+                }
             }
         }
     }
@@ -521,10 +775,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun clearPin() {
         nameJob?.cancel()
         pin = null
+        persistSavedState()
     }
 
     /** With [linger], wanders around the building or custom area there instead of standing still. */
     fun teleport(name: String? = pin?.name, at: LatLng = target, linger: Boolean = false) {
+        lingerRadiusPreviewM = null
         val lingerCfg = store.prefs.value.settings.linger
         if (!controller.teleport(name ?: UNNAMED, at, linger, lingerConfig = lingerCfg)) {
             say("Choose Pinpoint as the mock location app first")
@@ -562,12 +818,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavorite() {
         val at = target
-        val existing = store.favoriteAt(at)
+        val currentPin = pin
+        val existing = currentPin?.favoriteId?.let { id ->
+            store.library.value.favorites.firstOrNull { it.id == id }
+        } ?: store.favoriteAt(at)
         if (existing != null) {
             removeFavorite(existing.id)
+            if (currentPin?.favoriteId == existing.id) {
+                pin = currentPin.copy(favoriteId = null)
+                persistSavedState()
+            }
         } else {
-            val name = pin?.name
+            val name = currentPin?.name
             val saved = store.addFavorite(name ?: UNNAMED, at)
+            if (currentPin != null) {
+                pin = currentPin.copy(favoriteId = saved.id)
+                persistSavedState()
+            }
             say("Saved to favorites", "Add tags") { editingFavoriteId = saved.id }
             if (name == null) viewModelScope.launch {
                 graph.geocoder.nameOf(at)?.let { found ->
@@ -580,10 +847,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeFavorite(id: String) {
-        val index = store.library.value.favorites.indexOfFirst { it.id == id }
-        val place = store.library.value.favorites.getOrNull(index) ?: return
-        store.removeFavorite(id)
-        say("Removed ${place.name}", "Undo") { store.restoreFavorite(place, index) }
+        val removed = store.removeFavoriteForUndo(id) ?: return
+        say("Removed ${removed.item.name}", "Undo") { store.restoreFavorite(removed.item, removed.index) }
     }
 
     // Following and finding
@@ -611,6 +876,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedStop = null
             routeOptionsOpen = false
         }
+        persistSavedState()
         centerOnMock()
     }
 
@@ -724,6 +990,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addStop(at: LatLng, name: String? = null) {
         if (routeActive) return
+        if (draft.stops.lastOrNull()?.let { Geo.distance(it.latLng, at) < 1.0 } == true) return
         selectedStop = null
         editDraft { it.copy(stops = it.stops + at.toRoutePoint(name)) }
     }
@@ -743,26 +1010,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeStop(index: Int) {
+        if (routeActive) return
         selectedStop = null
         editDraft { it.copy(stops = it.stops.filterIndexed { i, _ -> i != index }) }
     }
 
     fun moveStop(index: Int, to: LatLng, done: Boolean) {
+        if (routeActive) return
         val stops = draft.stops.toMutableList()
         if (index !in stops.indices) return
         stops[index] = to.toRoutePoint()
         draft = draft.copy(stops = stops)
         // Straight lines follow the finger; the router is only asked once it lifts.
-        if (done) replan() else draft = draft.copy(path = draft.track + RoutePlanner.straight(legs(draft)).drop(if (draft.track.isEmpty()) 0 else 1), snapped = false)
+        if (done) {
+            persistSavedState()
+            replan()
+        } else {
+            draft = draft.copy(path = draft.track + RoutePlanner.straight(legs(draft)).drop(if (draft.track.isEmpty()) 0 else 1), snapped = false)
+        }
     }
 
     fun undoStop() {
+        if (routeActive) return
         val before = draft
         selectedStop = null
         if (before.stops.isNotEmpty()) editDraft { it.copy(stops = it.stops.dropLast(1)) } else clearRoute()
     }
 
     fun reverseRoute() {
+        if (routeActive) return
         selectedStop = null
         editDraft {
             if (it.track.isEmpty()) {
@@ -775,8 +1051,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearRoute() {
+        if (routeActive) return
         val before = draft
         if (before.isEmpty) return
+        planGen++
+        elevationGen++
         planJob?.cancel()
         elevationJob?.cancel()
         loadingElevation = false
@@ -786,17 +1065,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         routeProfileOpen = false
         cancelScrub()
         draft = RouteDraft(snap = before.snap, loop = before.loop, speedKmh = before.speedKmh, linger = before.linger)
-        say("Route cleared", "Undo") { draft = before }
+        persistSavedState()
+        say("Route cleared", "Undo") {
+            draft = before
+            persistSavedState()
+        }
     }
 
     fun setLingerOnArrival(on: Boolean) {
         if (routeActive) session.setLingerOnArrival(on)
         draft = draft.copy(linger = on)
+        persistSavedState()
     }
 
     fun setRealistic(on: Boolean) {
         if (routeActive) session.setRealistic(on)
         draft = draft.copy(realistic = on)
+        persistSavedState()
     }
 
     fun setSnap(on: Boolean) = editDraft { it.copy(snap = on) }
@@ -805,6 +1090,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (routeActive) session.setLoop(loop)
         val needsPlan = (loop == LoopMode.LOOP) != (draft.loop == LoopMode.LOOP)
         draft = draft.copy(loop = loop)
+        persistSavedState()
         if (needsPlan && !routeActive) replan()
     }
 
@@ -812,6 +1098,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (routeActive) session.setRouteSpeed(kmh)
         val before = draft.profile
         draft = draft.copy(speedKmh = kmh)
+        persistSavedState()
         if (!routeActive && draft.snap && draft.profile != before) replan()
     }
 
@@ -850,13 +1137,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (loadingElevation && !force) return
+        val gen = ++elevationGen
         elevationJob?.cancel()
         loadingElevation = true
         elevationFailed = false
-        var job: Job? = null
-        job = viewModelScope.launch {
+        elevationJob = viewModelScope.launch {
             try {
                 val enriched = graph.elevation.enrichPath(targetPath)
+                if (elevationGen != gen) return@launch
                 if (enriched == null) {
                     elevationFailed = true
                 } else if (activePath != null) {
@@ -867,10 +1155,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     draft = draft.copy(path = enriched)
                 }
             } finally {
-                if (elevationJob === job) loadingElevation = false
+                if (elevationGen == gen) loadingElevation = false
             }
         }
-        elevationJob = job
     }
 
     fun previewScrub(fraction: Double): RouteFix? {
@@ -890,6 +1177,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun editDraft(change: (RouteDraft) -> RouteDraft) {
         draft = change(draft)
+        persistSavedState()
         replan()
     }
 
@@ -903,6 +1191,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun replan() {
+        val gen = ++planGen
+        elevationGen++
         planJob?.cancel()
         elevationJob?.cancel()
         loadingElevation = false
@@ -918,21 +1208,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         planning = true
-        var job: Job? = null
-        job = viewModelScope.launch {
+        planJob = viewModelScope.launch {
             try {
                 delay(250)
                 val planned = graph.planner.plan(legs, d.profile, snap = true)
+                if (planGen != gen) return@launch
                 val cur = draft
                 if (cur.stops == d.stops && cur.track == d.track && cur.loop == d.loop && cur.snap == d.snap) {
                     draft = cur.copy(path = cur.track + planned.points.drop(skip), snapped = planned.snapped)
                     if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
                 }
             } finally {
-                if (planJob === job) planning = false
+                if (planGen == gen) planning = false
             }
         }
-        planJob = job
     }
 
     fun play() {
@@ -948,13 +1237,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun saveRoute(name: String) {
         val saved = store.saveRoute(draft.toRoute(name))
         draft = draft.copy(id = saved.id, name = saved.name)
+        persistSavedState()
         say("Route saved")
     }
 
     /** Loads a saved route onto the map, ready to play or change. */
     fun openRoute(route: SavedRoute, play: Boolean = false) {
         // Going from one route straight to the next must not let the real location through.
-        if (routeActive && !play) session.stop()
+        if (routeActive && !play) stop()
+        planGen++
+        elevationGen++
         planJob?.cancel()
         elevationJob?.cancel()
         loadingElevation = false
@@ -967,20 +1259,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             route.id, route.name, route.stops, route.track, route.snap, route.loop, route.speedKmh, route.path,
             snapped = route.snap && route.stops.size > 1, suggested = route.trip, realistic = route.realistic, linger = route.linger,
         )
+        persistSavedState()
         if (play) play() else map.fit(route.path.map { it.latLng })
     }
 
     fun removeRoute(id: String) {
-        val index = store.library.value.routes.indexOfFirst { it.id == id }
-        val route = store.library.value.routes.getOrNull(index) ?: return
-        store.removeRoute(id)
-        say("Removed ${route.name}", "Undo") { store.restoreRoute(route, index) }
+        val removed = store.removeRouteForUndo(id) ?: return
+        say("Removed ${removed.item.name}", "Undo") { store.restoreRoute(removed.item, removed.index) }
     }
 
     fun openHistory(entry: HistoryEntry) = entry.route?.let { openRoute(it.copy(id = "")) } ?: show(entry.name, entry.at)
 
     fun replay(entry: HistoryEntry) =
         entry.route?.let { openRoute(it.copy(id = ""), play = true) } ?: teleportTo(entry.name, entry.at)
+
+    fun removeHistory(id: String) {
+        val removed = store.removeHistoryForUndo(id) ?: return
+        say("Removed ${removed.item.name}", "Undo") { store.restoreHistoryEntry(removed.item, removed.index) }
+    }
 
     fun clearHistory() {
         val before = store.library.value.history
@@ -1006,6 +1302,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         choose(PanelTab.ROUTE)
         following = false
         directionsOpen = true
+        persistSavedState()
         if (resolved != waypoints) {
             placeWaypoints(resolved)
             val dest = resolved.lastOrNull()
@@ -1014,7 +1311,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeDirections() {
+        waypointNameJob?.cancel()
         directionsOpen = false
+        persistSavedState()
     }
 
     fun pickWaypoint(index: Int) {
@@ -1077,7 +1376,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 routeProfileOpen = false
                 cancelScrub()
             }
-            MapBackStep.CLOSE_LINGER_OPTIONS -> lingerOptionsOpen = false
+            MapBackStep.CLOSE_LINGER_OPTIONS -> {
+                lingerOptionsOpen = false
+                lingerRadiusPreviewM = null
+            }
             MapBackStep.CLOSE_DIRECTIONS -> closeDirections()
             MapBackStep.DESELECT_STOP -> selectStop(null)
             MapBackStep.LEAVE_ROUTE_TAB -> choose(PanelTab.PIN)
@@ -1100,10 +1402,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun nameWaypoint(at: LatLng) {
-        viewModelScope.launch {
+        waypointNameJob?.cancel()
+        waypointNameJob = viewModelScope.launch {
             delay(200)
             val found = graph.geocoder.nameOf(at) ?: return@launch
             waypoints = DirectionsStops.nameMatching(waypoints, at, found)
+            persistSavedState()
         }
     }
 
@@ -1119,16 +1423,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (!nowReady && filled.size == 1) {
             map.flyTo(filled[0].at, map.zoom.coerceAtLeast(14.0))
         }
+        persistSavedState()
         findDirections()
     }
 
     fun travelBy(mode: DirectionsMode) {
         directionsMode = mode
+        persistSavedState()
         findDirections()
     }
 
     fun findDirections() {
+        val gen = ++directionsGen
         directionsJob?.cancel()
+        directionsJob = null
         chosen = 0
         val mode = directionsMode
         val coords = DirectionsStops.readyCoords(waypoints)
@@ -1144,11 +1452,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         directionsJob = viewModelScope.launch {
             try {
                 val found = graph.directions.suggest(coords, mode)
+                if (directionsGen != gen) return@launch
                 // Departures go stale, so public transport is asked for afresh each time.
                 if (mode != DirectionsMode.TRANSIT) answered[cacheKey] = found
                 showDirections(found)
             } catch (_: IOException) {
-                directions = DirectionsState.Offline
+                if (directionsGen == gen) directions = DirectionsState.Offline
             }
         }
     }
@@ -1249,11 +1558,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeRoutine(id: String) {
-        val index = store.library.value.routines.indexOfFirst { it.id == id }
-        val removed = store.library.value.routines.getOrNull(index) ?: return
+        val removed = store.removeRoutineForUndo(id) ?: return
         if (runner.status.value?.routine?.id == id) runner.cancel()
-        store.removeRoutine(id)
-        say("Removed ${removed.name}", "Undo") { store.restoreRoutine(removed, index) }
+        say("Removed ${removed.item.name}", "Undo") { store.restoreRoutine(removed.item, removed.index) }
     }
 
     fun startRoutine(r: Routine) {
@@ -1268,35 +1575,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // GPX
 
-    fun importGpx(uri: Uri) = viewModelScope.launch {
-        try {
-            val doc = withContext(Dispatchers.IO) {
-                graph.contentResolver.openInputStream(uri)?.use(GpxCodec::parse) ?: throw IOException()
+    fun importGpx(uri: Uri) {
+        if (isSelfFileProviderUri(uri.authority, graph.packageName)) {
+            say("This file cannot be opened")
+            return
+        }
+        val gen = ++importGpxGen
+        importGpxJob?.cancel()
+        importGpxJob = viewModelScope.launch {
+            try {
+                val doc = withContext(Dispatchers.IO) {
+                    val hintName = queryDisplayName(uri) ?: uri.lastPathSegment
+                    graph.contentResolver.openInputStream(uri)?.use { input ->
+                        GpxCodec.parseRouteFile(input, hintName = hintName)
+                    } ?: throw IOException()
+                }
+                if (importGpxGen != gen) return@launch
+                // A handful of planned points stays editable; a recorded track is kept as it is.
+                val asTrack = doc.isTrack || doc.path.size > 25
+                openRoute(
+                    SavedRoute(
+                        id = "",
+                        name = doc.name ?: "Imported route",
+                        stops = if (asTrack) emptyList() else doc.path,
+                        track = if (asTrack) doc.path else emptyList(),
+                        path = if (asTrack) doc.path else RoutePlanner.straight(doc.path),
+                        loop = draft.loop,
+                        speedKmh = draft.speedKmh,
+                    ),
+                )
+                if (RouteProfileBuilder.hasElevation(doc.path)) {
+                    profileMetric = ProfileMetric.ELEVATION
+                    routeProfileOpen = true
+                }
+                say("Imported ${doc.path.size} points")
+            } catch (e: GpxException) {
+                if (importGpxGen == gen) say(e.message ?: "This file is not a valid GPX, KML, or GeoJSON route.")
+            } catch (_: IOException) {
+                if (importGpxGen == gen) say("This file could not be read")
+            } catch (_: SecurityException) {
+                if (importGpxGen == gen) say("This file could not be read")
+            } catch (_: IllegalArgumentException) {
+                if (importGpxGen == gen) say("This file could not be read")
+            } catch (_: IllegalStateException) {
+                if (importGpxGen == gen) say("This file could not be read")
             }
-            // A handful of planned points stays editable; a recorded track is kept as it is.
-            val asTrack = doc.isTrack || doc.path.size > 25
-            openRoute(
-                SavedRoute(
-                    id = "",
-                    name = doc.name ?: "Imported route",
-                    stops = if (asTrack) emptyList() else doc.path,
-                    track = if (asTrack) doc.path else emptyList(),
-                    path = if (asTrack) doc.path else RoutePlanner.straight(doc.path),
-                    loop = draft.loop,
-                    speedKmh = draft.speedKmh,
-                ),
-            )
-            if (RouteProfileBuilder.hasElevation(doc.path)) {
-                profileMetric = ProfileMetric.ELEVATION
-                routeProfileOpen = true
-            }
-            say("Imported ${doc.path.size} points")
-        } catch (e: GpxException) {
-            say(e.message ?: "This file is not valid GPX.")
-        } catch (_: IOException) {
-            say("This file could not be read")
-        } catch (_: SecurityException) {
-            say("This file could not be read")
         }
     }
 
@@ -1304,13 +1627,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             withContext(Dispatchers.IO) {
                 graph.contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write(GpxCodec.write(route.name, route.path, route.stops).toByteArray())
+                    it.write(GpxCodec.write(route.name, route.path, route.stops).toByteArray(Charsets.UTF_8))
                 } ?: throw IOException()
             }
             say("Exported ${route.name}")
         } catch (_: IOException) {
             say("The file could not be saved")
         } catch (_: SecurityException) {
+            say("The file could not be saved")
+        } catch (_: IllegalArgumentException) {
+            say("The file could not be saved")
+        } catch (_: IllegalStateException) {
             say("The file could not be saved")
         }
     }
@@ -1338,12 +1665,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             say("The backup file could not be saved")
         } catch (_: SecurityException) {
             say("The backup file could not be saved")
+        } catch (_: IllegalArgumentException) {
+            say("The backup file could not be saved")
+        } catch (_: IllegalStateException) {
+            say("The backup file could not be saved")
         } finally {
             backupBusy = false
         }
     }
 
     fun loadBackup(uri: Uri) = viewModelScope.launch {
+        if (isSelfFileProviderUri(uri.authority, graph.packageName)) {
+            say("This file cannot be opened")
+            return@launch
+        }
         if (backupBusy) return@launch
         backupBusy = true
         try {
@@ -1357,6 +1692,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             say("This file could not be read")
         } catch (_: SecurityException) {
             say("This file could not be read")
+        } catch (_: IllegalArgumentException) {
+            say("This file could not be read")
+        } catch (_: IllegalStateException) {
+            say("This file could not be read")
         } finally {
             backupBusy = false
         }
@@ -1369,14 +1708,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun applyPendingBackup(selection: BackupSelection, mode: BackupMode) {
         val doc = pendingBackup ?: return
         pendingBackup = null
+        val prevLinger = store.prefs.value.settings.linger
+        val prevCacheLimit = store.prefs.value.settings.mapCacheLimitMb
         val (plan, snapshot) = store.applyBackup(doc, selection, mode)
-        val activeRoutineId = runner.status.value?.routine?.id
-        if (activeRoutineId != null && plan.library.routines.none { it.id == activeRoutineId }) {
-            runner.cancel()
-        }
+        syncStateAfterLibraryOrSettingsChange(
+            favorites = plan.library.favorites,
+            routines = plan.library.routines,
+            previousLinger = prevLinger,
+            previousCacheLimitMb = prevCacheLimit,
+        )
         if (plan.hasChanges) {
             say(plan.appliedNotice(), "Undo") {
+                val beforeUndoLinger = store.prefs.value.settings.linger
+                val beforeUndoCacheLimit = store.prefs.value.settings.mapCacheLimitMb
                 store.restoreSnapshot(snapshot)
+                syncStateAfterLibraryOrSettingsChange(
+                    favorites = store.library.value.favorites,
+                    routines = store.library.value.routines,
+                    previousLinger = beforeUndoLinger,
+                    previousCacheLimitMb = beforeUndoCacheLimit,
+                )
                 say("Restore undone")
             }
         } else {
@@ -1384,13 +1735,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun syncStateAfterLibraryOrSettingsChange(
+        favorites: List<Place>,
+        routines: List<Routine>,
+        previousLinger: LingerConfig,
+        previousCacheLimitMb: Int,
+    ) {
+        mapFavoriteTag = reconcileMapFavoriteTag(favorites, mapFavoriteTag)
+        val editId = editingFavoriteId
+        if (editId != null && favorites.none { it.id == editId }) {
+            editingFavoriteId = null
+        }
+        val activeRoutineId = runner.status.value?.routine?.id
+        if (activeRoutineId != null && routines.none { it.id == activeRoutineId }) {
+            runner.cancel()
+        }
+        val currentSettings = store.prefs.value.settings
+        if (currentSettings.linger != previousLinger) {
+            lingerRadiusPreviewM = null
+            session.updateLinger(currentSettings.linger)
+        }
+        if (currentSettings.mapCacheLimitMb != previousCacheLimitMb) {
+            val bytes = OfflineMapCache.limitBytes(currentSettings.mapCacheLimitMb)
+            viewModelScope.launch {
+                cacheOpMutex.withLock {
+                    val statsGen = ++cacheStatsGen
+                    val stats = withContext(Dispatchers.IO) {
+                        graph.tileCache.setMaxBytes(bytes)
+                        graph.tileCache.stats()
+                    }
+                    if (cacheStatsGen == statsGen) cacheStats = stats
+                }
+            }
+        }
+    }
+
     // Search
 
     fun onQuery(text: String) {
         query = text
+        if (!restoring) UiStateBundle.saveQuery(savedState, text)
+        val gen = ++searchGen
         searchJob?.cancel()
         val trimmed = text.trim()
-        typedLocation = CoordinateParser.parse(trimmed)
+        typedLocation = parseTypedQuery(trimmed)
         if (typedLocation != null || trimmed.length < 3 || CoordinateParser.firstUrl(trimmed) != null) {
             search = SearchState.Idle
             return
@@ -1398,21 +1786,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         search = SearchState.Loading
         searchJob = viewModelScope.launch {
             delay(350)
-            search = try {
+            val result = try {
                 SearchState.Found(graph.geocoder.search(trimmed))
             } catch (_: IOException) {
                 SearchState.Offline
             }
+            if (searchGen == gen) search = result
         }
     }
 
     fun retrySearch() = onQuery(query)
 
-    fun mapCacheBytes(): Long = graph.tileCache.sizeBytes
-
     fun refreshCacheStats() {
+        val statsGen = ++cacheStatsGen
         viewModelScope.launch {
-            cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+            val stats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+            if (cacheStatsGen == statsGen) cacheStats = stats
         }
     }
 
@@ -1420,8 +1809,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = OfflineMapCache.clampCacheLimitMb(limitMb)
         updateSettings { it.copy(mapCacheLimitMb = clamped) }
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { graph.tileCache.setMaxBytes(OfflineMapCache.limitBytes(clamped)) }
-            cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
+            cacheOpMutex.withLock {
+                val statsGen = ++cacheStatsGen
+                val stats = withContext(Dispatchers.IO) {
+                    graph.tileCache.setMaxBytes(OfflineMapCache.limitBytes(clamped))
+                    graph.tileCache.stats()
+                }
+                if (cacheStatsGen == statsGen) cacheStats = stats
+            }
         }
     }
 
@@ -1442,43 +1837,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun startOfflineDownload(layer: MapLayer, detail: OfflineDetail) {
         if (offlineJob?.isActive == true) return
         val bounds = map.visibleBounds() ?: return
+        offlineCancelSilent = false
+        val gen = ++offlineGen
         offlineJob = viewModelScope.launch {
             val plan = withContext(Dispatchers.IO) {
                 OfflineRegionPlanner.plan(bounds, layer, detail, graph.tileCache)
             }
+            if (offlineGen != gen) return@launch
             if (plan.exceedsLimit) {
                 say("Zoom in closer or choose Overview (${plan.totalTiles} tiles)")
                 return@launch
             }
             if (plan.tiles.isEmpty()) return@launch
+            activeOfflinePaths = plan.tiles.mapTo(HashSet(plan.tiles.size)) { it.path }
             val fallbackName = Format.coordinates(bounds.center, digits = 3)
             val initialName = store.favoriteAt(bounds.center)?.name ?: fallbackName
             val resolvedNameJob = viewModelScope.launch {
                 val geoName = try {
                     graph.geocoder.nameOf(bounds.center)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 }
-                if (!geoName.isNullOrBlank()) {
+                if (!geoName.isNullOrBlank() && offlineGen == gen) {
                     offlineDownload = offlineDownload?.copy(regionName = geoName)
                 }
             }
             try {
                 val result = graph.offlineDownloader.download(plan, initialName) { progress ->
                     viewModelScope.launch(Dispatchers.Main.immediate) {
-                        val liveName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: progress.regionName
-                        offlineDownload = progress.copy(regionName = liveName)
+                        if (offlineGen == gen) {
+                            val liveName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: progress.regionName
+                            offlineDownload = progress.copy(regionName = liveName)
+                        }
                     }
                 }
-                resolvedNameJob.join()
+                withTimeoutOrNull(1_500L) { resolvedNameJob.join() }
+                if (offlineGen != gen) return@launch
                 val finalName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: initialName
                 tiles.onDiskUpdated()
+                val statsGen = ++cacheStatsGen
                 val (updatedStats, regionBytes) = withContext(Dispatchers.IO) {
                     graph.tileCache.stats() to graph.tileCache.bytesOf(plan.tiles.map { it.path })
                 }
-                cacheStats = updatedStats
+                if (cacheStatsGen == statsGen) cacheStats = updatedStats
                 if (result.offlineAbort) {
-                    say("Offline — could not download tiles")
+                    if (result.downloaded > 0) {
+                        say("Connection lost (${result.downloaded} tiles kept in cache)")
+                    } else {
+                        say("Offline — could not download tiles")
+                    }
                 } else if (result.downloaded > 0 || result.skipped > 0) {
                     val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
                     recordOfflineRegion(
@@ -1506,19 +1915,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     say("No tiles could be downloaded")
                 }
-            } catch (_: CancellationException) {
-                tiles.onDiskUpdated()
-                refreshCacheStats()
-                say("Offline download cancelled")
+            } catch (e: CancellationException) {
+                if (viewModelScope.isActive && !offlineCancelSilent) {
+                    tiles.onDiskUpdated()
+                    refreshCacheStats()
+                    say("Offline download cancelled")
+                }
+                throw e
             } finally {
                 resolvedNameJob.cancel()
-                offlineDownload = null
+                if (offlineGen == gen) {
+                    offlineGen++
+                    activeOfflinePaths = emptySet()
+                    offlineDownload = null
+                    offlineJob = null
+                }
             }
         }
     }
 
-    fun cancelOfflineDownload() {
+    fun cancelOfflineDownload() = cancelOfflineDownload(silent = false)
+
+    private fun cancelOfflineDownload(silent: Boolean) {
+        offlineCancelSilent = silent
+        offlineGen++
+        activeOfflinePaths = emptySet()
         offlineJob?.cancel()
+        offlineJob = null
+        offlineDownload = null
     }
 
     private fun recordOfflineRegion(region: OfflineRegion) {
@@ -1550,39 +1974,54 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val remaining = regions.filterNot { it.id == id }
         store.updatePrefs { it.copy(offlineRegions = remaining) }
         viewModelScope.launch {
-            val removed = withContext(Dispatchers.IO) {
-                val unique = OfflineRegionPlanner.uniqueTilePaths(target, remaining)
-                graph.tileCache.remove(unique)
+            val removed = cacheOpMutex.withLock {
+                val statsGen = ++cacheStatsGen
+                val liveRemaining = store.prefs.value.offlineRegions
+                val protected = activeOfflinePaths
+                val (freed, stats) = withContext(Dispatchers.IO) {
+                    val unique = OfflineRegionPlanner.deletableTilePaths(target, liveRemaining, protected)
+                    graph.tileCache.remove(unique) to graph.tileCache.stats()
+                }
+                tiles.clearCache()
+                if (cacheStatsGen == statsGen) cacheStats = stats
+                freed
             }
-            tiles.clearCache()
-            cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
             say(if (removed > 0) "Removed ${target.name} ($removed tiles freed)" else "Removed ${target.name}")
         }
     }
 
     suspend fun clearCacheBucket(bucket: CacheBucket) {
-        if (offlineJob?.isActive == true && offlineDownload?.let { OfflineMapCache.bucketFor(it.layer) == bucket } == true) {
-            offlineJob?.cancel()
-        }
-        withContext(Dispatchers.IO) { graph.tileCache.clearPrefixes(bucket.prefixes) }
-        if (bucket == CacheBucket.ELEVATION) graph.elevation.clearMemory()
-        if (bucket.layers.isNotEmpty()) {
-            store.updatePrefs { prefs ->
-                prefs.copy(offlineRegions = prefs.offlineRegions.filterNot { it.layer in bucket.layers })
+        cacheOpMutex.withLock {
+            if (offlineJob?.isActive == true && offlineDownload?.let { OfflineMapCache.bucketFor(it.layer) == bucket } == true) {
+                cancelOfflineDownload(silent = true)
             }
+            val statsGen = ++cacheStatsGen
+            val stats = withContext(Dispatchers.IO) {
+                graph.tileCache.clearPrefixes(bucket.prefixes)
+                graph.tileCache.stats()
+            }
+            if (bucket == CacheBucket.ELEVATION) graph.elevation.clearMemory()
+            if (bucket.layers.isNotEmpty()) {
+                store.updatePrefs { prefs ->
+                    prefs.copy(offlineRegions = prefs.offlineRegions.filterNot { it.layer in bucket.layers })
+                }
+            }
+            tiles.clearCache()
+            if (cacheStatsGen == statsGen) cacheStats = stats
         }
-        tiles.clearCache()
-        cacheStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
         say("${bucket.label} cache cleared")
     }
 
     suspend fun clearMapCache() {
-        offlineJob?.cancel()
-        withContext(Dispatchers.IO) { graph.tileCache.clear() }
-        graph.elevation.clearMemory()
-        store.updatePrefs { it.copy(offlineRegions = emptyList()) }
-        tiles.clearCache()
-        cacheStats = CacheStats.EMPTY
+        cacheOpMutex.withLock {
+            cancelOfflineDownload(silent = true)
+            cacheStatsGen++
+            withContext(Dispatchers.IO) { graph.tileCache.clear() }
+            graph.elevation.clearMemory()
+            store.updatePrefs { it.copy(offlineRegions = emptyList()) }
+            tiles.clearCache()
+            cacheStats = CacheStats.EMPTY
+        }
         say("Map cache cleared")
     }
 
@@ -1625,19 +2064,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun downloadAndInstallUpdate(update: ReleaseUpdate) {
         if (updateJob?.isActive == true) return
+        val gen = ++updateGen
         updateState = UpdateState.Downloading(update, 0L, update.apkSize)
         updateJob = viewModelScope.launch {
             try {
                 val apk = AppUpdater.downloadApk(graph, update) { done, total ->
-                    updateState = UpdateState.Downloading(update, done, total)
+                    viewModelScope.launch(Dispatchers.Main.immediate) {
+                        if (updateGen == gen && updateState is UpdateState.Downloading) {
+                            updateState = UpdateState.Downloading(update, done, total)
+                        }
+                    }
                 }
+                if (updateGen != gen) return@launch
+                updateGen++
                 updateState = UpdateState.ReadyToInstall(update, apk)
                 installDownloadedApk(apk)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                updateState = UpdateState.Error("Download failed")
-                say("Could not download the update")
+                if (updateGen == gen) {
+                    updateGen++
+                    updateState = UpdateState.Error("Download failed")
+                    say("Could not download the update")
+                }
             }
         }
     }
@@ -1654,7 +2103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 pendingInstallApk = apk
                 say("Allow Pinpoint to install updates, then return")
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             say("Could not open Android's installer")
         }
     }
@@ -1662,5 +2111,515 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val UNNAMED = "Dropped pin"
         const val KEY_LAST_UPDATE_CHECK = "last_check_ms"
+        const val MAX_SHARED_TEXT_CHARS = 8_192
+        const val JSON_PEEK_BYTES = 2_048
     }
+}
+
+internal data class SavedUiState(
+    val screen: Screen = Screen.MAP,
+    val tab: PanelTab = PanelTab.PIN,
+    val shelf: Shelf = Shelf.FAVORITES,
+    val mapFavoriteTag: String? = null,
+    val query: String = "",
+    val pin: Pin? = null,
+    val draftId: String = "",
+    val draftName: String? = null,
+    val draftStops: List<RoutePoint> = emptyList(),
+    val draftHasTrack: Boolean = false,
+    val draftSnap: Boolean = true,
+    val draftLoop: LoopMode = LoopMode.ONCE,
+    val draftSpeedKmh: Double = Pace.WALK.kmh,
+    val draftRealistic: Boolean = true,
+    val draftLinger: Boolean = false,
+    val directionsOpen: Boolean = false,
+    val directionsMode: DirectionsMode = DirectionsMode.WALK,
+    val waypoints: List<Endpoint?> = DirectionsStops.default(),
+    val routine: Routine? = null,
+    val editingFavoriteId: String? = null,
+    val layersSheetOpen: Boolean = false,
+    val offlineDetail: OfflineDetail = OfflineDetail.STREETS,
+)
+
+/**
+ * Compact, strictly bounded process-death persistence for UI state via [SavedStateHandle].
+ * Never writes large snapped route polylines or tracks to the Binder transaction bundle.
+ */
+internal object UiStateBundle {
+    const val MAX_SAVED_DRAFT_STOPS = 50
+    const val MAX_SAVED_QUERY_CHARS = 512
+    const val MAX_SAVED_ROUTINE_CHARS = 16_384
+    const val MAX_SAVED_ROUTINE_STEPS = 40
+    private const val MAX_LABEL_CHARS = 120
+    private const val MAX_TAG_CHARS = 64
+
+    private val routineJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = false
+    }
+
+    private const val KEY_PRESENT = "ui_state_v1"
+    private const val KEY_SCREEN = "ui_screen"
+    private const val KEY_TAB = "ui_tab"
+    private const val KEY_SHELF = "ui_shelf"
+    private const val KEY_FAV_TAG = "ui_fav_tag"
+    private const val KEY_QUERY = "ui_query"
+    private const val KEY_PIN_LAT = "ui_pin_lat"
+    private const val KEY_PIN_LNG = "ui_pin_lng"
+    private const val KEY_PIN_NAME = "ui_pin_name"
+    private const val KEY_PIN_FAV_ID = "ui_pin_fav_id"
+    private const val KEY_DRAFT_ID = "ui_draft_id"
+    private const val KEY_DRAFT_NAME = "ui_draft_name"
+    private const val KEY_DRAFT_HAS_TRACK = "ui_draft_has_track"
+    private const val KEY_DRAFT_STOPS_LAT = "ui_draft_stops_lat"
+    private const val KEY_DRAFT_STOPS_LNG = "ui_draft_stops_lng"
+    private const val KEY_DRAFT_SNAP = "ui_draft_snap"
+    private const val KEY_DRAFT_LOOP = "ui_draft_loop"
+    private const val KEY_DRAFT_SPEED = "ui_draft_speed"
+    private const val KEY_DRAFT_REALISTIC = "ui_draft_realistic"
+    private const val KEY_DRAFT_LINGER = "ui_draft_linger"
+    private const val KEY_DIR_OPEN = "ui_dir_open"
+    private const val KEY_DIR_MODE = "ui_dir_mode"
+    private const val KEY_DIR_PRESENT = "ui_dir_present"
+    private const val KEY_DIR_LAT = "ui_dir_lat"
+    private const val KEY_DIR_LNG = "ui_dir_lng"
+    private const val KEY_DIR_NAMES = "ui_dir_names"
+    private const val KEY_ROUTINE_JSON = "ui_routine_json"
+    private const val KEY_EDIT_FAV_ID = "ui_edit_fav_id"
+    private const val KEY_LAYERS_OPEN = "ui_layers_open"
+    private const val KEY_OFFLINE_DETAIL = "ui_offline_detail"
+
+    fun saveQuery(handle: SavedStateHandle, query: String) {
+        handle[KEY_PRESENT] = true
+        handle[KEY_QUERY] = query.take(MAX_SAVED_QUERY_CHARS)
+    }
+
+    fun save(handle: SavedStateHandle, state: SavedUiState) {
+        handle[KEY_PRESENT] = true
+        val encodedRoutine = state.routine?.let(::encodeCompactRoutine)
+        // Only persist Screen.ROUTINE when a valid compact Routine draft is also persisted.
+        val safeScreen = if (state.screen == Screen.ROUTINE && encodedRoutine == null) Screen.MAP else state.screen
+        handle[KEY_SCREEN] = safeScreen.name
+        handle[KEY_TAB] = state.tab.name
+        handle[KEY_SHELF] = state.shelf.name
+        handle[KEY_FAV_TAG] = state.mapFavoriteTag?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
+        handle[KEY_QUERY] = state.query.take(MAX_SAVED_QUERY_CHARS)
+        handle[KEY_ROUTINE_JSON] = encodedRoutine
+        handle[KEY_EDIT_FAV_ID] = state.editingFavoriteId?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
+        handle[KEY_LAYERS_OPEN] = state.layersSheetOpen
+        handle[KEY_OFFLINE_DETAIL] = state.offlineDetail.name
+
+        val validPin = state.pin?.takeIf { Geo.isValid(it.at.lat, it.at.lng) }
+        handle[KEY_PIN_LAT] = validPin?.at?.lat
+        handle[KEY_PIN_LNG] = validPin?.at?.lng
+        handle[KEY_PIN_NAME] = validPin?.name?.take(MAX_LABEL_CHARS)
+        handle[KEY_PIN_FAV_ID] = validPin?.favoriteId?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
+
+        val allValidStops = state.draftStops.filter { Geo.isValid(it.lat, it.lng) }
+        val truncatedStops = allValidStops.size > MAX_SAVED_DRAFT_STOPS
+        val validStops = if (truncatedStops) allValidStops.take(MAX_SAVED_DRAFT_STOPS) else allValidStops
+        // Never persist an orphaned or partial saved-route identity that could clobber a Library route on restore:
+        // - empty draft (no stops and no track),
+        // - hybrid track + appended stops (track polyline is omitted from Bundle), or
+        // - stops truncated at MAX_SAVED_DRAFT_STOPS.
+        val keepIdentity = !truncatedStops &&
+            ((!state.draftHasTrack && validStops.isNotEmpty()) || (state.draftHasTrack && validStops.isEmpty()))
+        handle[KEY_DRAFT_ID] = if (keepIdentity) state.draftId.take(MAX_TAG_CHARS) else ""
+        handle[KEY_DRAFT_NAME] = if (keepIdentity) state.draftName?.take(MAX_LABEL_CHARS) else null
+        handle[KEY_DRAFT_HAS_TRACK] = state.draftHasTrack
+        handle[KEY_DRAFT_STOPS_LAT] = DoubleArray(validStops.size) { validStops[it].lat }
+        handle[KEY_DRAFT_STOPS_LNG] = DoubleArray(validStops.size) { validStops[it].lng }
+        handle[KEY_DRAFT_SNAP] = state.draftSnap
+        handle[KEY_DRAFT_LOOP] = state.draftLoop.name
+        handle[KEY_DRAFT_SPEED] = state.draftSpeedKmh.takeIf { it.isFinite() }?.coerceIn(1.0, 300.0) ?: Pace.WALK.kmh
+        handle[KEY_DRAFT_REALISTIC] = state.draftRealistic
+        handle[KEY_DRAFT_LINGER] = state.draftLinger
+
+        val normalizedWaypoints = DirectionsStops.normalize(state.waypoints)
+        handle[KEY_DIR_OPEN] = state.directionsOpen
+        handle[KEY_DIR_MODE] = state.directionsMode.name
+        handle[KEY_DIR_PRESENT] = BooleanArray(normalizedWaypoints.size) { i ->
+            normalizedWaypoints[i]?.let { Geo.isValid(it.at.lat, it.at.lng) } == true
+        }
+        handle[KEY_DIR_LAT] = DoubleArray(normalizedWaypoints.size) { i ->
+            normalizedWaypoints[i]?.takeIf { Geo.isValid(it.at.lat, it.at.lng) }?.at?.lat ?: Double.NaN
+        }
+        handle[KEY_DIR_LNG] = DoubleArray(normalizedWaypoints.size) { i ->
+            normalizedWaypoints[i]?.takeIf { Geo.isValid(it.at.lat, it.at.lng) }?.at?.lng ?: Double.NaN
+        }
+        handle[KEY_DIR_NAMES] = ArrayList<String>(normalizedWaypoints.size).apply {
+            for (end in normalizedWaypoints) {
+                add(end?.name?.take(MAX_LABEL_CHARS) ?: "")
+            }
+        }
+    }
+
+    fun restore(handle: SavedStateHandle): SavedUiState? {
+        if (handle.get<Boolean>(KEY_PRESENT) != true) return null
+        val routine = handle.get<String>(KEY_ROUTINE_JSON)?.let(::decodeCompactRoutine)
+        val screen = enumOrDefault(handle.get<String>(KEY_SCREEN), Screen.MAP)
+            .let { if (it == Screen.ROUTINE && routine == null) Screen.MAP else it }
+        val tab = enumOrDefault(handle.get<String>(KEY_TAB), PanelTab.PIN)
+        val shelf = enumOrDefault(handle.get<String>(KEY_SHELF), Shelf.FAVORITES)
+        val favTag = handle.get<String>(KEY_FAV_TAG)?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
+        val query = (handle.get<String>(KEY_QUERY) ?: "").take(MAX_SAVED_QUERY_CHARS)
+        val editingFavoriteId = handle.get<String>(KEY_EDIT_FAV_ID)?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
+        val layersSheetOpen = handle.get<Boolean>(KEY_LAYERS_OPEN) ?: false
+        val offlineDetail = enumOrDefault(handle.get<String>(KEY_OFFLINE_DETAIL), OfflineDetail.STREETS)
+
+        val pinLat = handle.get<Double>(KEY_PIN_LAT)
+        val pinLng = handle.get<Double>(KEY_PIN_LNG)
+        val pin = if (pinLat != null && pinLng != null && Geo.isValid(pinLat, pinLng)) {
+            Pin(
+                at = LatLng(pinLat, pinLng),
+                name = handle.get<String>(KEY_PIN_NAME)?.take(MAX_LABEL_CHARS),
+                favoriteId = handle.get<String>(KEY_PIN_FAV_ID)?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null },
+            )
+        } else {
+            null
+        }
+
+        val stopLats = handle.get<DoubleArray>(KEY_DRAFT_STOPS_LAT)
+        val stopLngs = handle.get<DoubleArray>(KEY_DRAFT_STOPS_LNG)
+        val stopCount = if (stopLats != null && stopLngs != null) {
+            minOf(stopLats.size, stopLngs.size, MAX_SAVED_DRAFT_STOPS)
+        } else {
+            0
+        }
+        val draftStops = ArrayList<RoutePoint>(stopCount)
+        for (i in 0 until stopCount) {
+            val lat = stopLats?.get(i) ?: continue
+            val lng = stopLngs?.get(i) ?: continue
+            if (Geo.isValid(lat, lng)) draftStops += LatLng(lat, lng).toRoutePoint()
+        }
+
+        val draftId = (handle.get<String>(KEY_DRAFT_ID) ?: "").take(MAX_TAG_CHARS)
+        val draftName = handle.get<String>(KEY_DRAFT_NAME)?.take(MAX_LABEL_CHARS)
+        val draftHasTrack = handle.get<Boolean>(KEY_DRAFT_HAS_TRACK) ?: false
+        val draftSnap = handle.get<Boolean>(KEY_DRAFT_SNAP) ?: true
+        val draftLoop = enumOrDefault(handle.get<String>(KEY_DRAFT_LOOP), LoopMode.ONCE)
+        val draftSpeed = handle.get<Double>(KEY_DRAFT_SPEED)
+            ?.takeIf { it.isFinite() }
+            ?.coerceIn(1.0, 300.0)
+            ?: Pace.WALK.kmh
+        val draftRealistic = handle.get<Boolean>(KEY_DRAFT_REALISTIC) ?: true
+        val draftLinger = handle.get<Boolean>(KEY_DRAFT_LINGER) ?: false
+
+        val dirOpen = handle.get<Boolean>(KEY_DIR_OPEN) ?: false
+        val dirMode = enumOrDefault(handle.get<String>(KEY_DIR_MODE), DirectionsMode.WALK)
+        val dirPresent = handle.get<BooleanArray>(KEY_DIR_PRESENT)
+        val dirLats = handle.get<DoubleArray>(KEY_DIR_LAT)
+        val dirLngs = handle.get<DoubleArray>(KEY_DIR_LNG)
+        val dirNames = handle.get<List<String>>(KEY_DIR_NAMES)
+        val waypoints = if (dirPresent != null && dirLats != null && dirLngs != null) {
+            val count = minOf(dirPresent.size, dirLats.size, dirLngs.size, DirectionsStops.MAX_STOPS)
+            val raw = List(count) { i ->
+                if (!dirPresent[i]) {
+                    null
+                } else {
+                    val lat = dirLats[i]
+                    val lng = dirLngs[i]
+                    if (Geo.isValid(lat, lng)) {
+                        val name = dirNames?.getOrNull(i)?.take(MAX_LABEL_CHARS)?.ifEmpty { null }
+                        Endpoint(name, LatLng(lat, lng))
+                    } else {
+                        null
+                    }
+                }
+            }
+            DirectionsStops.normalize(raw)
+        } else {
+            DirectionsStops.default()
+        }
+
+        return SavedUiState(
+            screen = screen,
+            tab = tab,
+            shelf = shelf,
+            mapFavoriteTag = favTag,
+            query = query,
+            pin = pin,
+            draftId = draftId,
+            draftName = draftName,
+            draftStops = draftStops,
+            draftHasTrack = draftHasTrack,
+            draftSnap = draftSnap,
+            draftLoop = draftLoop,
+            draftSpeedKmh = draftSpeed,
+            draftRealistic = draftRealistic,
+            draftLinger = draftLinger,
+            directionsOpen = dirOpen,
+            directionsMode = dirMode,
+            waypoints = waypoints,
+            routine = routine,
+            editingFavoriteId = editingFavoriteId,
+            layersSheetOpen = layersSheetOpen,
+            offlineDetail = offlineDetail,
+        )
+    }
+
+    /**
+     * Rehydrates any saved-route stubs inside a restored [Routine] draft from [savedRoutes] by ID,
+     * clearing a step's route cleanly if that saved route was removed from Library.
+     */
+    fun rehydrateRoutine(restored: Routine, savedRoutes: List<SavedRoute>): Routine {
+        if (restored.steps.none { it.route != null }) return restored
+        val byId = savedRoutes.associateBy { it.id }
+        return restored.copy(
+            steps = restored.steps.map { step ->
+                val stub = step.route ?: return@map step
+                val full = stub.id.takeIf { it.isNotBlank() }?.let(byId::get)
+                step.copy(route = full)
+            },
+        )
+    }
+
+    private fun encodeCompactRoutine(routine: Routine): String? {
+        val compact = sanitizeCompactRoutine(routine)
+        return try {
+            val encoded = routineJson.encodeToString(compact)
+            encoded.takeIf { it.length <= MAX_SAVED_ROUTINE_CHARS }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeCompactRoutine(raw: String): Routine? {
+        if (raw.isEmpty() || raw.length > MAX_SAVED_ROUTINE_CHARS) return null
+        return try {
+            sanitizeCompactRoutine(routineJson.decodeFromString<Routine>(raw))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun sanitizeCompactRoutine(routine: Routine): Routine = routine.copy(
+        id = routine.id.take(MAX_TAG_CHARS),
+        name = routine.name.take(MAX_LABEL_CHARS),
+        steps = routine.steps.take(MAX_SAVED_ROUTINE_STEPS).map { step ->
+            val cleanPlace = step.place?.takeIf { Geo.isValid(it.at.lat, it.at.lng) }?.let { p ->
+                Place(
+                    id = p.id.take(MAX_TAG_CHARS),
+                    name = p.name.take(MAX_LABEL_CHARS),
+                    at = p.at,
+                    tags = p.tags.take(8).map { it.take(MAX_TAG_CHARS) },
+                )
+            }
+            val routeStub = step.route?.takeIf { it.id.isNotBlank() }?.let { r ->
+                SavedRoute(
+                    id = r.id.take(MAX_TAG_CHARS),
+                    name = r.name.take(MAX_LABEL_CHARS),
+                    path = emptyList(),
+                )
+            }
+            step.copy(
+                place = cleanPlace,
+                route = routeStub,
+                minutes = step.minutes.coerceIn(0, Step.MAX_STAY_MINUTES),
+                hint = step.hint?.take(MAX_LABEL_CHARS),
+            )
+        },
+    )
+
+    /**
+     * Reconstructs [RouteDraft] from [restored] without ever carrying an orphaned saved-route ID
+     * into an empty or partial draft:
+     * - If [SavedUiState.draftStops] is empty and [SavedUiState.draftId] matches a route in [savedRoutes],
+     *   rehydrates that full [SavedRoute] (including its track/path/trip) at zero Binder cost.
+     * - Otherwise, clears `id` and `name` whenever the draft is empty or had an unpersisted hybrid track.
+     */
+    fun buildRestoredDraft(restored: SavedUiState, savedRoutes: List<SavedRoute>): RouteDraft {
+        if (restored.draftStops.isEmpty()) {
+            val saved = restored.draftId.takeIf { it.isNotBlank() }?.let { id ->
+                savedRoutes.firstOrNull { it.id == id }
+            }
+            if (saved != null) {
+                return RouteDraft(
+                    id = saved.id,
+                    name = saved.name,
+                    stops = saved.stops,
+                    track = saved.track,
+                    snap = restored.draftSnap,
+                    loop = restored.draftLoop,
+                    speedKmh = restored.draftSpeedKmh,
+                    path = saved.path,
+                    snapped = restored.draftSnap && saved.stops.size > 1,
+                    suggested = saved.trip,
+                    realistic = restored.draftRealistic,
+                    linger = restored.draftLinger,
+                )
+            }
+            return RouteDraft(
+                snap = restored.draftSnap,
+                loop = restored.draftLoop,
+                speedKmh = restored.draftSpeedKmh,
+                realistic = restored.draftRealistic,
+                linger = restored.draftLinger,
+            )
+        }
+        val keepIdentity = !restored.draftHasTrack
+        return RouteDraft(
+            id = if (keepIdentity) restored.draftId else "",
+            name = if (keepIdentity) restored.draftName else null,
+            stops = restored.draftStops,
+            snap = restored.draftSnap,
+            loop = restored.draftLoop,
+            speedKmh = restored.draftSpeedKmh,
+            path = if (restored.draftStops.size >= 2) RoutePlanner.straight(restored.draftStops) else emptyList(),
+            realistic = restored.draftRealistic,
+            linger = restored.draftLinger,
+        )
+    }
+
+    private inline fun <reified E : Enum<E>> enumOrDefault(raw: String?, fallback: E): E {
+        if (raw == null) return fallback
+        return enumValues<E>().firstOrNull { it.name == raw } ?: fallback
+    }
+}
+
+internal enum class SharedUriKind { BACKUP_JSON, ROUTE_FILE, INSPECT_JSON }
+
+private val GEOJSON_TYPE_REGEX = Regex(
+    "\"type\"\\s*:\\s*\"(FeatureCollection|Feature|LineString|MultiLineString|Point|MultiPoint|GeometryCollection)\"",
+)
+
+/**
+ * Classifies a shared or opened content URI:
+ * - Explicit GPX/KML/GeoJSON files route straight to [SharedUriKind.ROUTE_FILE].
+ * - Generic `.json` / `application/json` / opaque URIs return [SharedUriKind.INSPECT_JSON]
+ *   so the caller peeks the first 2 KB off-main to distinguish Pinpoint backups from GeoJSON routes.
+ */
+internal fun classifySharedUri(uriString: String, mimeType: String?, displayName: String? = null): SharedUriKind {
+    val cleanUri = uriString.substringBefore('?').substringBefore('#')
+    val cleanName = displayName?.trim()
+    if (mimeType?.contains("geo+json", ignoreCase = true) == true) return SharedUriKind.ROUTE_FILE
+    if (cleanName?.endsWith(".geojson", ignoreCase = true) == true || cleanUri.endsWith(".geojson", ignoreCase = true)) {
+        return SharedUriKind.ROUTE_FILE
+    }
+    if (mimeType != null && (
+            mimeType.contains("gpx", ignoreCase = true) ||
+                mimeType.contains("kml", ignoreCase = true) ||
+                mimeType.contains("xml", ignoreCase = true)
+            )
+    ) {
+        return SharedUriKind.ROUTE_FILE
+    }
+    if (cleanName?.endsWith(".gpx", ignoreCase = true) == true ||
+        cleanName?.endsWith(".kml", ignoreCase = true) == true ||
+        cleanUri.endsWith(".gpx", ignoreCase = true) ||
+        cleanUri.endsWith(".kml", ignoreCase = true)
+    ) {
+        return SharedUriKind.ROUTE_FILE
+    }
+    if (mimeType?.contains("json", ignoreCase = true) == true ||
+        cleanName?.endsWith(".json", ignoreCase = true) == true ||
+        cleanUri.endsWith(".json", ignoreCase = true)
+    ) {
+        return SharedUriKind.INSPECT_JSON
+    }
+    return SharedUriKind.INSPECT_JSON
+}
+
+/** Decodes a small file-header buffer into text, honoring UTF-8, UTF-16LE, and UTF-16BE BOMs. */
+internal fun decodePrefixBytes(bytes: ByteArray, length: Int = bytes.size): String {
+    val n = length.coerceIn(0, bytes.size)
+    if (n == 0) return ""
+    if (n >= 2) {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        if (b0 == 0xFF && b1 == 0xFE) {
+            val evenLen = (n - 2) and 1.inv()
+            return if (evenLen > 0) String(bytes, 2, evenLen, Charsets.UTF_16LE) else ""
+        }
+        if (b0 == 0xFE && b1 == 0xFF) {
+            val evenLen = (n - 2) and 1.inv()
+            return if (evenLen > 0) String(bytes, 2, evenLen, Charsets.UTF_16BE) else ""
+        }
+    }
+    val offset = if (n >= 3 &&
+        (bytes[0].toInt() and 0xFF) == 0xEF &&
+        (bytes[1].toInt() and 0xFF) == 0xBB &&
+        (bytes[2].toInt() and 0xFF) == 0xBF
+    ) 3 else 0
+    return String(bytes, offset, n - offset, Charsets.UTF_8)
+}
+
+/**
+ * Distinguishes Pinpoint backup JSON from GeoJSON or GPX/KML XML using the first 2 KB of a file.
+ */
+internal fun classifyJsonPrefix(head: String): SharedUriKind {
+    val trimmed = head.removePrefix("\uFEFF").trimStart()
+    if (trimmed.isEmpty()) return SharedUriKind.ROUTE_FILE
+    if (trimmed.startsWith('<')) return SharedUriKind.ROUTE_FILE
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return SharedUriKind.ROUTE_FILE
+    if (trimmed.contains("\"${PinpointBackup.FORMAT}\"")) return SharedUriKind.BACKUP_JSON
+    if (GEOJSON_TYPE_REGEX.containsMatchIn(trimmed) ||
+        trimmed.contains("\"features\"") ||
+        trimmed.contains("\"coordinates\"")
+    ) {
+        return SharedUriKind.ROUTE_FILE
+    }
+    if (trimmed.contains("\"favorites\"") ||
+        trimmed.contains("\"routines\"") ||
+        trimmed.contains("\"settings\"") ||
+        trimmed.contains("\"history\"")
+    ) {
+        return SharedUriKind.BACKUP_JSON
+    }
+    return if (trimmed.startsWith('[')) SharedUriKind.ROUTE_FILE else SharedUriKind.BACKUP_JSON
+}
+
+/** Rejects self-owned FileProvider authorities so external intents cannot loop back into internal cache files. */
+internal fun isSelfFileProviderUri(authority: String?, packageName: String): Boolean =
+    authority != null && authority.equals("$packageName.fileprovider", ignoreCase = true)
+
+/** Filters local recent history for active search, deduplicating spots already shown under matching favorites. */
+internal fun filterSearchRecent(
+    history: List<HistoryEntry>,
+    query: String,
+    matchingFavorites: List<Place>,
+    picking: Boolean,
+): List<HistoryEntry> {
+    if (query.isBlank() || history.isEmpty()) return emptyList()
+    return LibraryFilter.filterHistory(history, query)
+        .asSequence()
+        .filter { !picking || it.route == null }
+        .filter { entry ->
+            entry.route != null || matchingFavorites.none { fav -> Geo.distance(fav.at, entry.at) <= 5.0 }
+        }
+        .take(8)
+        .toList()
+}
+
+/** Reconciles an active map favorite tag filter against [favorites], clearing stale tags after delete/restore. */
+internal fun reconcileMapFavoriteTag(favorites: List<Place>, activeTag: String?): String? {
+    val current = activeTag ?: return null
+    val reconciled = LibraryFilter.reconcileFilter(favorites, FavoriteTagFilter.Tag(current))
+    return (reconciled as? FavoriteTagFilter.Tag)?.name
+}
+
+/** Parses direct coordinates, map URLs with coordinates, or prose containing embedded coordinates. */
+internal fun parseTypedQuery(text: String): ParsedLocation? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty()) return null
+    return CoordinateParser.parse(trimmed) ?: CoordinateParser.find(trimmed)
+}
+
+private val GEO_ZOOM_REGEX = Regex("""geo:[^\r\n]*?[?&]z=([+-]?\d+(?:\.\d+)?)(?=[&#\s]|$)""", RegexOption.IGNORE_CASE)
+
+/** Extracts an optional `?z=<zoom>` parameter from a `geo:` URI, clamped to usable map zoom levels. */
+internal fun extractGeoZoom(text: String): Double? {
+    val raw = GEO_ZOOM_REGEX.find(text)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return null
+    if (!raw.isFinite()) return null
+    return raw.coerceIn(3.0, 19.0)
+}
+
+/**
+ * Prefers `EXTRA_TEXT` over an attached preview thumbnail in `EXTRA_STREAM` for `ACTION_SEND`
+ * shares carrying `text/plain` or image MIME types, without overriding real GPX/XML/JSON files.
+ */
+internal fun shouldPreferSharedText(mimeType: String?, hasStream: Boolean, text: String?): Boolean {
+    if (!hasStream || text.isNullOrBlank()) return false
+    val mime = mimeType?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return mime == "text/plain" || mime.startsWith("image/")
 }

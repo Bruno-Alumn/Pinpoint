@@ -7,7 +7,8 @@ import kotlin.math.hypot
 import kotlin.math.sin
 
 /** Turns thumbstick deflection into movement over the ground. */
-class JoystickPhysics(private val deadzone: Double = 0.12) {
+class JoystickPhysics(deadzone: Double = 0.12) {
+    private val deadzone: Double = if (deadzone.isFinite()) deadzone.coerceIn(0.0, 0.95) else 0.12
     /** Degrees clockwise from north. Keeps its last value when the stick is let go. */
     var heading = 0.0
         private set
@@ -51,15 +52,17 @@ class JoystickPhysics(private val deadzone: Double = 0.12) {
 
     fun advance(from: LatLng, maxMps: Double, dtSeconds: Double): LatLng {
         if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return from
-        return offset(from, heading, speed(maxMps) * dtSeconds)
+        val dt = dtSeconds.coerceAtMost(MAX_DT_SECONDS)
+        return offset(from, heading, speed(maxMps) * dt)
     }
 
     companion object {
         /** Beyond this latitude a metre spans too many degrees of longitude to steer by. */
         const val MAX_LAT = 89.0
+        private const val MAX_DT_SECONDS = 3_600.0
 
         fun offset(from: LatLng, heading: Double, meters: Double): LatLng {
-            if (!meters.isFinite() || !heading.isFinite() || meters == 0.0) return from
+            if (!Geo.isValid(from.lat, from.lng) || !meters.isFinite() || !heading.isFinite() || meters == 0.0) return from
             val rad = Math.toRadians(heading)
             val north = meters * cos(rad)
             val east = meters * sin(rad)

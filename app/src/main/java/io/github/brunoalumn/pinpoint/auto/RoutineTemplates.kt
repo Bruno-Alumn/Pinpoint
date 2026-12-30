@@ -2,6 +2,7 @@ package io.github.brunoalumn.pinpoint.auto
 
 import androidx.compose.runtime.Immutable
 import io.github.brunoalumn.pinpoint.data.Place
+import java.util.Locale
 
 /** One logical stop inside a [RoutineTemplate]. Reusing [key] reuses the same matched favorite. */
 @Immutable
@@ -240,11 +241,11 @@ object RoutineTemplates {
      * Any active schedule is paused on the copy so duplicating never creates a duplicate alarm collision.
      */
     fun duplicate(source: Routine, existingNames: Collection<String>): Routine {
-        val taken = existingNames.mapTo(HashSet()) { it.trim().lowercase() }
+        val taken = existingNames.mapTo(HashSet()) { it.trim().lowercase(Locale.ROOT) }
         val base = source.name.trim().replace(COPY_SUFFIX, "").ifEmpty { "Routine" }
         var suffix = " (Copy)"
         var n = 2
-        while (composeCopyName(base, suffix).lowercase() in taken) {
+        while (composeCopyName(base, suffix).lowercase(Locale.ROOT) in taken) {
             suffix = " (Copy $n)"
             n++
         }

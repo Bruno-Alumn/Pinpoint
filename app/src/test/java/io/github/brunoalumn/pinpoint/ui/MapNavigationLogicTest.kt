@@ -1,12 +1,29 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import androidx.compose.ui.unit.dp
+import io.github.brunoalumn.pinpoint.auto.Routine
+import io.github.brunoalumn.pinpoint.auto.RoutineStatus
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.toRoutePoint
+import io.github.brunoalumn.pinpoint.data.BackupDocument
+import io.github.brunoalumn.pinpoint.data.HistoryEntry
 import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.PinpointBackup
+import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.SavedRoute
+import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.mock.MoveMode
+import io.github.brunoalumn.pinpoint.mock.RunState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class MapNavigationLogicTest {
 
@@ -195,5 +212,408 @@ class MapNavigationLogicTest {
         )
         assertNull(from)
         assertEquals(Endpoint("Paris", paris), to)
+    }
+
+    @Test
+    fun parseTypedQueryDetectsProseCoordinatesWithoutBreakingPlainSearchOrShortLinks() {
+        val direct = parseTypedQuery("40.4168, -3.7038")
+        assertEquals(40.4168, requireNotNull(direct).latLng.lat, 1e-4)
+
+        val prose = parseTypedQuery("Meet me at 40.4168, -3.7038 near Sol!")
+        assertEquals(40.4168, requireNotNull(prose).latLng.lat, 1e-4)
+        assertEquals(-3.7038, prose.latLng.lng, 1e-4)
+
+        assertNull(parseTypedQuery("https://maps.app.goo.gl/abc123"))
+        assertNull(parseTypedQuery("123 Main Street, Madrid"))
+        assertNull(parseTypedQuery("   "))
+    }
+
+    @Test
+    fun libraryMockStateConflatesHighFrequencyMotionTicksWhilePreservingStationaryAndOriginState() {
+        val origin = LatLng(40.4168, -3.7038)
+        val movingTick1 = MockState(
+            run = RunState.RUNNING,
+            mode = MoveMode.LINGER,
+            origin = origin,
+            position = LatLng(40.4169, -3.7039),
+            speedMps = 1.3,
+        )
+        val movingTick2 = movingTick1.copy(position = LatLng(40.4170, -3.7040), speedMps = 1.4)
+
+        // Distinct moving positions map to equal LibraryMockState so LibraryScreen skips 5 Hz recompositions.
+        assertEquals(LibraryMockState.from(movingTick1), LibraryMockState.from(movingTick2))
+        assertEquals(origin, LibraryMockState.from(movingTick1).origin)
+        assertNull(LibraryMockState.from(movingTick1).stationaryPosition)
+
+        // Stationary pin keeps exact position for active favorite highlighting.
+        val pinned = MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, origin = origin, position = origin, speedMps = 0.0)
+        assertEquals(origin, LibraryMockState.from(pinned).stationaryPosition)
+    }
+
+    @Test
+    fun routeDraftPlayableRejectsZeroMetreAndDuplicateStops() {
+        assertFalse(RouteDraft().playable)
+        assertFalse(RouteDraft(path = listOf(paris.toRoutePoint())).playable)
+        // Two stops at the exact same spot produce a 0-metre path and must not be playable.
+        assertFalse(RouteDraft(path = listOf(paris.toRoutePoint(), paris.toRoutePoint())).playable)
+        // Distinct stops >= 1 m apart are playable.
+        assertTrue(RouteDraft(path = listOf(paris.toRoutePoint(), lyon.toRoutePoint())).playable)
+    }
+
+    @Test
+    fun directionsWaypointsMaxHeightAdaptsForShortLandscapeViewports() {
+        assertEquals(116.dp, directionsWaypointsMaxHeight(360.dp))
+        assertEquals(116.dp, directionsWaypointsMaxHeight(479.dp))
+        assertEquals(176.dp, directionsWaypointsMaxHeight(480.dp))
+        assertEquals(176.dp, directionsWaypointsMaxHeight(840.dp))
+    }
+
+    @Test
+    fun backupSkippedWarningSurfacesCorruptSalvageCountsCleanly() {
+        assertNull(backupSkippedWarning(BackupDocument(format = PinpointBackup.FORMAT, version = PinpointBackup.CURRENT_VERSION)))
+        val partial = backupSkippedWarning(
+            BackupDocument(
+                format = PinpointBackup.FORMAT,
+                version = PinpointBackup.CURRENT_VERSION,
+                skippedItems = 2,
+                skippedSettings = 1,
+            ),
+        )
+        assertTrue(requireNotNull(partial).contains("valid items can still be restored", ignoreCase = true))
+    }
+
+    @Test
+    fun classifySharedUriAndSelfFileProviderGuardWorkAcrossOpaqueAndTypedUris() {
+        // Explicit route formats go straight to ROUTE_FILE.
+        assertEquals(SharedUriKind.ROUTE_FILE, classifySharedUri("content://com.app/track.gpx", "application/gpx+xml"))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifySharedUri("content://com.app/doc/789", "application/octet-stream", "morning.kml"))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifySharedUri("content://com.app/route.geojson", "application/geo+json"))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifySharedUri("content://com.app/doc/101", "application/octet-stream", "loop.geojson"))
+
+        // Generic JSON and opaque URIs inspect the first 2 KB to distinguish Pinpoint backups from GeoJSON/XML.
+        assertEquals(SharedUriKind.INSPECT_JSON, classifySharedUri("content://com.app/file/123", "application/json"))
+        assertEquals(SharedUriKind.INSPECT_JSON, classifySharedUri("content://com.app/doc/456", "application/octet-stream", "pinpoint-backup.json"))
+        assertEquals(SharedUriKind.INSPECT_JSON, classifySharedUri("content://com.app/pinpoint.json?v=1", null))
+        assertEquals(SharedUriKind.INSPECT_JSON, classifySharedUri("content://com.app/opaque/999", "application/octet-stream", null))
+
+        assertTrue(isSelfFileProviderUri("io.github.brunoalumn.pinpoint.fileprovider", "io.github.brunoalumn.pinpoint"))
+        assertFalse(isSelfFileProviderUri("com.whatsapp.provider.media", "io.github.brunoalumn.pinpoint"))
+        assertFalse(isSelfFileProviderUri(null, "io.github.brunoalumn.pinpoint"))
+    }
+
+    @Test
+    fun classifyJsonPrefixDisambiguatesPinpointBackupsGeoJsonAndXml() {
+        // Pinpoint backups (including one whose favorite is literally named "Point").
+        val backup = """{"format":"pinpoint-backup","version":1,"favorites":[{"name":"Point","lat":48.85,"lng":2.35}]}"""
+        assertEquals(SharedUriKind.BACKUP_JSON, classifyJsonPrefix(backup))
+        assertEquals(SharedUriKind.BACKUP_JSON, classifyJsonPrefix("\uFEFF  $backup"))
+        assertEquals(SharedUriKind.BACKUP_JSON, classifyJsonPrefix("""{"favorites":[],"routines":[]}"""))
+
+        // GeoJSON variants saved under .json or shared with application/json MIME type.
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("""{"type":"FeatureCollection","features":[]}"""))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("""{"type": "Feature", "geometry": {"type": "LineString", "coordinates": [[2.35, 48.85]]}}"""))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("""{"type":"MultiLineString","coordinates":[[[2.35,48.85],[2.36,48.86]]]}"""))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("""{"type":"Point","coordinates":[2.35,48.85]}"""))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("\uFEFF {\"features\":[{\"geometry\":{\"coordinates\":[]}}]}"))
+
+        // Opaque GPX/KML XML or empty input routes to the route parser.
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("""<?xml version="1.0"?><gpx version="1.1"></gpx>"""))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("""<kml xmlns="http://www.opengis.net/kml/2.2"></kml>"""))
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix("   "))
+    }
+
+    @Test
+    fun filterSearchRecentMatchesLocallyDeduplicatesFavoritesAndHidesRoutesWhenPicking() {
+        val fav = Place("f1", "San Sebastián", paris)
+        val recentDup = HistoryEntry("h1", "San Sebastian", paris, usedAt = 300L)
+        val recentUnique = HistoryEntry("h2", "San Sebastián Port", lyon, usedAt = 200L)
+        val recentRoute = HistoryEntry(
+            id = "h3",
+            name = "San Sebastián Loop",
+            at = marseille,
+            usedAt = 100L,
+            route = SavedRoute(id = "r1", name = "San Sebastián Loop", path = listOf(paris.toRoutePoint(), lyon.toRoutePoint())),
+        )
+        val history = listOf(recentDup, recentUnique, recentRoute)
+
+        // Normal search deduplicates recentDup (co-located with fav) while keeping unique place + route.
+        val browsing = filterSearchRecent(history, "San Sebastian", listOf(fav), picking = false)
+        assertEquals(listOf("h2", "h3"), browsing.map { it.id })
+
+        // Picking mode hides routes so only selectable places remain.
+        val picking = filterSearchRecent(history, "San Sebastian", listOf(fav), picking = true)
+        assertEquals(listOf("h2"), picking.map { it.id })
+    }
+
+    @Test
+    fun shouldPreferSharedTextRescuesMapLinksWithPreviewThumbnailsWithoutOverridingRouteFiles() {
+        val mapsLink = "https://maps.app.goo.gl/abc123"
+        assertTrue(shouldPreferSharedText("image/png", hasStream = true, text = mapsLink))
+        assertTrue(shouldPreferSharedText("image/*", hasStream = true, text = mapsLink))
+        assertTrue(shouldPreferSharedText("text/plain", hasStream = true, text = mapsLink))
+
+        // Real route & backup streams must NEVER be overridden by text extras.
+        assertFalse(shouldPreferSharedText("text/xml", hasStream = true, text = "track.gpx"))
+        assertFalse(shouldPreferSharedText("application/gpx+xml", hasStream = true, text = mapsLink))
+        assertFalse(shouldPreferSharedText("application/json", hasStream = true, text = mapsLink))
+        assertFalse(shouldPreferSharedText("application/geo+json", hasStream = true, text = mapsLink))
+        assertFalse(shouldPreferSharedText("application/octet-stream", hasStream = true, text = mapsLink))
+        assertFalse(shouldPreferSharedText("image/png", hasStream = false, text = mapsLink))
+        assertFalse(shouldPreferSharedText("image/png", hasStream = true, text = "   "))
+    }
+
+    @Test
+    fun extractGeoZoomParsesAndClampsOptionalGeoUriZoom() {
+        assertEquals(17.0, requireNotNull(extractGeoZoom("geo:43.3183,-1.9812?z=17")), 1e-6)
+        assertEquals(11.5, requireNotNull(extractGeoZoom("geo:0,0?q=43.3183,-1.9812(Sol)&z=11.5")), 1e-6)
+        assertEquals(16.0, requireNotNull(extractGeoZoom("geo:0,0?q=San Sebastian&z=16")), 1e-6)
+        assertEquals(19.0, requireNotNull(extractGeoZoom("geo:43.3183,-1.9812?z=28")), 1e-6)
+        assertEquals(3.0, requireNotNull(extractGeoZoom("geo:43.3183,-1.9812?z=0")), 1e-6)
+
+        assertNull(extractGeoZoom("geo:43.3183,-1.9812"))
+        assertNull(extractGeoZoom("geo:43.3183,-1.9812?z=abc"))
+        assertNull(extractGeoZoom("https://example.com/?z=15"))
+        assertNull(extractGeoZoom("43.3183, -1.9812"))
+    }
+
+    @Test
+    fun routePlayerArrivalClockAndMiddleLabelReflectPausedAwayAndPingPongLeg() {
+        // Wall-clock ETA is shown ONLY while actively running toward a positive finite arrival.
+        assertTrue(shouldShowArrivalClock(finished = false, etaSeconds = 180.0, paused = false, away = false))
+        assertFalse(shouldShowArrivalClock(finished = false, etaSeconds = 180.0, paused = true, away = false))
+        assertFalse(shouldShowArrivalClock(finished = false, etaSeconds = 180.0, paused = false, away = true))
+        assertFalse(shouldShowArrivalClock(finished = true, etaSeconds = 180.0, paused = false, away = false))
+        assertFalse(shouldShowArrivalClock(finished = false, etaSeconds = 0.0, paused = false, away = false))
+        assertFalse(shouldShowArrivalClock(finished = false, etaSeconds = Double.NaN, paused = false, away = false))
+
+        // Middle label reflects scrubbing, LOOP lap, and PING_PONG outbound vs returning leg.
+        assertEquals("500 m left", playerMiddleLabel(true, 500.0, Units.METRIC, LoopMode.PING_PONG, 2, 0.75f))
+        assertNull(playerMiddleLabel(false, 500.0, Units.METRIC, LoopMode.ONCE, 1, 0.3f))
+        assertEquals("Lap 2", playerMiddleLabel(false, 500.0, Units.METRIC, LoopMode.LOOP, 2, 0.4f))
+        assertEquals("Lap 1 · Outbound", playerMiddleLabel(false, 500.0, Units.METRIC, LoopMode.PING_PONG, 1, 0.25f))
+        assertEquals("Lap 1 · Outbound", playerMiddleLabel(false, 500.0, Units.METRIC, LoopMode.PING_PONG, 1, 0.50f))
+        assertEquals("Lap 1 · Returning", playerMiddleLabel(false, 500.0, Units.METRIC, LoopMode.PING_PONG, 1, 0.51f))
+    }
+
+    @Test
+    fun shouldStackPinActionsAndFullDayLabelsSupportLargeFontAndTalkBack() {
+        assertFalse(shouldStackPinActions(availableWidthDp = 360f, fontScale = 1.0f))
+        assertFalse(shouldStackPinActions(availableWidthDp = 360f, fontScale = 1.4f))
+        assertTrue(shouldStackPinActions(availableWidthDp = 360f, fontScale = 1.45f))
+        assertTrue(shouldStackPinActions(availableWidthDp = 360f, fontScale = 2.0f))
+        assertTrue(shouldStackPinActions(availableWidthDp = 280f, fontScale = 1.0f))
+        assertFalse(shouldStackPinActions(availableWidthDp = Float.NaN, fontScale = Float.NaN))
+
+        assertEquals(Format.DAYS.size, Format.FULL_DAYS.size)
+        assertEquals("Monday", Format.FULL_DAYS.first())
+        assertEquals("Sunday", Format.FULL_DAYS.last())
+    }
+
+    @Test
+    fun decodePrefixBytesHandlesUtf8Utf16LeAndUtf16BeBomsForJsonClassification() {
+        val backupJson = """{"format":"pinpoint-backup","version":1,"favorites":[]}"""
+        val utf16LeBackup = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + backupJson.toByteArray(Charsets.UTF_16LE)
+        assertEquals(SharedUriKind.BACKUP_JSON, classifyJsonPrefix(decodePrefixBytes(utf16LeBackup)))
+
+        val geoJson = """{"type":"FeatureCollection","features":[]}"""
+        val utf16BeGeo = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + geoJson.toByteArray(Charsets.UTF_16BE)
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix(decodePrefixBytes(utf16BeGeo)))
+
+        val gpx = """<?xml version="1.0"?><gpx version="1.1"></gpx>"""
+        val utf8BomGpx = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + gpx.toByteArray(Charsets.UTF_8)
+        assertEquals(SharedUriKind.ROUTE_FILE, classifyJsonPrefix(decodePrefixBytes(utf8BomGpx)))
+
+        // Odd trailing byte on UTF-16LE buffer does not throw or corrupt earlier tokens.
+        assertEquals(SharedUriKind.BACKUP_JSON, classifyJsonPrefix(decodePrefixBytes(utf16LeBackup, utf16LeBackup.size - 1)))
+        assertEquals("", decodePrefixBytes(ByteArray(0)))
+    }
+
+    @Test
+    fun routineTimeColumnWidthAndClockSplittingPrevent2xFontClipping() {
+        // 12-hour mode: inline at 1.0x/1.3x, stacked meridiem at >= 1.45x with compact width.
+        assertEquals(64f, routineTimeColumnWidthDp(1.0f, is24Hour = false), 1e-3f)
+        assertTrue(routineTimeColumnWidthDp(1.3f, is24Hour = false) >= 80f)
+        assertEquals(84f, routineTimeColumnWidthDp(2.0f, is24Hour = false), 1e-3f)
+        // 24-hour mode scales cleanly without excess width.
+        assertEquals(52f, routineTimeColumnWidthDp(1.0f, is24Hour = true), 1e-3f)
+        assertEquals(84f, routineTimeColumnWidthDp(2.0f, is24Hour = true), 1e-3f)
+        assertEquals(64f, routineTimeColumnWidthDp(Float.NaN, is24Hour = false), 1e-3f)
+
+        // Clock splitting handles ASCII space, narrow NBSP (\u202F), +1d day offsets, and 24h strings.
+        assertEquals("8:00 AM" to null, splitClockLabel("8:00 AM", stackMeridiem = false))
+        assertEquals("8:00" to "AM", splitClockLabel("8:00 AM", stackMeridiem = true))
+        assertEquals("5:30" to "PM", splitClockLabel("5:30\u202FPM", stackMeridiem = true))
+        assertEquals("12:30 PM" to "+1d", splitClockLabel("12:30 PM +1d", stackMeridiem = false))
+        assertEquals("12:30" to "PM +1d", splitClockLabel("12:30 PM +1d", stackMeridiem = true))
+        assertEquals("17:30" to null, splitClockLabel("17:30", stackMeridiem = true))
+        assertEquals("17:30" to "+1d", splitClockLabel("17:30 +1d", stackMeridiem = true))
+    }
+
+    @Test
+    fun shouldWrapSegmentedHandlesLargeFontCompactWidthsAndInvalidInputs() {
+        // Normal 1.0x font on 360dp (316dp tray) & 411dp (365dp tray) phones: standard 2–4 option controls stay single-row.
+        assertFalse(shouldWrapSegmented(2, maxLabelChars = 5, hasIcons = true, availableWidthDp = 316f, fontScale = 1.0f))
+        assertFalse(shouldWrapSegmented(3, maxLabelChars = 8, hasIcons = false, availableWidthDp = 316f, fontScale = 1.0f))
+        assertFalse(shouldWrapSegmented(3, maxLabelChars = 8, hasIcons = false, availableWidthDp = 365f, fontScale = 1.0f))
+        assertFalse(shouldWrapSegmented(4, maxLabelChars = 6, hasIcons = false, availableWidthDp = 316f, fontScale = 1.0f))
+        assertFalse(shouldWrapSegmented(4, maxLabelChars = 7, hasIcons = true, availableWidthDp = 316f, fontScale = 1.0f))
+        assertFalse(shouldWrapSegmented(4, maxLabelChars = 7, hasIcons = true, availableWidthDp = 365f, fontScale = 1.0f))
+
+        // At 2.0x font scale (including 411dp phones / 365dp tray): Overview / Streets / Maximum, 50–500 MB,
+        // Drive / Transit / Walk / Cycle, Calm / Natural / Active, and Once / Loop / Ping-pong wrap cleanly.
+        assertTrue(shouldWrapSegmented(3, maxLabelChars = 8, hasIcons = false, availableWidthDp = 316f, fontScale = 2.0f))
+        assertTrue(shouldWrapSegmented(3, maxLabelChars = 8, hasIcons = false, availableWidthDp = 365f, fontScale = 2.0f))
+        assertTrue(shouldWrapSegmented(4, maxLabelChars = 6, hasIcons = false, availableWidthDp = 316f, fontScale = 2.0f))
+        assertTrue(shouldWrapSegmented(4, maxLabelChars = 6, hasIcons = false, availableWidthDp = 340f, fontScale = 2.0f))
+        assertTrue(shouldWrapSegmented(4, maxLabelChars = 7, hasIcons = true, availableWidthDp = 316f, fontScale = 2.0f))
+        assertTrue(shouldWrapSegmented(3, maxLabelChars = 7, hasIcons = false, availableWidthDp = 340f, fontScale = 2.0f))
+        assertTrue(shouldWrapSegmented(3, maxLabelChars = 9, hasIcons = true, availableWidthDp = 316f, fontScale = 1.35f))
+
+        // Compact 320dp phone (280dp tray) wraps 4-option icon controls even at 1.0x.
+        assertTrue(shouldWrapSegmented(4, maxLabelChars = 7, hasIcons = true, availableWidthDp = 280f, fontScale = 1.0f))
+
+        // Short 2-option (Pin / Route) and short 3-option (1 Hz / 2 Hz / 5 Hz) stay single-row even at 2.0x.
+        assertFalse(shouldWrapSegmented(2, maxLabelChars = 5, hasIcons = true, availableWidthDp = 316f, fontScale = 2.0f))
+        assertFalse(shouldWrapSegmented(3, maxLabelChars = 4, hasIcons = false, availableWidthDp = 290f, fontScale = 2.0f))
+
+        // Guards degenerate / non-finite arguments safely.
+        assertFalse(shouldWrapSegmented(1, maxLabelChars = 20, hasIcons = true, availableWidthDp = 200f, fontScale = 2.0f))
+        assertFalse(shouldWrapSegmented(3, maxLabelChars = 8, hasIcons = false, availableWidthDp = Float.NaN, fontScale = 2.0f))
+        assertFalse(shouldWrapSegmented(3, maxLabelChars = 8, hasIcons = false, availableWidthDp = 0f, fontScale = 2.0f))
+    }
+
+    @Test
+    fun foldPostureStartHingeEdgeAndRightPaneStartRespectRtlBookSplit() {
+        // Asymmetric vertical hinge on 840dp book foldable: left page = 360dp, hinge = 360..380dp, right page = 460dp.
+        val fold = FoldPosture(verticalLeft = 360.dp, verticalRight = 380.dp)
+        assertTrue(fold.hasBookSplit(840.dp))
+
+        // LTR: start page is left (360dp), clearance to far side of hinge is 380dp.
+        assertEquals(360.dp, fold.startHingeEdge(840.dp, rtl = false))
+        assertEquals(380.dp, fold.startPaneClearance(840.dp, rtl = false))
+        assertEquals(380.dp, rightPaneStart(840.dp, startInset = 0.dp, fold = fold, rtl = false))
+
+        // RTL: start page is right (840 - 380 = 460dp), clearance past hinge from right edge is 840 - 360 = 480dp.
+        assertEquals(460.dp, fold.startHingeEdge(840.dp, rtl = true))
+        assertEquals(480.dp, fold.startPaneClearance(840.dp, rtl = true))
+        assertEquals(480.dp, rightPaneStart(840.dp, startInset = 0.dp, fold = fold, rtl = true))
+
+        // Flat posture returns null hinge edges and identical pane start in LTR and RTL.
+        assertNull(FoldPosture.Flat.startHingeEdge(840.dp, rtl = true))
+        assertEquals(
+            rightPaneStart(840.dp, startInset = 12.dp, fold = FoldPosture.Flat, rtl = false),
+            rightPaneStart(840.dp, startInset = 12.dp, fold = FoldPosture.Flat, rtl = true),
+        )
+    }
+
+    @Test
+    fun routineRangeArrowMirrorsDirectionForRtl() {
+        assertEquals("→", routineRangeArrow(rtl = false))
+        assertEquals("←", routineRangeArrow(rtl = true))
+    }
+
+    @Test
+    fun dockSessionStateAndLivePillSnapshotStayEqualAcrossHighFrequencyJitterTicks() {
+        val origin = paris
+        val tick1 = MockState(
+            run = RunState.RUNNING,
+            mode = MoveMode.LINGER,
+            name = "Office",
+            origin = origin,
+            position = LatLng(origin.lat + 0.00001, origin.lng),
+            bearing = 15.0,
+            speedMps = 1.15,
+            lingerRadiusM = 50.0,
+        )
+        val tick2 = tick1.copy(
+            position = LatLng(origin.lat + 0.00002, origin.lng + 0.00001),
+            bearing = 88.0,
+            speedMps = 1.18, // still rounds to 4 km/h in live pill and stays "Walking" in Linger dock
+        )
+        val tick3 = tick1.copy(
+            position = LatLng(origin.lat + 0.00003, origin.lng),
+            bearing = 140.0,
+            speedMps = 1.50, // different speed, still walking inside area; Linger dock doesn't render raw speed
+        )
+
+        // Position/bearing/speed micro-changes during Linger produce equal dock & pill projections (zero recomposition).
+        assertEquals(DockSessionState.from(tick1, Units.METRIC), DockSessionState.from(tick2, Units.METRIC))
+        assertEquals(DockSessionState.from(tick1, Units.METRIC), DockSessionState.from(tick3, Units.METRIC))
+        assertEquals(
+            LivePillSnapshot.from(tick1, null, Units.METRIC),
+            LivePillSnapshot.from(tick2, null, Units.METRIC),
+        )
+
+        // Real UI transitions (resting, paused, returning outside zone, or routine text change) emit distinct snapshots.
+        val resting = tick2.copy(speedMps = 0.0)
+        assertNotEquals(DockSessionState.from(tick2, Units.METRIC), DockSessionState.from(resting, Units.METRIC))
+
+        val paused = tick2.copy(run = RunState.PAUSED)
+        assertNotEquals(DockSessionState.from(tick2, Units.METRIC), DockSessionState.from(paused, Units.METRIC))
+        assertNotEquals(
+            LivePillSnapshot.from(tick2, null, Units.METRIC),
+            LivePillSnapshot.from(paused, null, Units.METRIC),
+        )
+
+        val outsideZone = tick2.copy(position = LatLng(origin.lat + 0.002, origin.lng))
+        assertTrue(DockSessionState.from(outsideZone, Units.METRIC).lingerReturning)
+        assertFalse(DockSessionState.from(tick2, Units.METRIC).lingerReturning)
+
+        // While a routine status string is shown, live speed ticks keep LivePillSnapshot unchanged.
+        val routineStatus = RoutineStatus(Routine(id = "r1", name = "Day"), step = 0, text = "At Office until 17:00", staying = true)
+        val movingA = tick1.copy(mode = MoveMode.ROUTE, speedMps = 5.0)
+        val movingB = tick1.copy(mode = MoveMode.ROUTE, speedMps = 12.0, bearing = 210.0)
+        assertEquals(
+            LivePillSnapshot.from(movingA, routineStatus, Units.METRIC),
+            LivePillSnapshot.from(movingB, routineStatus, Units.METRIC),
+        )
+    }
+
+    @Test
+    fun shouldPreferSharedTextRespectsTurkishLocaleAndCoordinatesStayDotDecimalInGermanLocale() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            val mapsLink = "https://maps.app.goo.gl/istanbul"
+            assertTrue(shouldPreferSharedText("IMAGE/PNG", hasStream = true, text = mapsLink))
+            assertTrue(shouldPreferSharedText("TEXT/PLAIN", hasStream = true, text = mapsLink))
+            assertFalse(shouldPreferSharedText("APPLICATION/GPX+XML", hasStream = true, text = mapsLink))
+
+            Locale.setDefault(Locale.GERMANY)
+            assertEquals("48.8566, 2.3522", Format.coordinates(paris, digits = 4))
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
+
+    @Test
+    fun shouldWrapStepActionsAndCachedRouteLengthMetersWorkAcrossScaleAndEdits() {
+        assertFalse(shouldWrapStepActions(availableWidthDp = 320f, fontScale = 1.0f))
+        assertFalse(shouldWrapStepActions(availableWidthDp = 280f, fontScale = 1.0f))
+        assertTrue(shouldWrapStepActions(availableWidthDp = 279f, fontScale = 1.0f))
+        assertTrue(shouldWrapStepActions(availableWidthDp = 340f, fontScale = 1.35f))
+        assertTrue(shouldWrapStepActions(availableWidthDp = 340f, fontScale = 2.0f))
+        assertFalse(shouldWrapStepActions(availableWidthDp = Float.NaN, fontScale = Float.NaN))
+
+        val cache = HashMap<String, Pair<List<RoutePoint>, Double>>()
+        val pathA = listOf(paris.toRoutePoint(), lyon.toRoutePoint())
+        val pathB = listOf(paris.toRoutePoint(), marseille.toRoutePoint())
+        val routeA = SavedRoute(id = "r1", name = "Short", path = pathA)
+
+        val lenA1 = cachedRouteLengthMeters(cache, routeA)
+        val lenA2 = cachedRouteLengthMeters(cache, routeA)
+        assertEquals(lenA1, lenA2, 1e-6)
+        assertTrue(lenA1 > 300_000.0)
+        assertEquals(1, cache.size)
+
+        // Updating route path invalidates cache entry by path identity and recomputes new length.
+        val lenB = cachedRouteLengthMeters(cache, routeA.copy(path = pathB))
+        assertTrue(lenB > lenA1)
+        assertEquals(1, cache.size)
+
+        // Empty-id transient routes compute without polluting cache.
+        val transientLen = cachedRouteLengthMeters(cache, SavedRoute(id = "", name = "Temp", path = pathA))
+        assertEquals(lenA1, transientLen, 1e-6)
+        assertEquals(1, cache.size)
     }
 }

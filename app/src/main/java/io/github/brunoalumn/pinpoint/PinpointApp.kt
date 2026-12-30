@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import io.github.brunoalumn.pinpoint.auto.Automation
@@ -15,6 +16,8 @@ import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.mock.MockController
 import io.github.brunoalumn.pinpoint.mock.MockProviders
 import io.github.brunoalumn.pinpoint.mock.MockSession
+import io.github.brunoalumn.pinpoint.mock.PinpointTileService
+import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.net.Buildings
 import io.github.brunoalumn.pinpoint.net.Directions
 import io.github.brunoalumn.pinpoint.net.Elevation
@@ -44,7 +47,7 @@ class PinpointApp : Application() {
 
     // Losing access mid-session leaves the last fix behind, and only an app with access may remove it.
     val access by lazy {
-        MockAccess(this) { if (!session.state.value.active) MockProviders(this).clearLeftovers() }
+        MockAccess(this) { MockProviders(this).clearLeftovers { !session.state.value.active } }
     }
     val realLocation by lazy { RealLocation(this) }
     val controller by lazy { MockController(this, session, store, access) { runner.cancel() } }
@@ -53,19 +56,30 @@ class PinpointApp : Application() {
     val tileCache by lazy {
         DiskTileCache(File(cacheDir, "tiles"), maxBytes = OfflineMapCache.limitBytes(store.prefs.value.settings.mapCacheLimitMb))
     }
-    val tiles by lazy { TileLoader(tileCache) }
+    private val tilesDelegate = lazy { TileLoader(tileCache) }
+    val tiles by tilesDelegate
     val offlineDownloader by lazy { OfflineTileDownloader(tileCache) }
-    val elevation by lazy { Elevation(this, tileCache) }
+    private val elevationDelegate = lazy { Elevation(this, tileCache) }
+    val elevation by elevationDelegate
     val geocoder by lazy { Geocoder() }
     val planner by lazy { RoutePlanner() }
     val directions by lazy { Directions() }
     val buildings by lazy { Buildings() }
     val shares by lazy { SharedLocationResolver(geocoder) }
 
+    private data class TileSyncKey(
+        val active: Boolean,
+        val paused: Boolean,
+        val name: String,
+        val modeLabel: String,
+        val lastPlace: String?,
+        val firstFav: String?,
+    )
+
     override fun onCreate() {
         super.onCreate()
         scope.launch {
-            if (!session.state.value.active) MockProviders(this@PinpointApp).clearLeftovers()
+            MockProviders(this@PinpointApp).clearLeftovers { !session.state.value.active }
         }
         scope.launch {
             store.library.map { it.routines }.distinctUntilChanged().collect(automation::schedule)
@@ -80,17 +94,65 @@ class PinpointApp : Application() {
             PinpointWidget.activeWidgets(this@PinpointApp).collectLatest { hasWidgets ->
                 if (!hasWidgets) return@collectLatest
                 combine(session.state, store.prefs, store.library, runner.status) { state, prefs, library, routine ->
-                    WidgetState.syncKey(state, prefs, library.favorites, routine?.text)
+                    WidgetState.syncKey(state, prefs, library.favorites, routine?.text, resources.configuration.fontScale)
                 }.distinctUntilChanged().collect {
-                    PinpointWidget.updateAll(this@PinpointApp)
+                    PinpointWidget.updateAll(this@PinpointApp, force = false)
                 }
             }
+        }
+        scope.launch(Dispatchers.Default) {
+            combine(
+                session.state.map { s ->
+                    TileSyncKey(s.active, s.run == RunState.PAUSED, s.name, s.modeLabel, null, null)
+                }.distinctUntilChanged(),
+                store.prefs.map { p -> p.lastPlace?.name }.distinctUntilChanged(),
+                store.library.map { l -> l.favorites.firstOrNull()?.name }.distinctUntilChanged(),
+            ) { s, last, firstFav ->
+                s.copy(lastPlace = last, firstFav = firstFav)
+            }.distinctUntilChanged().collect {
+                PinpointTileService.requestSync(this@PinpointApp)
+            }
+        }
+    }
+
+    /** Runs short broadcast/widget work off the main thread so cold-start store I/O never blocks UI. */
+    internal fun runInBackground(block: () -> Unit) {
+        scope.launch(Dispatchers.IO) { block() }
+    }
+
+    /** Refreshes pinned widgets off the main thread, deduplicated against the last pushed snapshot. */
+    fun requestWidgetRefresh(force: Boolean = false) {
+        scope.launch(Dispatchers.Default) {
+            PinpointWidget.updateAll(this@PinpointApp, force = force)
         }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (PinpointWidget.hasActiveWidgetsCached()) PinpointWidget.updateAll(this)
+        if (PinpointWidget.hasActiveWidgetsCached()) requestWidgetRefresh(force = true)
+        PinpointTileService.requestSync(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        when (trimActionForLevel(level)) {
+            TrimAction.NONE -> Unit
+            TrimAction.TILES_ONLY -> if (tilesDelegate.isInitialized()) tiles.clearCache()
+            TrimAction.TILES_AND_ELEVATION -> {
+                if (tilesDelegate.isInitialized()) tiles.clearCache()
+                if (elevationDelegate.isInitialized()) elevation.clearMemory()
+            }
+        }
+    }
+
+    internal enum class TrimAction { NONE, TILES_ONLY, TILES_AND_ELEVATION }
+
+    internal companion object {
+        internal fun trimActionForLevel(level: Int): TrimAction = when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> TrimAction.TILES_AND_ELEVATION
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> TrimAction.TILES_ONLY
+            else -> TrimAction.NONE
+        }
     }
 }
 

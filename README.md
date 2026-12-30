@@ -54,7 +54,7 @@ to the wait at the bus stop. Set up a routine and it lives the whole day. There 
 
 - Tap to add stops, drag to move them, and snap them to roads and paths.
 - Play once, loop or ping-pong, scrub to any point along the route with a live map preview, inspect interactive elevation and speed profile charts, and see the distance, time left and arrival clock (ETA).
-- Import and export GPX, including recorded or fetched terrain elevation.
+- Import GPX, KML and GeoJSON, and export GPX, including recorded or fetched terrain elevation.
 
 **Let it run by itself**
 

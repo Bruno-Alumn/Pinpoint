@@ -183,5 +183,9 @@ class JoystickSpeedPresetsTest {
         // Quick suggestions filter out speeds already covered by presets.
         val withHatch = JoystickSpeedPresets.DEFAULTS + JoystickSpeedPreset("h", "Hatch", 9.5)
         assertTrue(JoystickSpeedPresets.availableSuggestions(withHatch).none { it.id == "hatch" })
+
+        // Extreme delta values (Int.MIN_VALUE / Int.MAX_VALUE) clamp cleanly without overflow or spin.
+        assertEquals(0.5, JoystickSpeedPresets.nudge(50.0, Int.MIN_VALUE, Units.METRIC), 0.0)
+        assertEquals(200.0, JoystickSpeedPresets.nudge(50.0, Int.MAX_VALUE, Units.METRIC), 0.0)
     }
 }

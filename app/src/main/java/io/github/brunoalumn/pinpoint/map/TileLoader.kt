@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import io.github.brunoalumn.pinpoint.net.Http
 import io.github.brunoalumn.pinpoint.net.HttpStatusException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -41,19 +42,41 @@ private sealed interface ShapeResult {
     data object Failed : ShapeResult
 }
 
+internal sealed interface TileRetryAction {
+    data object MarkMissing : TileRetryAction
+    data object GiveUp : TileRetryAction
+    data class Retry(val delayMs: Long) : TileRetryAction
+}
+
 /**
  * Finds tiles in memory, then on disk, then on the network. All state lives on the main thread;
  * only the blocking work leaves it.
  */
-class TileLoader(private val disk: DiskTileCache) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val diskWork = Dispatchers.IO.limitedParallelism(4)
-    private val netWork = Dispatchers.IO.limitedParallelism(6)
+class TileLoader(
+    private val disk: DiskTileCache,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val diskWork: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(4),
+    private val netWork: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(6),
+    private val paintWork: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(3),
+    private val fetchBytes: suspend (TileKey) -> ByteArray = { key ->
+        Http.getCancellable(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
+    },
+    private val paintTile: (Palette, VectorTile, TileKey) -> Bitmap? = { palette, tile, key ->
+        MapPainter(palette, tile, key).paint()
+    },
+    private val decodeBitmap: (ByteArray) -> Bitmap? = { bytes ->
+        try {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
+    },
+) {
+    private val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
 
     private val memory = object : LruCache<TileKey, Tile>(memoryBudgetKb()) {
         override fun sizeOf(key: TileKey, value: Tile) = value.bitmap.allocationByteCount / 1024 + 1
     }
-    private val paintWork = Dispatchers.Default.limitedParallelism(3)
     private val jobs = HashMap<TileKey, Job>()
 
     /** Decoded shapes, by path because the light and the dark map are painted from the same ones. */
@@ -62,7 +85,8 @@ class TileLoader(private val disk: DiskTileCache) {
     }
     private val flights = HashMap<String, Deferred<ShapeResult>>()
     private val refreshes = HashMap<String, Job>()
-    private val missing = HashSet<TileKey>()
+    private val missing = MissingTileCache()
+    private var lastWanted: List<TileKey> = emptyList()
 
     /** Goes up whenever a tile arrives, so a draw that reads it runs again. */
     var arrivals by mutableIntStateOf(0)
@@ -92,6 +116,22 @@ class TileLoader(private val disk: DiskTileCache) {
         arrivals++
     }
 
+    /** Cancels sleeping retry timers, clears cached 404s, and immediately retries the currently visible tiles. */
+    fun retryNow() {
+        val toCancel = ArrayList<Job>(jobs.size + flights.size).apply {
+            addAll(jobs.values)
+            addAll(flights.values)
+        }
+        jobs.clear()
+        flights.clear()
+        // Cancel only after clearing maps so synchronous Main.immediate finally blocks cannot race.
+        toCancel.forEach { it.cancel() }
+        missing.clear()
+        offline = false
+        arrivals++
+        if (lastWanted.isNotEmpty()) want(lastWanted)
+    }
+
     /** Clears in-memory tiles, decoded shapes, missing markers and in-flight work. */
     fun clearCache() {
         val toCancel = ArrayList<Job>(jobs.size + flights.size + refreshes.size).apply {
@@ -113,6 +153,7 @@ class TileLoader(private val disk: DiskTileCache) {
 
     /** Declares the tiles on screen, most wanted first. Work on anything else is dropped. */
     fun want(keys: List<TileKey>) {
+        lastWanted = keys
         val wanted = keys.toHashSet()
         val data = keys.mapTo(HashSet()) { it.data.path }
         val toCancel = ArrayList<Job>()
@@ -139,8 +180,8 @@ class TileLoader(private val disk: DiskTileCache) {
     private suspend fun load(key: TileKey) {
         val palette = key.source.palette ?: return loadPicture(key)
         when (val result = shapesOf(key.data)) {
-            is ShapeResult.Found -> deliver(key, withContext(paintWork) { MapPainter(palette, result.tile, key).paint() })
-            ShapeResult.NotFound -> missing += key
+            is ShapeResult.Found -> withContext(paintWork) { paintTile(palette, result.tile, key) }?.let { deliver(key, it) }
+            ShapeResult.NotFound -> missing.mark(key)
             ShapeResult.Failed -> Unit
         }
     }
@@ -159,7 +200,17 @@ class TileLoader(private val disk: DiskTileCache) {
     }
 
     private suspend fun fetchShapes(data: TileKey): ShapeResult {
-        val saved = withContext(diskWork) { disk.get(data.path)?.let { e -> decodeShapes(e.bytes)?.let { it to e.ageMs } } }
+        val saved = withContext(diskWork) {
+            disk.get(data.path)?.let { e ->
+                val decoded = decodeShapes(e.bytes)
+                if (decoded != null) {
+                    decoded to e.ageMs
+                } else {
+                    disk.remove(listOf(data.path))
+                    null
+                }
+            }
+        }
         if (saved != null) {
             // An old tile is good enough to look at while a newer one is stored for next time.
             if (saved.second >= FRESH_MS && data.path !in refreshes) {
@@ -167,7 +218,7 @@ class TileLoader(private val disk: DiskTileCache) {
                 job = scope.launch {
                     try {
                         withContext(netWork) {
-                            val bytes = Http.getCancellable(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
+                            val bytes = fetchBytes(data)
                             if (decodeShapes(bytes) != null) disk.put(data.path, bytes)
                         }
                     } catch (_: IOException) {
@@ -181,20 +232,32 @@ class TileLoader(private val disk: DiskTileCache) {
             return ShapeResult.Found(saved.first)
         }
         var attempt = 0
+        var corruptAttempts = 0
         while (true) {
             try {
                 val found = withContext(netWork) {
-                    val bytes = Http.getCancellable(data.source.url(data.z, data.x, data.y), timeoutMs = 12_000)
+                    val bytes = fetchBytes(data)
                     decodeShapes(bytes)?.also { disk.put(data.path, bytes) }
                 }
-                offline = false
-                return if (found != null) ShapeResult.Found(found) else ShapeResult.Failed
+                if (found != null) {
+                    offline = false
+                    return ShapeResult.Found(found)
+                }
+                if (++corruptAttempts >= MAX_CORRUPT_RETRIES) return ShapeResult.Failed
+                delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             } catch (e: HttpStatusException) {
-                if (e.code == 404) return ShapeResult.NotFound
+                when (val action = tileRetryAction(e.code, attempt, e.retryAfterMs)) {
+                    TileRetryAction.MarkMissing -> return ShapeResult.NotFound
+                    TileRetryAction.GiveUp -> return ShapeResult.Failed
+                    is TileRetryAction.Retry -> {
+                        if (e.code >= 500 || e.code == 408) offline = true
+                        delay(action.delayMs)
+                    }
+                }
             } catch (_: IOException) {
                 offline = true
+                delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             }
-            delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             attempt++
         }
     }
@@ -206,32 +269,56 @@ class TileLoader(private val disk: DiskTileCache) {
     }
 
     private suspend fun loadPicture(key: TileKey) {
-        val saved = withContext(diskWork) { disk.get(key.path)?.let { e -> decode(e.bytes)?.let { it to e.ageMs } } }
+        val saved = withContext(diskWork) {
+            disk.get(key.path)?.let { e ->
+                val decoded = decode(e.bytes)
+                if (decoded != null) {
+                    decoded to e.ageMs
+                } else {
+                    disk.remove(listOf(key.path))
+                    null
+                }
+            }
+        }
         if (saved != null) {
             deliver(key, saved.first)
             if (saved.second < FRESH_MS) return
         }
         var attempt = 0
+        var corruptAttempts = 0
         while (true) {
             try {
                 val bitmap = withContext(netWork) {
-                    val bytes = Http.getCancellable(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
+                    val bytes = fetchBytes(key)
                     decode(bytes)?.also { disk.put(key.path, bytes) }
                 }
-                offline = false
-                if (bitmap != null) deliver(key, bitmap)
-                break
-            } catch (e: HttpStatusException) {
-                if (e.code == 404) {
-                    missing += key
+                if (bitmap != null) {
+                    offline = false
+                    deliver(key, bitmap)
                     break
+                }
+                if (saved != null || ++corruptAttempts >= MAX_CORRUPT_RETRIES) break
+                delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
+            } catch (e: HttpStatusException) {
+                when (val action = tileRetryAction(e.code, attempt, e.retryAfterMs)) {
+                    TileRetryAction.MarkMissing -> {
+                        missing.mark(key)
+                        break
+                    }
+                    TileRetryAction.GiveUp -> break
+                    is TileRetryAction.Retry -> {
+                        if (e.code >= 500 || e.code == 408) offline = true
+                        // A stale tile on screen beats hammering a server that is not answering.
+                        if (saved != null) break
+                        delay(action.delayMs)
+                    }
                 }
             } catch (_: IOException) {
                 offline = true
+                // A stale tile on screen beats hammering a server that is not answering.
+                if (saved != null) break
+                delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             }
-            // A stale tile on screen beats hammering a server that is not answering.
-            if (saved != null) break
-            delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             attempt++
         }
     }
@@ -242,12 +329,72 @@ class TileLoader(private val disk: DiskTileCache) {
         arrivals++
     }
 
-    private fun decode(bytes: ByteArray): Bitmap? = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    private fun decode(bytes: ByteArray): Bitmap? = decodeBitmap(bytes)
 
-    private companion object {
+    internal companion object {
         const val FRESH_MS = 14L * 24 * 60 * 60 * 1000
+        const val MAX_CORRUPT_RETRIES = 3
+        const val MAX_RATE_LIMIT_MS = 60_000L
         val RETRY_MS = longArrayOf(2_000, 5_000, 12_000, 30_000)
+        val RATE_LIMIT_RETRY_MS = longArrayOf(5_000, 12_000, 25_000, 60_000)
+
+        /** Classifies an HTTP status (or null for IOException) into missing, permanent give-up, or bounded retry. */
+        fun tileRetryAction(httpCode: Int?, attempt: Int, retryAfterMs: Long? = null): TileRetryAction {
+            val safeAttempt = attempt.coerceAtLeast(0)
+            if (httpCode == null) {
+                return TileRetryAction.Retry(RETRY_MS[safeAttempt.coerceAtMost(RETRY_MS.lastIndex)])
+            }
+            return when {
+                httpCode == 404 || httpCode == 410 -> TileRetryAction.MarkMissing
+                httpCode == 429 -> {
+                    val base = RATE_LIMIT_RETRY_MS[safeAttempt.coerceAtMost(RATE_LIMIT_RETRY_MS.lastIndex)]
+                    val requested = retryAfterMs?.coerceAtLeast(0L) ?: 0L
+                    TileRetryAction.Retry(maxOf(base, requested).coerceAtMost(MAX_RATE_LIMIT_MS))
+                }
+                httpCode in 400..499 && httpCode != 408 -> TileRetryAction.GiveUp
+                else -> TileRetryAction.Retry(RETRY_MS[safeAttempt.coerceAtMost(RETRY_MS.lastIndex)])
+            }
+        }
 
         fun memoryBudgetKb() = (Runtime.getRuntime().maxMemory() / 1024 / 5).coerceAtMost(64 * 1024).toInt()
+    }
+}
+
+/**
+ * Bounded LRU + TTL cache for 404 tiles so multi-hour sessions never accumulate entries
+ * indefinitely and transient server 404 responses recover automatically.
+ */
+internal class MissingTileCache(
+    maxEntries: Int = MAX_MISSING,
+    private val ttlMs: Long = MISSING_TTL_MS,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+) {
+    private val capacity = maxEntries.coerceAtLeast(1)
+    private val entries = object : LinkedHashMap<TileKey, Long>(minOf(capacity, 64), 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<TileKey, Long>): Boolean = size > capacity
+    }
+
+    fun mark(key: TileKey) {
+        entries[key] = clockMs()
+    }
+
+    operator fun contains(key: TileKey): Boolean {
+        val markedAt = entries[key] ?: return false
+        if (clockMs() - markedAt >= ttlMs) {
+            entries.remove(key)
+            return false
+        }
+        return true
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+
+    val size: Int get() = entries.size
+
+    companion object {
+        const val MAX_MISSING = 512
+        const val MISSING_TTL_MS = 10L * 60L * 1000L
     }
 }

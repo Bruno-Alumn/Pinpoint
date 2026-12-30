@@ -93,12 +93,16 @@
         <LinearLayout
             android:id="@+id/widget_primary_pill"
             android:layout_width="wrap_content"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
+            android:minHeight="40dp"
             android:background="@drawable/widget_btn_primary"
+            android:contentDescription="@string/widget_teleport"
             android:gravity="center"
             android:orientation="horizontal"
             android:paddingStart="12dp"
-            android:paddingEnd="12dp">
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp">
 
             <ImageView
                 android:id="@+id/widget_primary_pill_icon"
@@ -161,6 +165,7 @@
         android:layout_width="match_parent"
         android:layout_height="4dp"
         android:layout_marginTop="8dp"
+        android:importantForAccessibility="no"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/widget_progress_active"
@@ -172,6 +177,7 @@
         android:layout_width="match_parent"
         android:layout_height="4dp"
         android:layout_marginTop="8dp"
+        android:importantForAccessibility="no"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/widget_progress_paused"
@@ -197,11 +203,14 @@
         <RelativeLayout
             android:id="@+id/widget_fav_0"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
+            android:minHeight="40dp"
             android:layout_weight="1"
             android:background="@drawable/widget_chip_bg"
             android:paddingStart="10dp"
-            android:paddingEnd="10dp">
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="6dp">
 
             <ImageView
                 android:id="@+id/widget_fav_icon_0"
@@ -230,12 +239,15 @@
         <RelativeLayout
             android:id="@+id/widget_fav_1"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
+            android:minHeight="40dp"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/widget_chip_bg"
             android:paddingStart="10dp"
-            android:paddingEnd="10dp">
+            android:paddingTop="6dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="6dp">
 
             <ImageView
                 android:id="@+id/widget_fav_icon_1"
@@ -264,12 +276,15 @@
         <RelativeLayout
             android:id="@+id/widget_fav_2"
             android:layout_width="0dp"
-            android:layout_height="40dp"
+            android:layout_height="wrap_content"
+            android:minHeight="40dp"
             android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/widget_chip_bg"
             android:paddingStart="10dp"
+            android:paddingTop="6dp"
             android:paddingEnd="10dp"
+            android:paddingBottom="6dp"
             android:visibility="gone">
 
             <ImageView

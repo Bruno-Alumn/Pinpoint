@@ -1,6 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
-import android.os.PowerManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -42,6 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -110,19 +112,43 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     SetupCard(vm.access, context, Modifier.padding(10.dp))
                 }
                 Line()
-                val power = remember { context.getSystemService(PowerManager::class.java) }
                 var overlay by remember { mutableStateOf(vm.access.canDrawOverlays()) }
-                var batteryFree by remember { mutableStateOf(power?.isIgnoringBatteryOptimizations(context.packageName) == true) }
+                var notificationsOk by remember { mutableStateOf(vm.access.canPostNotifications()) }
+                var exactAlarmsOk by remember { mutableStateOf(vm.access.canScheduleExactAlarms()) }
+                var batteryFree by remember { mutableStateOf(vm.access.isBatteryUnrestricted()) }
                 var widgetCount by remember { mutableIntStateOf(PinpointWidget.activeCount(context)) }
                 val widgetPinSupported = remember { PinpointWidget.isPinSupported(context) }
+                val hasScheduledRoutines = remember(library.routines) { library.routines.any { it.schedule?.on == true } }
                 LifecycleResumeEffect(Unit) {
                     overlay = vm.access.canDrawOverlays()
-                    batteryFree = power?.isIgnoringBatteryOptimizations(context.packageName) == true
+                    notificationsOk = vm.access.canPostNotifications()
+                    exactAlarmsOk = vm.access.canScheduleExactAlarms()
+                    batteryFree = vm.access.isBatteryUnrestricted()
                     widgetCount = PinpointWidget.activeCount(context)
                     onPauseOrDispose { }
                 }
                 StatusRow("Floating joystick", if (overlay) "Allowed over other apps" else "Needs \"Display over other apps\"", overlay) {
                     MockAccess.openOverlaySettings(context)
+                }
+                if (Build.VERSION.SDK_INT >= 33) {
+                    Line()
+                    StatusRow(
+                        "Notifications",
+                        if (notificationsOk) "Allowed for active mock status and alerts" else "Turn on so active mock status stays visible",
+                        notificationsOk,
+                    ) {
+                        MockAccess.openNotificationSettings(context)
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= 31 && hasScheduledRoutines) {
+                    Line()
+                    StatusRow(
+                        "Exact alarms",
+                        if (exactAlarmsOk) "Allowed for scheduled routines" else "Allow exact alarms so routines start on time",
+                        exactAlarmsOk,
+                    ) {
+                        MockAccess.openExactAlarmSettings(context)
+                    }
                 }
                 Line()
                 StatusRow(
@@ -347,7 +373,7 @@ private fun UpdateRow(vm: MainViewModel) {
 @Composable
 private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
     Text(
-        title, Modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp),
+        title, Modifier.padding(start = 4.dp, top = 22.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     SectionCard(content = content)
@@ -362,7 +388,7 @@ private fun TextRow(title: String, detail: String, onClick: (() -> Unit)? = null
         .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Column(Modifier.weight(1f).padding(end = 8.dp)) {
+    Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
         Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -382,7 +408,7 @@ private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () ->
 private fun SliderRow(title: String, value: Float, range: ClosedFloatingPointRange<Float>, show: (Float) -> String, onChange: (Float) -> Unit) {
     var live by remember(value) { mutableFloatStateOf(value) }
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)) {
-        Row {
+        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Text(show(live), style = MaterialTheme.typography.titleSmall.tabular)
         }

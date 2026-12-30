@@ -10,13 +10,19 @@ import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.map.OfflineMapCache
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -66,9 +72,23 @@ data class BackupDocument(
     val routes: List<SavedRoute> = emptyList(),
     val routines: List<Routine> = emptyList(),
     val settings: Settings? = null,
+    @Transient val skippedItems: Int = 0,
+    @Transient val skippedSettings: Int = 0,
 ) {
     val isEmpty: Boolean
         get() = favorites.isEmpty() && routes.isEmpty() && routines.isEmpty() && settings == null
+
+    val hasSkippedData: Boolean
+        get() = skippedItems > 0 || skippedSettings > 0
+
+    fun skippedSummary(): String? {
+        if (!hasSkippedData) return null
+        val parts = buildList {
+            if (skippedItems > 0) add("$skippedItems damaged ${plural(skippedItems, "item")}")
+            if (skippedSettings > 0) add("$skippedSettings invalid ${plural(skippedSettings, "setting")}")
+        }
+        return "Skipped ${parts.joinToString(" and ")} from this backup"
+    }
 }
 
 /** Snapshot of library and settings taken immediately before a restore, enabling one-tap undo. */
@@ -145,6 +165,12 @@ object PinpointBackup {
     const val FORMAT = "pinpoint-backup"
     const val CURRENT_VERSION = 1
     const val MAX_BYTES = 10 * 1024 * 1024
+    internal const val MAX_JSON_DEPTH = 64
+    internal const val MAX_FAVORITES = 2_000
+    internal const val MAX_ROUTES = 500
+    internal const val MAX_ROUTINES = 200
+    internal const val MAX_STEPS_PER_ROUTINE = 100
+    internal const val MAX_POINTS_PER_ROUTE = 100_000
 
     private const val SAME_PLACE_M = 5.0
     private val STILL_INTERVALS_MS = listOf(1000L, 2000L, 5000L)
@@ -203,15 +229,38 @@ object PinpointBackup {
 
     fun parse(input: InputStream): BackupDocument {
         val bytes = readBounded(input, MAX_BYTES)
-        return parse(String(bytes, StandardCharsets.UTF_8))
+        return parse(decodeText(bytes))
+    }
+
+    private fun decodeText(bytes: ByteArray): String {
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xEF &&
+            (bytes[1].toInt() and 0xFF) == 0xBB &&
+            (bytes[2].toInt() and 0xFF) == 0xBF
+        ) {
+            return String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
+        }
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) {
+                return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE)
+            }
+            if (b0 == 0xFE && b1 == 0xFF) {
+                return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
+            }
+        }
+        return String(bytes, StandardCharsets.UTF_8)
     }
 
     fun parse(raw: String): BackupDocument {
-        if (raw.toByteArray(StandardCharsets.UTF_8).size > MAX_BYTES) {
+        val cleanRaw = raw.removePrefix("\uFEFF")
+        if (cleanRaw.toByteArray(StandardCharsets.UTF_8).size > MAX_BYTES) {
             throw BackupException("Backup file is larger than 10 MB.")
         }
+        checkJsonDepth(cleanRaw, MAX_JSON_DEPTH)
         val root = try {
-            DECODE_JSON.parseToJsonElement(raw) as? JsonObject
+            DECODE_JSON.parseToJsonElement(cleanRaw) as? JsonObject
         } catch (e: SerializationException) {
             throw BackupException("This file is not a valid Pinpoint backup.", e)
         } catch (e: IllegalArgumentException) {
@@ -231,19 +280,122 @@ object PinpointBackup {
             throw BackupException("This backup needs a newer version of Pinpoint.")
         }
 
-        val decoded = try {
-            DECODE_JSON.decodeFromJsonElement(BackupDocument.serializer(), root)
-        } catch (e: SerializationException) {
-            throw BackupException("This backup file is damaged or incomplete.", e)
-        } catch (e: IllegalArgumentException) {
-            throw BackupException("This backup file is damaged or incomplete.", e)
-        }
-
+        val decoded = decodeDocumentResilient(root, version)
         val sanitized = sanitizeDocument(decoded)
         if (sanitized.isEmpty) {
             throw BackupException("This backup has nothing to restore.")
         }
         return sanitized
+    }
+
+    /**
+     * Decodes a backup root object item-by-item so a single corrupted favorite, route, or routine
+     * entry cannot discard the rest of a valid backup, tracking skipped counts for UI disclosure.
+     */
+    private fun decodeDocumentResilient(root: JsonObject, version: Int): BackupDocument {
+        val appVersion = (root["appVersion"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val exportedAt = (root["exportedAt"] as? JsonPrimitive)?.longOrNull ?: 0L
+        val (favorites, favSkipped) = decodeList(root["favorites"], Place.serializer())
+        val (routes, routeSkipped) = decodeList(root["routes"], SavedRoute.serializer())
+        val (routines, routineSkipped) = decodeList(root["routines"], Routine.serializer())
+        val settingsElement = root["settings"]
+        val (settings, settingsSkipped) = when {
+            settingsElement == null || settingsElement is JsonNull -> null to 0
+            settingsElement is JsonObject -> decodeSettingsResilient(settingsElement)
+            else -> null to 1
+        }
+        return BackupDocument(
+            format = FORMAT,
+            version = version,
+            appVersion = appVersion,
+            exportedAt = exportedAt,
+            favorites = favorites,
+            routes = routes,
+            routines = routines,
+            settings = settings,
+            skippedItems = favSkipped + routeSkipped + routineSkipped,
+            skippedSettings = settingsSkipped,
+        )
+    }
+
+    /**
+     * Decodes [obj] into [Settings]. If a single sub-field is corrupt (for example a malformed
+     * preset or linger block), strips only the failing keys so all other settings survive.
+     */
+    internal fun decodeSettingsResilient(obj: JsonObject): Pair<Settings?, Int> {
+        try {
+            return DECODE_JSON.decodeFromJsonElement(Settings.serializer(), obj) to 0
+        } catch (_: SerializationException) {
+            // Fall through to per-key salvage.
+        } catch (_: IllegalArgumentException) {
+            // Fall through to per-key salvage.
+        }
+        val validEntries = LinkedHashMap<String, JsonElement>(obj.size)
+        var droppedKeys = 0
+        for ((k, v) in obj) {
+            if (probeSettingsEntry(k, v) != null) validEntries[k] = v else droppedKeys++
+        }
+        if (validEntries.isEmpty()) return null to droppedKeys.coerceAtLeast(1)
+        val parsed = try {
+            DECODE_JSON.decodeFromJsonElement(Settings.serializer(), JsonObject(validEntries))
+        } catch (_: SerializationException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        return if (parsed != null) parsed to droppedKeys else null to obj.size.coerceAtLeast(1)
+    }
+
+    private fun probeSettingsEntry(key: String, value: JsonElement): Settings? = try {
+        DECODE_JSON.decodeFromJsonElement(Settings.serializer(), JsonObject(mapOf(key to value)))
+    } catch (_: SerializationException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    private fun <T> decodeList(element: JsonElement?, serializer: KSerializer<T>): Pair<List<T>, Int> {
+        if (element == null || element is JsonNull) return emptyList<T>() to 0
+        val array = element as? JsonArray ?: return emptyList<T>() to 1
+        val out = ArrayList<T>(array.size)
+        var skipped = 0
+        for (item in array) {
+            try {
+                out += DECODE_JSON.decodeFromJsonElement(serializer, item)
+            } catch (_: SerializationException) {
+                // Skip damaged individual record rather than failing the whole backup.
+                skipped++
+            } catch (_: IllegalArgumentException) {
+                // Skip damaged individual record rather than failing the whole backup.
+                skipped++
+            }
+        }
+        return out to skipped
+    }
+
+    /** Linear O(N) nesting guard to prevent StackOverflowError in recursive JSON parsing. */
+    private fun checkJsonDepth(raw: String, maxDepth: Int) {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in raw.indices) {
+            val c = raw[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (c == '\\') {
+                    escaped = true
+                } else if (c == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (c) {
+                '"' -> inString = true
+                '{', '[' -> if (++depth > maxDepth) throw BackupException("This file is not a valid Pinpoint backup.")
+                '}', ']' -> if (depth > 0) depth--
+            }
+        }
     }
 
     fun plan(
@@ -272,12 +424,10 @@ object PinpointBackup {
             when (mode) {
                 BackupMode.MERGE -> {
                     val merged = favorites.toMutableList()
+                    val index = PlaceIndex(merged)
                     val usedIds = merged.mapTo(HashSet()) { it.id }
                     for (incoming in backup.favorites) {
-                        val matchIdx = merged.indexOfFirst { existing ->
-                            (incoming.id.isNotEmpty() && existing.id == incoming.id) ||
-                                samePlace(existing.at, incoming.at)
-                        }
+                        val matchIdx = index.findFirstMatch(incoming.at)
                         if (matchIdx >= 0) {
                             val existing = merged[matchIdx]
                             val combinedTags = LibraryFilter.normalizeTags(existing.tags + incoming.tags)
@@ -293,7 +443,9 @@ object PinpointBackup {
                             }
                         } else {
                             val id = uniqueId(incoming.id, usedIds, newId)
+                            val nextIdx = merged.size
                             merged += incoming.copy(id = id)
+                            index.add(nextIdx, incoming.at)
                             favoritesAdded++
                         }
                     }
@@ -312,12 +464,9 @@ object PinpointBackup {
                 BackupMode.MERGE -> {
                     val merged = routes.toMutableList()
                     val usedIds = merged.mapTo(HashSet()) { it.id }
+                    val existingPaths = merged.mapTo(HashSet()) { it.path }
                     for (incoming in backup.routes) {
-                        val exists = merged.any { existing ->
-                            (incoming.id.isNotEmpty() && existing.id == incoming.id) ||
-                                existing.path == incoming.path
-                        }
-                        if (!exists) {
+                        if (existingPaths.add(incoming.path)) {
                             val id = uniqueId(incoming.id, usedIds, newId)
                             merged += incoming.copy(id = id)
                             routesAdded++
@@ -339,10 +488,7 @@ object PinpointBackup {
                     val merged = routines.toMutableList()
                     val usedIds = merged.mapTo(HashSet()) { it.id }
                     for (incoming in backup.routines) {
-                        val exists = merged.any { existing ->
-                            (incoming.id.isNotEmpty() && existing.id == incoming.id) ||
-                                sameRoutineContent(existing, incoming)
-                        }
+                        val exists = merged.any { existing -> sameRoutineContent(existing, incoming) }
                         if (!exists) {
                             val id = uniqueId(incoming.id, usedIds, newId)
                             merged += incoming.copy(id = id)
@@ -415,7 +561,8 @@ object PinpointBackup {
         try {
             while (true) {
                 val read = input.read(buf)
-                if (read <= 0) break
+                if (read < 0) break
+                if (read == 0) continue
                 total += read
                 if (total > maxBytes) throw BackupException("Backup file is larger than 10 MB.")
                 out.write(buf, 0, read)
@@ -429,9 +576,22 @@ object PinpointBackup {
     }
 
     private fun sanitizeDocument(doc: BackupDocument): BackupDocument {
-        val favorites = deduplicateFavorites(doc.favorites.mapNotNull(::sanitizePlace))
-        val routes = deduplicateRoutes(doc.routes.mapNotNull(::sanitizeRoute))
-        val routines = deduplicateRoutines(doc.routines.mapNotNull(::sanitizeRoutine))
+        val rawFavs = doc.favorites.take(MAX_FAVORITES)
+        val rawRoutes = doc.routes.take(MAX_ROUTES)
+        val rawRoutines = doc.routines.take(MAX_ROUTINES)
+        val cappedDropped = (doc.favorites.size - rawFavs.size) +
+            (doc.routes.size - rawRoutes.size) +
+            (doc.routines.size - rawRoutines.size)
+        val validFavs = rawFavs.mapNotNull(::sanitizePlace)
+        val validRoutes = rawRoutes.mapNotNull(::sanitizeRoute)
+        val validRoutines = rawRoutines.mapNotNull(::sanitizeRoutine)
+        val sanitizedDropped = cappedDropped +
+            (rawFavs.size - validFavs.size) +
+            (rawRoutes.size - validRoutes.size) +
+            (rawRoutines.size - validRoutines.size)
+        val favorites = deduplicateFavorites(validFavs)
+        val routes = deduplicateRoutes(validRoutes)
+        val routines = deduplicateRoutines(validRoutines)
         return doc.copy(
             appVersion = doc.appVersion.trim().take(32),
             exportedAt = doc.exportedAt.coerceAtLeast(0L),
@@ -439,6 +599,7 @@ object PinpointBackup {
             routes = routes,
             routines = routines,
             settings = doc.settings?.let(::sanitizeSettings),
+            skippedItems = doc.skippedItems + sanitizedDropped,
         )
     }
 
@@ -447,6 +608,7 @@ object PinpointBackup {
         return place.copy(
             id = place.id.trim().take(80),
             name = cleanName(place.name),
+            at = LatLng(normZero(place.at.lat), normZero(place.at.lng)),
             savedAt = place.savedAt.coerceAtLeast(0L),
             tags = LibraryFilter.normalizeTags(place.tags),
         )
@@ -454,17 +616,20 @@ object PinpointBackup {
 
     private fun sanitizeRoutePoint(point: RoutePoint): RoutePoint? {
         if (!Geo.isValid(point.lat, point.lng)) return null
-        val ele = point.ele?.takeIf { it.isFinite() }?.coerceIn(LocationFuzz.MIN_ALTITUDE_M, LocationFuzz.MAX_ALTITUDE_M)
+        val ele = point.ele?.takeIf { it.isFinite() }?.coerceIn(LocationFuzz.MIN_ALTITUDE_M, LocationFuzz.MAX_ALTITUDE_M)?.let(::normZero)
         val name = point.name?.trim()?.replace(Regex("\\s+"), " ")?.take(80)?.ifEmpty { null }
-        return point.copy(ele = ele, name = name)
+        return point.copy(lat = normZero(point.lat), lng = normZero(point.lng), ele = ele, name = name)
     }
 
+    private fun normZero(v: Double): Double = if (v == 0.0) 0.0 else v
+
     private fun sanitizeRoute(route: SavedRoute): SavedRoute? {
+        if (route.path.size > MAX_POINTS_PER_ROUTE) return null
         val path = route.path.mapNotNull(::sanitizeRoutePoint)
         if (path.size < 2) return null
-        val stops = route.stops.mapNotNull(::sanitizeRoutePoint)
-        val track = route.track.mapNotNull(::sanitizeRoutePoint)
-        val speed = if (route.speedKmh.isFinite()) route.speedKmh.coerceIn(1.0, 200.0) else 5.0
+        val stops = route.stops.take(MAX_POINTS_PER_ROUTE).mapNotNull(::sanitizeRoutePoint)
+        val track = route.track.take(MAX_POINTS_PER_ROUTE).mapNotNull(::sanitizeRoutePoint)
+        val speed = if (route.speedKmh.isFinite()) route.speedKmh.coerceIn(0.5, 300.0) else 5.0
         val trip = route.trip?.takeIf { isValidTrip(it, path) }
         return route.copy(
             id = route.id.trim().take(80),
@@ -486,13 +651,14 @@ object PinpointBackup {
     }
 
     private fun sanitizeRoutine(routine: Routine): Routine? {
-        val steps = routine.steps.mapNotNull(::sanitizeStep)
+        val steps = routine.steps.take(MAX_STEPS_PER_ROUTINE).mapNotNull(::sanitizeStep)
         if (steps.isEmpty()) return null
         val schedule = routine.schedule?.let { s ->
+            val validDays = s.days.filterTo(HashSet()) { it in 1..7 }
             Schedule(
                 minute = Math.floorMod(s.minute, 24 * 60),
-                days = s.days.filterTo(HashSet()) { it in 1..7 },
-                on = s.on,
+                days = validDays,
+                on = s.on && validDays.isNotEmpty(),
             )
         }
         return routine.copy(
@@ -510,50 +676,123 @@ object PinpointBackup {
         return step.copy(
             place = place,
             route = route,
-            minutes = step.minutes.coerceIn(0, 24 * 60),
+            minutes = step.minutes.coerceIn(0, Step.MAX_STAY_MINUTES),
             until = step.until?.let { Math.floorMod(it, 24 * 60) },
             hint = null,
         )
     }
 
-    fun sanitizeSettings(settings: Settings): Settings = settings.copy(
-        accuracyM = LocationFuzz.clampAccuracy(settings.accuracyM),
-        altitudeM = LocationFuzz.clampAltitude(settings.altitudeM),
-        stillIntervalMs = STILL_INTERVALS_MS.minBy { abs(it - settings.stillIntervalMs) },
-        movingIntervalMs = MOVING_INTERVALS_MS.minBy { abs(it - settings.movingIntervalMs) },
-        mapCacheLimitMb = OfflineMapCache.CACHE_LIMIT_OPTIONS_MB.minBy { abs(it - OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)) },
-        joystickPresets = JoystickSpeedPresets.sanitize(settings.joystickPresets),
-        linger = settings.linger.sanitized(),
-    )
+    fun sanitizeSettings(settings: Settings): Settings {
+        val still = settings.stillIntervalMs.coerceIn(0L, 60_000L)
+        val moving = settings.movingIntervalMs.coerceIn(0L, 60_000L)
+        return settings.copy(
+            accuracyM = LocationFuzz.clampAccuracy(settings.accuracyM),
+            altitudeM = LocationFuzz.clampAltitude(settings.altitudeM),
+            stillIntervalMs = STILL_INTERVALS_MS.minBy { abs(it - still) },
+            movingIntervalMs = MOVING_INTERVALS_MS.minBy { abs(it - moving) },
+            mapCacheLimitMb = OfflineMapCache.CACHE_LIMIT_OPTIONS_MB.minBy { abs(it - OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)) },
+            joystickPresets = JoystickSpeedPresets.sanitize(settings.joystickPresets),
+            linger = settings.linger.sanitized(),
+        )
+    }
 
     private fun deduplicateFavorites(places: List<Place>): List<Place> {
         val out = mutableListOf<Place>()
+        val index = PlaceIndex(out)
+        val seenIds = HashSet<String>(places.size)
         for (p in places) {
-            val match = out.indexOfFirst { (p.id.isNotEmpty() && it.id == p.id) || samePlace(it.at, p.at) }
+            val match = index.findFirstMatch(p.at)
             if (match >= 0) {
                 val prev = out[match]
                 out[match] = prev.copy(tags = LibraryFilter.normalizeTags(prev.tags + p.tags))
             } else {
-                out += p
+                val unique = if (p.id.isNotEmpty() && !seenIds.add(p.id)) p.copy(id = "") else p
+                val nextIdx = out.size
+                out += unique
+                index.add(nextIdx, unique.at)
             }
         }
         return out
     }
 
+    /** O(1) spatial lookup matching [samePlace] across the globe, including ±180° antimeridian and polar caps. */
+    private class PlaceIndex(private val places: List<Place>) {
+        private val cells = HashMap<Long, MutableList<Int>>(places.size.coerceAtLeast(16))
+        private val polar = ArrayList<Int>()
+
+        init {
+            for (i in places.indices) add(i, places[i].at)
+        }
+
+        fun add(index: Int, at: LatLng) {
+            if (abs(at.lat) > POLAR_LAT_CUTOFF) {
+                polar += index
+                return
+            }
+            val key = cellKey(latCell(at.lat), lngCell(at.lng))
+            cells.getOrPut(key) { ArrayList(2) }.add(index)
+        }
+
+        fun findFirstMatch(at: LatLng): Int {
+            var best = Int.MAX_VALUE
+            if (abs(at.lat) > POLAR_LAT_CUTOFF - LAT_CELL_DEG) {
+                for (idx in polar) {
+                    if (idx < best && samePlace(places[idx].at, at)) best = idx
+                }
+            }
+            if (abs(at.lat) <= POLAR_LAT_CUTOFF + LAT_CELL_DEG) {
+                val cLat = latCell(at.lat)
+                val cLng = lngCell(at.lng)
+                for (dLat in -1..1) {
+                    val nLat = cLat + dLat
+                    for (dLng in -1..1) {
+                        val nLng = Math.floorMod(cLng + dLng, LNG_CELL_COUNT)
+                        val bucket = cells[cellKey(nLat, nLng)] ?: continue
+                        for (idx in bucket) {
+                            if (idx < best && samePlace(places[idx].at, at)) best = idx
+                        }
+                    }
+                }
+            }
+            return if (best == Int.MAX_VALUE) -1 else best
+        }
+
+        private fun latCell(lat: Double): Int = kotlin.math.floor(lat / LAT_CELL_DEG).toInt()
+        private fun lngCell(lng: Double): Int =
+            Math.floorMod(kotlin.math.floor((Geo.normalizeLng(lng) + 180.0) / LNG_CELL_DEG).toInt(), LNG_CELL_COUNT)
+        private fun cellKey(latCell: Int, lngCell: Int): Long =
+            (latCell.toLong() shl 32) or (lngCell.toLong() and 0xFFFFFFFFL)
+
+        companion object {
+            private const val LAT_CELL_DEG = 0.0001
+            private const val LNG_CELL_DEG = 0.001
+            private const val LNG_CELL_COUNT = 360_000
+            private const val POLAR_LAT_CUTOFF = 85.0
+        }
+    }
+
     private fun deduplicateRoutes(routes: List<SavedRoute>): List<SavedRoute> {
         val out = mutableListOf<SavedRoute>()
+        val seenPaths = HashSet<List<RoutePoint>>(routes.size)
+        val seenIds = HashSet<String>(routes.size)
         for (r in routes) {
-            val dup = out.any { (r.id.isNotEmpty() && it.id == r.id) || it.path == r.path }
-            if (!dup) out += r
+            if (seenPaths.add(r.path)) {
+                val unique = if (r.id.isNotEmpty() && !seenIds.add(r.id)) r.copy(id = "") else r
+                out += unique
+            }
         }
         return out
     }
 
     private fun deduplicateRoutines(routines: List<Routine>): List<Routine> {
         val out = mutableListOf<Routine>()
+        val seenIds = HashSet<String>(routines.size)
         for (r in routines) {
-            val dup = out.any { (r.id.isNotEmpty() && it.id == r.id) || sameRoutineContent(it, r) }
-            if (!dup) out += r
+            val dup = out.any { sameRoutineContent(it, r) }
+            if (!dup) {
+                val unique = if (r.id.isNotEmpty() && !seenIds.add(r.id)) r.copy(id = "") else r
+                out += unique
+            }
         }
         return out
     }
@@ -561,7 +800,8 @@ object PinpointBackup {
     private fun sameRoutineContent(a: Routine, b: Routine): Boolean =
         a.name == b.name && a.steps == b.steps && a.atEnd == b.atEnd && a.schedule == b.schedule
 
-    private fun samePlace(a: LatLng, b: LatLng): Boolean = Geo.distance(a, b) <= SAME_PLACE_M
+    private fun samePlace(a: LatLng, b: LatLng): Boolean =
+        abs(a.lat - b.lat) <= 0.0001 && Geo.distance(a, b) <= SAME_PLACE_M
 
     private fun isPlaceholderName(name: String): Boolean =
         name.equals("Unnamed", ignoreCase = true) || name.equals("Dropped pin", ignoreCase = true)
@@ -570,10 +810,15 @@ object PinpointBackup {
         name.trim().replace(Regex("\\s+"), " ").take(80).ifEmpty { "Unnamed" }
 
     private fun uniqueId(preferred: String, used: MutableSet<String>, newId: () -> String): String {
-        if (preferred.isNotEmpty() && used.add(preferred)) return preferred
-        while (true) {
-            val candidate = newId()
+        val trimmed = preferred.trim()
+        if (trimmed.isNotEmpty() && used.add(trimmed)) return trimmed
+        repeat(64) {
+            val candidate = newId().trim()
             if (candidate.isNotEmpty() && used.add(candidate)) return candidate
+        }
+        while (true) {
+            val fallback = UUID.randomUUID().toString()
+            if (used.add(fallback)) return fallback
         }
     }
 }

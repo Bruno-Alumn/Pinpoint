@@ -1,6 +1,11 @@
 package io.github.brunoalumn.pinpoint.data
 
+import io.github.brunoalumn.pinpoint.auto.Routine
+import io.github.brunoalumn.pinpoint.auto.RoutineRun
+import io.github.brunoalumn.pinpoint.auto.Schedule
+import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.RoutePoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -151,5 +156,457 @@ class DataStoreAndCacheTest {
         assertEquals(1200L, cache.sizeBytes)
         cache.setMaxBytes(700L)
         assertTrue(cache.sizeBytes <= 700L)
+    }
+
+    @Test fun `disk tile cache clearPrefixes handles concurrent puts without negative size`() {
+        val dir = folder.newFolder("tiles_prefixes")
+        val cache = DiskTileCache(dir, maxBytes = 4096)
+        val pool = Executors.newFixedThreadPool(3)
+        try {
+            val latch = CountDownLatch(3)
+            repeat(2) { w ->
+                pool.execute {
+                    try {
+                        repeat(30) { i ->
+                            cache.put("clean/$w/$i", ByteArray(32) { i.toByte() })
+                            cache.put("topo/$w/$i", ByteArray(32) { i.toByte() })
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            pool.execute {
+                try {
+                    repeat(15) {
+                        cache.clearPrefixes(setOf("clean"))
+                        Thread.yield()
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            assertTrue(cache.sizeBytes >= 0L)
+            cache.clearPrefixes(setOf("clean", "topo"))
+            assertEquals(0L, cache.sizeBytes)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun `disk tile cache rejects unsafe keys and zero-byte tiles and evicts over-budget on startup`() {
+        val dir = folder.newFolder("tiles_hardening")
+        val cache = DiskTileCache(dir, maxBytes = 400)
+
+        // Path traversal and empty keys/values are rejected safely.
+        cache.put("../escape", ByteArray(20) { 1 })
+        cache.put("/abs/tile", ByteArray(20) { 1 })
+        cache.put("clean/../bad", ByteArray(20) { 1 })
+        cache.put("clean/1/0/0", ByteArray(0))
+        assertEquals(0L, cache.sizeBytes)
+        assertNull(cache.get("../escape"))
+        assertFalse(cache.contains("clean/1/0/0"))
+
+        // Populate 300 bytes + a 0-byte corrupt file on disk, then reopen with a tighter 150-byte cap.
+        cache.put("clean/1/0/0", ByteArray(100) { 1 })
+        cache.put("clean/1/0/1", ByteArray(100) { 2 })
+        cache.put("clean/1/0/2", ByteArray(100) { 3 })
+        val zeroByte = File(dir, "clean/1/0/corrupt").apply { parentFile?.mkdirs(); writeBytes(ByteArray(0)) }
+
+        val reopened = DiskTileCache(dir, maxBytes = 150)
+        assertTrue("startup must evict down to limit (got ${reopened.sizeBytes})", reopened.sizeBytes <= 150L)
+        assertFalse("0-byte corrupt tile must be deleted on startup", zeroByte.exists())
+
+        // If a cached tile becomes 0-byte externally, get() purges it and returns null.
+        val survivor = listOf("clean/1/0/0", "clean/1/0/1", "clean/1/0/2").first { reopened.contains(it) }
+        File(dir, survivor).writeBytes(ByteArray(0))
+        assertNull(reopened.get(survivor))
+        assertFalse(reopened.contains(survivor))
+        assertEquals(0L, reopened.sizeBytes)
+    }
+
+    @Test fun `library filter scales cleanly across 1000 favorites for names, tags and coordinates`() {
+        val favorites = (0 until 1_000).map { i ->
+            val tags = when (i % 4) {
+                0 -> listOf("Home", "Favorite")
+                1 -> listOf("Work")
+                2 -> listOf("Coffee", "Food")
+                else -> emptyList()
+            }
+            Place("id$i", "Spot Number $i", LatLng(40.0 + i * 0.001, -3.0 - i * 0.001), savedAt = i.toLong(), tags = tags)
+        }
+
+        val byName = LibraryFilter.filterFavorites(favorites, "number 999")
+        assertEquals(listOf("id999"), byName.map { it.id })
+
+        val byHashTag = LibraryFilter.filterFavorites(favorites, "#work")
+        assertEquals(250, byHashTag.size)
+
+        val byCoord = LibraryFilter.filterFavorites(favorites, "40.50000")
+        assertEquals(listOf("id500"), byCoord.map { it.id })
+
+        val untagged = LibraryFilter.filterFavorites(favorites, "", FavoriteTagFilter.Untagged)
+        assertEquals(250, untagged.size)
+    }
+
+    @Test fun `atomic undo helpers restore exact positions, tags, schedules and dedupe re-saved twins`() {
+        var now = 100L
+        var ids = 0
+        val store = PinpointStore(folder.root, { it.run() }, { now++ }, { "u${ids++}" })
+        val madrid = LatLng(40.4168, -3.7038)
+        val paris = LatLng(48.8566, 2.3522)
+        val tokyo = LatLng(35.6762, 139.6503)
+
+        // Favorite atomic delete + co-located re-save + Undo deduplicates and restores tags/index.
+        val first = store.addFavorite("Madrid", madrid, listOf("Work", "Spain"))
+        store.addFavorite("Paris", paris)
+        val removedFav = store.removeFavoriteForUndo(first.id)!!
+        assertEquals(1, removedFav.index)
+        store.addFavorite("Dropped pin", madrid)
+        store.restoreFavorite(removedFav.item, removedFav.index)
+        store.restoreFavorite(removedFav.item, 0) // Idempotent repeat
+        assertEquals(listOf("Paris", "Madrid"), store.library.value.favorites.map { it.name })
+        assertEquals(listOf("Work", "Spain"), store.library.value.favorites[1].tags)
+
+        // Route atomic delete + same-path re-save + Undo deduplicates and restores index.
+        val path = listOf(RoutePoint(madrid.lat, madrid.lng), RoutePoint(paris.lat, paris.lng))
+        val r1 = store.saveRoute(SavedRoute("", "Commute", path = path))
+        store.saveRoute(SavedRoute("", "Other", path = listOf(RoutePoint(tokyo.lat, tokyo.lng), RoutePoint(paris.lat, paris.lng))))
+        val removedRoute = store.removeRouteForUndo(r1.id)!!
+        assertEquals(1, removedRoute.index)
+        store.saveRoute(SavedRoute("", "Duplicate", path = path))
+        store.restoreRoute(removedRoute.item, removedRoute.index)
+        assertEquals(listOf("Other", "Commute"), store.library.value.routes.map { it.name })
+
+        // Routine atomic delete + Undo preserves schedule and index.
+        val sched = Schedule(minute = 8 * 60 + 30, days = setOf(1, 3, 5), on = true)
+        val rt1 = store.saveRoutine(Routine("", "Weekday", steps = listOf(Step(place = first)), schedule = sched))
+        store.saveRoutine(Routine("", "Weekend", steps = listOf(Step(place = first))))
+        val removedRoutine = store.removeRoutineForUndo(rt1.id)!!
+        assertEquals(0, removedRoutine.index)
+        store.restoreRoutine(removedRoutine.item, removedRoutine.index)
+        assertEquals(listOf("Weekday", "Weekend"), store.library.value.routines.map { it.name })
+        assertEquals(sched, store.library.value.routines[0].schedule)
+
+        // Single history delete + Undo restores exact index and dedupes re-recorded twins.
+        store.recordPlace("Tokyo", tokyo)
+        store.recordPlace("Paris", paris)
+        store.recordPlace("Madrid", madrid)
+        val targetHist = store.library.value.history[1] // Paris
+        val removedHist = store.removeHistoryForUndo(targetHist.id)!!
+        assertEquals(1, removedHist.index)
+        store.recordPlace("Paris newer", paris)
+        store.restoreHistoryEntry(removedHist.item, removedHist.index)
+        assertEquals(listOf("Madrid", "Paris", "Tokyo"), store.library.value.history.map { it.name })
+    }
+
+    @Test fun `pinpoint store persists lastPaused without redundant disk flushes`() {
+        val queued = ArrayList<Runnable>()
+        val store = PinpointStore(folder.root, { r -> queued += r })
+        assertFalse(store.prefs.value.lastPaused)
+
+        // Setting same value is a no-op (zero disk flush).
+        store.setLastPaused(false)
+        assertEquals(0, queued.size)
+
+        store.setLastPaused(true)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertTrue(PinpointStore(folder.root, { it.run() }).prefs.value.lastPaused)
+
+        store.setLastPaused(true)
+        assertEquals(0, queued.size)
+
+        store.setLastPaused(false)
+        assertEquals(1, queued.size)
+        queued.removeAt(0).run()
+        assertFalse(PinpointStore(folder.root, { it.run() }).prefs.value.lastPaused)
+    }
+
+    @Test fun `pinpoint store salvages schema-drifted library, cleans orphan tmp and guards NaN or blank ids`() {
+        val dir = folder.newFolder("salvage")
+        val orphanTmp = File(dir, "library.json.tmp").apply { writeText("half-written") }
+        File(dir, "library.json").writeText(
+            """
+            {
+              "favorites": [
+                {"id": "ok1", "name": "Madrid", "at": {"lat": 40.4168, "lng": -3.7038}, "savedAt": 100, "tags": ["Home"]},
+                {"id": "broken", "name": null, "at": {}},
+                {"id": "badCoord", "name": "Mars", "at": {"lat": 999.0, "lng": 0.0}}
+              ],
+              "routes": [
+                {"id": "r1", "name": "Walk", "path": [{"lat": 40.0, "lng": -3.0}, {"lat": 40.01, "lng": -3.01}]},
+                {"id": "rBad", "name": "Broken"}
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        val store = PinpointStore(dir, { it.run() })
+        assertFalse("orphan .tmp must be cleaned on startup", orphanTmp.exists())
+        assertTrue("original damaged file preserved for rescue", File(dir, "library.json.damaged").exists())
+        assertEquals(listOf("Madrid"), store.library.value.favorites.map { it.name })
+        assertEquals(listOf("Walk"), store.library.value.routes.map { it.name })
+
+        // Invalid NaN/out-of-range mutations are safely ignored and NaN settings never crash save().
+        store.addFavorite("Bad", LatLng(Double.NaN, 0.0))
+        store.recordPlace("Bad", LatLng(95.0, 0.0))
+        assertEquals(1, store.library.value.favorites.size)
+        assertTrue(store.library.value.history.isEmpty())
+        store.updateSettings { it.copy(accuracyM = Double.NaN) }
+        assertFalse("failed serialization must clean temp file", File(dir, "prefs.json.tmp").exists())
+        store.updateSettings { it.copy(accuracyM = 12.0) }
+
+        // Whitespace routine ID is trimmed and replaced with a fresh generated ID.
+        val savedRt = store.saveRoutine(Routine("   ", "Trimmed", steps = listOf(Step(place = store.library.value.favorites.first()))))
+        assertTrue(savedRt.id.isNotBlank())
+
+        // Reopen cleanly from the repaired library.json.
+        val reopened = PinpointStore(dir, { it.run() })
+        assertEquals(listOf("Madrid"), reopened.library.value.favorites.map { it.name })
+        assertEquals(12.0, reopened.prefs.value.settings.accuracyM, 0.0)
+    }
+
+    @Test fun `disk tile cache concurrent put and setMaxBytes shrink strictly honors budget`() {
+        val dir = folder.newFolder("tiles_shrink_race")
+        val cache = DiskTileCache(dir, maxBytes = 1_000L)
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val latch = CountDownLatch(4)
+            repeat(3) { w ->
+                pool.execute {
+                    try {
+                        repeat(40) { i ->
+                            cache.put("clean/$w/$i", ByteArray(250) { i.toByte() })
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            pool.execute {
+                try {
+                    repeat(20) { i ->
+                        cache.setMaxBytes(if (i % 2 == 0) 150L else 600L)
+                        Thread.yield()
+                    }
+                    cache.setMaxBytes(150L)
+                } finally {
+                    latch.countDown()
+                }
+            }
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            assertTrue(
+                "sizeBytes (${cache.sizeBytes}) must never exceed maxBytes (${cache.maxBytes})",
+                cache.sizeBytes <= cache.maxBytes,
+            )
+            cache.clear()
+            assertEquals(0L, cache.sizeBytes)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun `pinpoint store salvages prefs on corrupt field and coerces future enum values in offlineRegions`() {
+        val dir = folder.newFolder("prefs_salvage")
+        File(dir, "prefs.json").writeText(
+            """
+            {
+              "settings": {
+                "theme": "DARK",
+                "units": "IMPERIAL",
+                "accuracyM": 18.0,
+                "commands": true,
+                "corruptField": {"bad": [1,2]}
+              },
+              "lastPlace": {"id": "last", "name": "Donostia", "at": {"lat": 43.3183, "lng": -1.9812}},
+              "lastPaused": true,
+              "camera": "not-an-object",
+              "offlineRegions": [
+                {
+                  "id": "reg1",
+                  "name": "Bay",
+                  "layer": "FUTURE_LAYER",
+                  "detail": "ULTRA_8K",
+                  "bounds": {"leftX": 0.49, "topY": 0.36, "rightX": 0.50, "bottomY": 0.37, "center": {"lat": 43.3183, "lng": -1.9812}, "zoom": 13.0},
+                  "minZoom": 10,
+                  "maxZoom": 14,
+                  "tileCount": 20,
+                  "bytes": 50000,
+                  "savedAt": 1000
+                },
+                {"id": "brokenRegion", "bounds": "bad"}
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        val store = PinpointStore(dir, { it.run() })
+        assertTrue("damaged prefs.json should be quarantined for rescue", File(dir, "prefs.json.damaged").exists())
+        val prefs = store.prefs.value
+        assertEquals(ThemeMode.DARK, prefs.settings.theme)
+        assertEquals(Units.IMPERIAL, prefs.settings.units)
+        assertEquals(18.0, prefs.settings.accuracyM, 0.0)
+        assertTrue(prefs.settings.commands)
+        assertEquals("Donostia", prefs.lastPlace?.name)
+        assertTrue(prefs.lastPaused)
+        assertNull(prefs.camera)
+        assertEquals(1, prefs.offlineRegions.size)
+        assertEquals(MapLayer.STANDARD, prefs.offlineRegions.single().layer)
+        assertEquals(OfflineDetail.STREETS, prefs.offlineRegions.single().detail)
+
+        // Repaired prefs.json reloads cleanly on next startup.
+        val reopened = PinpointStore(dir, { it.run() })
+        assertEquals(ThemeMode.DARK, reopened.prefs.value.settings.theme)
+        assertEquals("Donostia", reopened.prefs.value.lastPlace?.name)
+        assertEquals(1, reopened.prefs.value.offlineRegions.size)
+    }
+
+    @Test fun `disk tile cache cold-start put on full directory never evicts newly written tile`() {
+        val dir = folder.newFolder("cold_full_put")
+        // Pre-populate 4 tiles (400 bytes each = 1,600 bytes) with a future mtime so a cold put() loses mtime ties.
+        val futureTime = System.currentTimeMillis() + 60_000L
+        val sub = File(dir, "clean/10").apply { mkdirs() }
+        for (i in 0 until 4) {
+            val f = File(sub, "$i.png")
+            f.writeBytes(ByteArray(400) { i.toByte() })
+            f.setLastModified(futureTime)
+        }
+
+        // Open a brand-new cold cache (loaded = false) with a 1,000-byte budget and immediately put() a new 400-byte tile.
+        val cache = DiskTileCache(dir, maxBytes = 1_000L)
+        val freshBytes = ByteArray(400) { 0x7A }
+        cache.put("clean/10/fresh.png", freshBytes)
+
+        val got = cache.get("clean/10/fresh.png")
+        assertNotNull("newly written tile must survive cold-start eviction", got)
+        assertEquals(400, got!!.bytes.size)
+        assertEquals(0x7A.toByte(), got.bytes[0])
+        assertTrue("sizeBytes (${cache.sizeBytes}) must stay within budget (${cache.maxBytes})", cache.sizeBytes <= cache.maxBytes)
+
+        val diskTotal = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        assertEquals("sizeBytes must match actual bytes on disk", diskTotal, cache.sizeBytes)
+    }
+
+    @Test fun `pinpoint store cleans tmp on live save failure and retries, and disk tile cache keeps exact size under same-key race`() {
+        // 1. Live PinpointStore save() failure (target blocked by non-empty dir -> renameTo fails) deletes .tmp and retries cleanly.
+        val storeDir = folder.newFolder("write_fail_retry")
+        val store = PinpointStore(storeDir, { it.run() })
+        val madrid = LatLng(40.4168, -3.7038)
+        val paris = LatLng(48.8566, 2.3522)
+        val tokyo = LatLng(35.6762, 139.6503)
+        store.addFavorite("Madrid", madrid)
+        val libFile = File(storeDir, "library.json")
+        assertTrue(libFile.isFile)
+
+        // Replace library.json with a non-empty directory so atomic renameTo(libFile) fails.
+        assertTrue(libFile.delete())
+        assertTrue(libFile.mkdir())
+        File(libFile, "blocker").writeText("locked")
+        store.addFavorite("Paris", paris)
+        assertFalse("failed save must not leave orphan library.json.tmp", File(storeDir, "library.json.tmp").exists())
+
+        // Unblock library.json and save another edit: all 3 favorites persist cleanly.
+        libFile.deleteRecursively()
+        store.addFavorite("Tokyo", tokyo)
+        assertFalse(File(storeDir, "library.json.tmp").exists())
+        val reloaded = PinpointStore(storeDir, { it.run() })
+        assertEquals(listOf("Tokyo", "Paris", "Madrid"), reloaded.library.value.favorites.map { it.name })
+
+        // 2. Concurrent same-key variable-size put() keeps sizeBytes strictly equal to actual file bytes on disk.
+        val tileDir = folder.newFolder("same_key_size_race")
+        val cache = DiskTileCache(tileDir, maxBytes = 10_000L)
+        val pool = Executors.newFixedThreadPool(4)
+        try {
+            val latch = CountDownLatch(4)
+            repeat(4) { worker ->
+                pool.execute {
+                    try {
+                        repeat(50) { i ->
+                            val size = if ((worker + i) % 2 == 0) 120 else 480
+                            cache.put("clean/10/shared.png", ByteArray(size) { (worker + i).toByte() })
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+            }
+            assertTrue(latch.await(10, TimeUnit.SECONDS))
+            val diskFiles = tileDir.walkTopDown().filter { it.isFile }.toList()
+            assertTrue("no orphan .tmp files allowed", diskFiles.none { it.name.endsWith(".tmp") })
+            val diskTotal = diskFiles.sumOf { it.length() }
+            assertEquals("sizeBytes must match actual winning file length on disk", diskTotal, cache.sizeBytes)
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun `applyBackup replace clears stale persisted prefs run when routine is removed or changed`() {
+        val dir = folder.newFolder("backup_run_clear")
+        val store = PinpointStore(dir, { it.run() })
+        val home = Place("p1", "Home", LatLng(40.4168, -3.7038))
+        val work = Place("p2", "Work", LatLng(40.4268, -3.7038))
+        val oldRoutine = store.saveRoutine(Routine("rt-old", "Old", steps = listOf(Step(home, minutes = 30))))
+        store.updatePrefs { it.copy(run = RoutineRun(oldRoutine, step = 0, until = 999_999L)) }
+        assertNotNull(store.prefs.value.run)
+
+        // REPLACE backup removes rt-old and installs rt-new -> stale prefs.run must be cleared atomically.
+        val newRoutine = Routine("rt-new", "New", steps = listOf(Step(work, minutes = 45)))
+        val replaceBackup = BackupDocument(
+            format = PinpointBackup.FORMAT,
+            version = 1,
+            routines = listOf(newRoutine),
+        )
+        store.applyBackup(replaceBackup, BackupSelection(favorites = false, routes = false, routines = true, settings = false), BackupMode.REPLACE)
+        assertNull("stale prefs.run must be cleared after routine REPLACE", store.prefs.value.run)
+        assertNull(PinpointStore(dir, { it.run() }).prefs.value.run)
+
+        // MERGE backup that leaves rt-new untouched preserves its active prefs.run.
+        store.updatePrefs { it.copy(run = RoutineRun(newRoutine, step = 0, until = 888_888L)) }
+        val mergeBackup = BackupDocument(
+            format = PinpointBackup.FORMAT,
+            version = 1,
+            routines = listOf(Routine("rt-extra", "Extra", steps = listOf(Step(home, minutes = 10)))),
+        )
+        store.applyBackup(mergeBackup, BackupSelection(favorites = false, routes = false, routines = true, settings = false), BackupMode.MERGE)
+        assertEquals("rt-new", store.prefs.value.run?.routine?.id)
+    }
+
+    @Test fun `library filter handles 1000 favorites and 150 routes quickly across tags search and sorting`() {
+        val favorites = (0 until 1_000).map { i ->
+            val name = when (i) {
+                0 -> "Álvaro Plaza"
+                1 -> "Beta Park"
+                else -> "Café Spot $i"
+            }
+            val tags = if (i % 5 == 0) emptyList() else listOf("Tag${i % 10}", "City")
+            Place("f$i", name, LatLng(40.0 + i * 0.001, -3.0 - i * 0.001), savedAt = i.toLong(), tags = tags)
+        }
+        val routes = (0 until 150).map { i ->
+            SavedRoute(
+                id = "r$i",
+                name = if (i == 0) "Élite Loop" else "Route $i",
+                path = listOf(RoutePoint(40.0, -3.0), RoutePoint(40.01 + i * 0.0001, -3.01)),
+                savedAt = i.toLong(),
+            )
+        }
+
+        val t0 = System.nanoTime()
+        val tags = LibraryFilter.collectTags(favorites)
+        val filteredFavs = LibraryFilter.filterFavorites(favorites, "cafe 99")
+        val sortedFavs = LibraryFilter.sortFavorites(favorites, LibrarySort.NAME_ASC)
+        val filteredRoutes = LibraryFilter.filterRoutes(routes, "elite")
+        val sortedRoutes = LibraryFilter.sortRoutes(routes, LibrarySort.NAME_ASC)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertTrue("1000 favorites + 150 routes filter/sort took ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertEquals("City", tags.first().tag)
+        assertEquals(800, tags.first().count)
+        assertTrue(filteredFavs.any { it.id == "f99" })
+        assertEquals("Álvaro Plaza", sortedFavs.first().name)
+        assertEquals("Beta Park", sortedFavs[1].name)
+        assertEquals(listOf("r0"), filteredRoutes.map { it.id })
+        assertEquals("Élite Loop", sortedRoutes.first().name)
     }
 }

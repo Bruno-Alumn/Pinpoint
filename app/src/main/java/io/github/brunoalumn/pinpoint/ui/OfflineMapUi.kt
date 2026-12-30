@@ -37,7 +37,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -71,11 +74,14 @@ fun OfflineAreaSheetSection(
     val limitMb = OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)
     val limitBytes = OfflineMapCache.limitBytes(limitMb)
     var plan by remember { mutableStateOf<OfflineRegionPlan?>(null) }
+    var estimating by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) { vm.refreshCacheStats() }
     LaunchedEffect(activeLayer, vm.offlineDetail, download?.active) {
         if (download?.active != true) {
+            estimating = true
             plan = vm.planOfflineArea(activeLayer, vm.offlineDetail)
+            estimating = false
         }
     }
 
@@ -104,10 +110,17 @@ fun OfflineAreaSheetSection(
                 modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(12.dp))
-            OfflinePlanSummary(plan = plan, activeLayer = activeLayer, stats = stats, limitMb = limitMb, limitBytes = limitBytes)
+            OfflinePlanSummary(
+                plan = plan,
+                estimating = estimating,
+                activeLayer = activeLayer,
+                stats = stats,
+                limitMb = limitMb,
+                limitBytes = limitBytes,
+            )
             Spacer(Modifier.height(12.dp))
             val currentPlan = plan
-            val alreadySaved = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.toDownload == 0
+            val alreadySaved = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0 && currentPlan.toDownload == 0
             val canDownload = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.toDownload > 0
             PrimaryButton(
                 text = if (alreadySaved) "Visible area saved" else "Download visible area",
@@ -144,11 +157,11 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
                     Text(
                         "Downloading ${progress.regionName}",
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -182,6 +195,7 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
 @Composable
 private fun OfflinePlanSummary(
     plan: OfflineRegionPlan?,
+    estimating: Boolean,
     activeLayer: MapLayer,
     stats: CacheStats,
     limitMb: Int,
@@ -193,9 +207,11 @@ private fun OfflinePlanSummary(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            if (estimating) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            }
             Text(
-                "Estimating visible area…",
+                if (estimating) "Estimating visible area…" else "Move or zoom the map to estimate this area",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -205,14 +221,24 @@ private fun OfflinePlanSummary(
 
     val extra = MaterialTheme.extra
     when {
+        plan.totalTiles == 0 -> Text(
+            "No tiles available for this view",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
         plan.exceedsLimit -> Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
             shape = MaterialTheme.shapes.medium,
             color = extra.pausedContainer,
             contentColor = extra.onPausedContainer,
             border = BorderStroke(1.dp, extra.paused.copy(alpha = 0.35f)),
         ) {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.padding(12.dp).semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Icon(Icons.Rounded.WarningAmber, null, Modifier.size(20.dp), tint = extra.paused)
                 Text(
                     "Area too large (${plan.totalTiles} tiles, max ${plan.maxAllowedTiles}). Zoom in closer or pick Overview.",
@@ -223,12 +249,16 @@ private fun OfflinePlanSummary(
         }
 
         plan.toDownload == 0 -> Surface(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
             shape = MaterialTheme.shapes.medium,
             color = extra.live.copy(alpha = if (extra.dark) 0.16f else 0.12f),
             border = BorderStroke(1.dp, extra.live.copy(alpha = 0.35f)),
         ) {
-            Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.padding(12.dp).semantics(mergeDescendants = true) {},
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Icon(Icons.Rounded.CheckCircle, null, Modifier.size(20.dp), tint = extra.live)
                 Column {
                     Text(
@@ -244,7 +274,10 @@ private fun OfflinePlanSummary(
             }
         }
 
-        else -> Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        else -> Column(
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             val cachedSuffix = if (plan.alreadyCached > 0) " · ${plan.alreadyCached} cached" else ""
             Text(
                 "${OfflineMapCache.offlineLayerLabel(activeLayer)} · ${plan.zoomLabel} · ${plan.toDownload} tiles (~${Format.bytes(plan.estimatedDownloadBytes)})$cachedSuffix",
@@ -280,7 +313,7 @@ fun OfflineDownloadPill(
     Panel(modifier = modifier, shape = CircleShape) {
         Row(
             Modifier
-                .heightIn(min = 36.dp)
+                .heightIn(min = 44.dp)
                 .clickable(role = Role.Button, onClickLabel = "Show offline download progress", onClick = onClick)
                 .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -301,7 +334,7 @@ fun OfflineDownloadPill(
             )
             Box(
                 Modifier
-                    .size(32.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClickLabel = "Cancel offline download", onClick = onCancel),
                 contentAlignment = Alignment.Center,
@@ -333,7 +366,7 @@ fun StorageAndOfflineContent(
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
                 Text("Map cache", style = MaterialTheme.typography.bodyLarge)
                 val tilesSuffix = if (stats.tileCount > 0) " · ${stats.tileCount} tiles" else ""
                 Text(
@@ -369,13 +402,13 @@ fun StorageAndOfflineContent(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
                     Text(bucket.label, style = MaterialTheme.typography.bodyMedium)
                     Text(
                         "${Format.bytes(bucketBytes)} · $bucketCount tiles · ${bucket.detail}",
                         style = MaterialTheme.typography.bodySmall.tabular,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -411,7 +444,7 @@ fun StorageAndOfflineContent(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+        Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
             Text("Download visible map area", style = MaterialTheme.typography.bodyLarge)
             Text(
                 if (regions.isEmpty()) "Pre-cache the current view for offline use"

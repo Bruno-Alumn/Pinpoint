@@ -166,8 +166,8 @@ data class OfflineBounds(
 data class OfflineRegion(
     val id: String,
     val name: String,
-    val layer: MapLayer,
-    val detail: OfflineDetail,
+    val layer: MapLayer = MapLayer.STANDARD,
+    val detail: OfflineDetail = OfflineDetail.STREETS,
     val bounds: OfflineBounds,
     val minZoom: Int,
     val maxZoom: Int,
@@ -196,6 +196,8 @@ data class Prefs(
     val lastPlace: Place? = null,
     /** Whether [lastPlace] was lingered in. */
     val lastLinger: Boolean = false,
+    /** Whether the last active session was explicitly paused (real GPS in use) before process death. */
+    val lastPaused: Boolean = false,
     /** The routine under way, if any. */
     val run: RoutineRun? = null,
     val camera: CameraPosition? = null,

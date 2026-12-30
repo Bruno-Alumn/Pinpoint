@@ -65,9 +65,17 @@ class NetworkTest {
     }
 
     @Test fun `redirect loops end`() = runTest {
-        var hops = 0
-        val resolver = SharedLocationResolver(Geocoder()) { hops++; it }
-        assertNull(resolver.resolve("https://maps.app.goo.gl/loop"))
-        assertEquals(6, hops)
+        var loopHops = 0
+        val selfLoop = SharedLocationResolver(Geocoder()) { loopHops++; it }
+        assertNull(selfLoop.resolve("https://maps.app.goo.gl/loop"))
+        assertEquals(1, loopHops)
+
+        var chainHops = 0
+        val longChain = SharedLocationResolver(Geocoder()) {
+            chainHops++
+            "https://maps.app.goo.gl/step$chainHops"
+        }
+        assertNull(longChain.resolve("https://maps.app.goo.gl/step0"))
+        assertEquals(6, chainHops)
     }
 }

@@ -158,6 +158,7 @@ object Format {
     }
 
     val DAYS = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val FULL_DAYS = listOf("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
     fun bytes(b: Long): String = String.format(Locale.getDefault(), "%.1f MB", b.coerceAtLeast(0L) / 1024.0 / 1024.0)
 

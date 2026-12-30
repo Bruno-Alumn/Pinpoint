@@ -46,7 +46,8 @@
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Pinpoint">
+        android:theme="@style/Theme.Pinpoint"
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"
@@ -73,12 +74,27 @@
                 <data android:scheme="content" />
                 <data android:mimeType="application/gpx+xml" />
                 <data android:mimeType="application/gpx" />
+                <data android:mimeType="application/vnd.google-earth.kml+xml" />
+                <data android:mimeType="application/geo+json" />
+                <data android:mimeType="application/json" />
             </intent-filter>
 
             <intent-filter android:label="@string/share_target">
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+
+            <intent-filter android:label="@string/share_target">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/gpx+xml" />
+                <data android:mimeType="application/gpx" />
+                <data android:mimeType="application/vnd.google-earth.kml+xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="application/geo+json" />
+                <data android:mimeType="application/json" />
             </intent-filter>
 
             <!-- Long-pressing the Quick Settings tile opens the app. -->
@@ -118,6 +134,7 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
 
@@ -149,6 +166,10 @@
 
         <receiver
             android:name=".widget.PinpointWidgetActionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".mock.MockActionReceiver"
             android:exported="false" />
 
         <provider

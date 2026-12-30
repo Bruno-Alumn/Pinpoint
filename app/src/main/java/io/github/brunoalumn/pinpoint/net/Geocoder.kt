@@ -2,7 +2,9 @@ package io.github.brunoalumn.pinpoint.net
 
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -11,13 +13,19 @@ import kotlinx.serialization.json.Json
 import java.io.IOException
 import java.util.Collections
 import java.util.Locale
+import kotlin.math.roundToInt
 
 data class SearchResult(val name: String, val detail: String, val at: LatLng)
 
 /** Place search on OpenStreetMap's Nominatim, held to its limit of one request per second. */
 class Geocoder(
     private val fetch: suspend (String) -> String = {
-        Http.get(it, mapOf("Accept-Language" to Locale.getDefault().toLanguageTag())).decodeToString()
+        Http.get(
+            it,
+            mapOf("Accept-Language" to Locale.getDefault().toLanguageTag()),
+            maxBytes = MAX_RESPONSE_BYTES,
+            maxAttempts = 1,
+        ).decodeToString()
     },
     private val nanoClock: () -> Long = System::nanoTime,
     private val minIntervalMs: Long = 1_000L,
@@ -27,6 +35,11 @@ class Geocoder(
     private val cache = Collections.synchronizedMap(
         object : LinkedHashMap<String, List<SearchResult>>(32, 0.75f, true) {
             override fun removeEldestEntry(eldest: Map.Entry<String, List<SearchResult>>) = size > 40
+        },
+    )
+    private val reverseCache = Collections.synchronizedMap(
+        object : LinkedHashMap<Long, String>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: Map.Entry<Long, String>) = size > 64
         },
     )
 
@@ -44,28 +57,56 @@ class Geocoder(
     }
 
     /** A short name for a spot on the map, or null if there is nothing there or no connection. */
-    suspend fun nameOf(at: LatLng): String? = try {
-        val url = "$BASE/reverse?format=jsonv2&zoom=17&lat=${at.lat}&lon=${at.lng}"
-        decode<Hit>(request(url)).let(::toResult)?.name
-    } catch (_: IOException) {
-        null
+    suspend fun nameOf(at: LatLng): String? {
+        if (!Geo.isValid(at.lat, at.lng)) return null
+        val key = reverseKey(at)
+        reverseCache[key]?.let { return it }
+        return try {
+            val url = "$BASE/reverse?format=jsonv2&zoom=17&lat=${at.lat}&lon=${at.lng}"
+            val name = decode<Hit>(request(url)).let(::toResult)?.name
+            if (name != null) reverseCache[key] = name
+            name
+        } catch (_: IOException) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+    }
+
+    private fun reverseKey(at: LatLng): Long {
+        val latCell = (at.lat * 10_000.0).roundToInt()
+        val lngCell = (at.lng * 10_000.0).roundToInt()
+        return (latCell.toLong() shl 32) or (lngCell.toLong() and 0xFFFFFFFFL)
     }
 
     /** Reserves a monotonic 1 req/s slot without holding the mutex across the network round-trip. */
     private suspend fun request(url: String): String {
-        val waitMs = gate.withLock {
-            val now = nanoClock()
-            val slot = maxOf(now, nextAllowedNs)
-            nextAllowedNs = slot + minIntervalMs * 1_000_000L
-            ((slot - now) / 1_000_000L).coerceAtLeast(0L)
+        for (attempt in 0..1) {
+            gate.withLock {
+                val now = nanoClock()
+                val waitMs = ((nextAllowedNs - now) / 1_000_000L).coerceAtLeast(0L)
+                if (waitMs > 0L) delay(waitMs)
+                val after = maxOf(nanoClock(), nextAllowedNs)
+                nextAllowedNs = after + minIntervalMs * 1_000_000L
+            }
+            try {
+                return fetch(url)
+            } catch (e: HttpStatusException) {
+                val cooldownMs = computeRateLimitCooldownMs(e.code, e.retryAfterMs) ?: throw e
+                gate.withLock {
+                    val cooldownEndNs = nanoClock() + cooldownMs * 1_000_000L
+                    if (cooldownEndNs > nextAllowedNs) nextAllowedNs = cooldownEndNs
+                }
+                if (attempt > 0 || cooldownMs > MAX_INLINE_RETRY_MS) throw e
+            }
         }
-        if (waitMs > 0L) delay(waitMs)
-        return fetch(url)
+        throw IOException("Geocoder request failed")
     }
 
     private inline fun <reified T> decode(body: String): T = try {
         JSON.decodeFromString<T>(body)
     } catch (e: SerializationException) {
+        throw IOException("Unexpected answer", e)
+    } catch (e: IllegalArgumentException) {
         throw IOException("Unexpected answer", e)
     }
 
@@ -88,8 +129,22 @@ class Geocoder(
         val display_name: String? = null,
     )
 
-    private companion object {
+    internal companion object {
         const val BASE = "https://nominatim.openstreetmap.org"
+        internal const val MAX_RESPONSE_BYTES = 1024 * 1024
+        internal const val MAX_INLINE_RETRY_MS = 5_000L
+        private const val MIN_429_COOLDOWN_MS = 2_000L
+        private const val DEFAULT_429_COOLDOWN_MS = 5_000L
+        private const val MAX_429_COOLDOWN_MS = 60_000L
+        private const val MIN_503_COOLDOWN_MS = 1_000L
+        private const val DEFAULT_503_COOLDOWN_MS = 2_000L
+        private const val MAX_503_COOLDOWN_MS = 15_000L
         val JSON = Json { ignoreUnknownKeys = true }
+
+        internal fun computeRateLimitCooldownMs(code: Int, retryAfterMs: Long?): Long? = when (code) {
+            429 -> retryAfterMs?.coerceIn(MIN_429_COOLDOWN_MS, MAX_429_COOLDOWN_MS) ?: DEFAULT_429_COOLDOWN_MS
+            503 -> retryAfterMs?.coerceIn(MIN_503_COOLDOWN_MS, MAX_503_COOLDOWN_MS) ?: DEFAULT_503_COOLDOWN_MS
+            else -> null
+        }
     }
 }

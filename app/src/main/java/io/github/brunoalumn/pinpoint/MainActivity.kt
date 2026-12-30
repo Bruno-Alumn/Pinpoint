@@ -29,8 +29,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        // A rotation redelivers the launch intent; only a fresh start should act on it.
-        if (savedInstanceState == null) vm.onIntent(intent)
+        // A rotation or Recents relaunch redelivers the old launch intent; only a fresh start should act on it.
+        val launchIntent = intent
+        if (savedInstanceState == null && launchIntent != null && (launchIntent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            vm.onIntent(launchIntent)
+        }
         setContent {
             val prefs by vm.store.prefs.collectAsStateWithLifecycle()
             val dark = when (prefs.settings.theme) {
@@ -70,7 +73,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        vm.onIntent(intent)
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            vm.onIntent(intent)
+        }
     }
 
     override fun onResume() {

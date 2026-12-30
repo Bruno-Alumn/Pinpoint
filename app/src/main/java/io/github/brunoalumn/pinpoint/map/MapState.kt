@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
+import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Mercator
 import io.github.brunoalumn.pinpoint.data.CameraPosition
@@ -48,18 +49,28 @@ class MapState(initial: CameraPosition) {
     private var insetTop by mutableFloatStateOf(0f)
     private var insetBottom by mutableFloatStateOf(0f)
     private var insetLeft by mutableFloatStateOf(0f)
+    private var insetRight by mutableFloatStateOf(0f)
 
     private var scope: CoroutineScope? = null
     private var animation: Job? = null
 
     val animating: Boolean get() = animation?.isActive == true
+    var gesturing by mutableStateOf(false)
+        private set
+
+    internal fun setGesturing(active: Boolean) {
+        gesturing = active
+    }
+
+    val topInsetPx: Float get() = insetTop
+    val bottomInsetPx: Float get() = insetBottom
 
     val center: LatLng get() = Mercator.toLatLng(cx, cy)
     val camera: CameraPosition get() = CameraPosition(center, zoom)
     val worldPx: Double get() = worldPx(zoom)
     val anchor: Offset
         get() = Offset(
-            ((insetLeft + size.width) / 2f).coerceIn(0f, size.width.toFloat()),
+            ((insetLeft + size.width - insetRight) / 2f).coerceIn(0f, size.width.toFloat()),
             ((insetTop + size.height - insetBottom) / 2f).coerceIn(0f, size.height.toFloat()),
         )
 
@@ -78,10 +89,11 @@ class MapState(initial: CameraPosition) {
         settle()
     }
 
-    fun insets(top: Float, bottom: Float, left: Float) {
+    fun insets(top: Float, bottom: Float, left: Float, right: Float = 0f) {
         insetTop = top.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
         insetBottom = bottom.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
         insetLeft = left.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
+        insetRight = right.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
     }
 
     fun toScreen(p: LatLng): Offset = toScreen(Mercator.x(p.lng), Mercator.y(p.lat))
@@ -106,7 +118,7 @@ class MapState(initial: CameraPosition) {
         if (size.width <= 0 || size.height <= 0) return null
         val w = worldPx
         if (!w.isFinite() || w <= 0.0) return null
-        val visibleWidth = max(size.width - insetLeft, size.width * 0.25f).coerceAtLeast(1f)
+        val visibleWidth = max(size.width - insetLeft - insetRight, size.width * 0.25f).coerceAtLeast(1f)
         val visibleHeight = max(size.height - insetTop - insetBottom, size.height * 0.25f).coerceAtLeast(1f)
         val halfW = (visibleWidth / 2.0) / w
         val halfH = (visibleHeight / 2.0) / w
@@ -145,6 +157,7 @@ class MapState(initial: CameraPosition) {
 
     fun jumpTo(p: LatLng, zoom: Double = this.zoom) {
         if (!p.lat.isFinite() || !p.lng.isFinite() || !zoom.isFinite()) return
+        stopAnimation()
         cx = Mercator.x(p.lng)
         cy = Mercator.y(p.lat)
         this.zoom = zoom
@@ -196,13 +209,12 @@ class MapState(initial: CameraPosition) {
     }
 
     fun fling(velocity: Offset) {
-        if (!velocity.x.isFinite() || !velocity.y.isFinite()) return
+        val clamped = clampFlingVelocity(velocity, density) ?: return
         val scope = scope ?: return
-        if (velocity.getDistance() < 120f * density) return
         stopAnimation()
         animation = scope.launch {
             var last = Offset.Zero
-            AnimationState(Offset.VectorConverter, Offset.Zero, velocity)
+            AnimationState(Offset.VectorConverter, Offset.Zero, clamped)
                 .animateDecay(exponentialDecay(frictionMultiplier = 1.1f, absVelocityThreshold = 12f)) {
                     panBy(value - last)
                     last = value
@@ -213,27 +225,27 @@ class MapState(initial: CameraPosition) {
     /** Frames every point, never closer than street level. */
     fun fit(points: List<LatLng>) {
         if (points.isEmpty() || size.width <= 0 || size.height <= 0) return
-        val valid = points.filter { it.lat.isFinite() && it.lng.isFinite() }
+        val valid = points.filter { Geo.isValid(it.lat, it.lng) }
         if (valid.isEmpty()) return
-        val x0 = Mercator.x(valid[0].lng)
-        var minX = 0.0; var maxX = 0.0
-        var minY = 1.0; var maxY = 0.0
+        val xs = DoubleArray(valid.size) { Mercator.x(valid[it].lng) }
+        val (centerX, spanX) = minimalCircularSpan(xs)
+        var minY = 1.0
+        var maxY = 0.0
         for (p in valid) {
-            val x = wrap(Mercator.x(p.lng) - x0)
             val y = Mercator.y(p.lat)
-            minX = min(minX, x); maxX = max(maxX, x)
-            minY = min(minY, y); maxY = max(maxY, y)
+            minY = min(minY, y)
+            maxY = max(maxY, y)
         }
         val room = 0.78
         // Guard tight/landscape viewports where panel insets approach or exceed total size.
-        val w = max(size.width - insetLeft, size.width * 0.2f).coerceAtLeast(1f) * room
+        val w = max(size.width - insetLeft - insetRight, size.width * 0.2f).coerceAtLeast(1f) * room
         val h = max(size.height - insetTop - insetBottom, size.height * 0.2f).coerceAtLeast(1f) * room
         val z = min(
-            log2(w / (256.0 * density * max(maxX - minX, 1e-9))),
+            log2(w / (256.0 * density * max(spanX, 1e-9))),
             log2(h / (256.0 * density * max(maxY - minY, 1e-9))),
         ).coerceIn(minZoom, 17.0)
         if (!z.isFinite()) return
-        flyTo(Mercator.toLatLng(x0 + (minX + maxX) / 2, (minY + maxY) / 2), z)
+        flyTo(Mercator.toLatLng(centerX, (minY + maxY) / 2), z)
     }
 
     /** Keeps the view inside the world vertically and wraps it horizontally. */
@@ -251,8 +263,49 @@ class MapState(initial: CameraPosition) {
 
     companion object {
         const val MAX_ZOOM = 20.5
+        internal const val MIN_FLING_DP_PER_SEC = 120f
+        internal const val MAX_FLING_DP_PER_SEC = 8_000f
 
         /** Shortest signed way round the world. */
         fun wrap(dx: Double): Double = dx - floor(dx + 0.5)
+
+        /**
+         * Computes the shortest bounding arc containing all normalized longitudes in [xs] (mod 1.0),
+         * returning `(centerX in [0, 1), spanWidth in [0, 1])` independent of point order.
+         */
+        internal fun minimalCircularSpan(xs: DoubleArray): Pair<Double, Double> {
+            if (xs.isEmpty()) return 0.5 to 0.0
+            val sorted = DoubleArray(xs.size) { i ->
+                val v = xs[i]
+                if (v.isFinite()) v - floor(v) else 0.0
+            }
+            sorted.sort()
+            if (sorted.size == 1) return sorted[0] to 0.0
+            var maxGap = (sorted[0] + 1.0) - sorted[sorted.lastIndex]
+            var startAfterGap = sorted[0]
+            for (i in 0 until sorted.lastIndex) {
+                val gap = sorted[i + 1] - sorted[i]
+                if (gap > maxGap) {
+                    maxGap = gap
+                    startAfterGap = sorted[i + 1]
+                }
+            }
+            val span = (1.0 - maxGap).coerceIn(0.0, 1.0)
+            val rawCenter = startAfterGap + span / 2.0
+            val center = rawCenter - floor(rawCenter)
+            return center to span
+        }
+
+        /** Rejects non-finite or sub-threshold fling velocities and clamps extreme spikes while preserving direction. */
+        internal fun clampFlingVelocity(velocity: Offset, density: Float): Offset? {
+            if (!velocity.x.isFinite() || !velocity.y.isFinite()) return null
+            val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+            val mag = hypot(velocity.x.toDouble(), velocity.y.toDouble())
+            if (!mag.isFinite() || mag < MIN_FLING_DP_PER_SEC * safeDensity) return null
+            val cap = MAX_FLING_DP_PER_SEC * safeDensity
+            if (mag <= cap) return velocity
+            val scale = (cap / mag).toFloat()
+            return Offset(velocity.x * scale, velocity.y * scale)
+        }
     }
 }

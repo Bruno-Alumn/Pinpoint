@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -74,9 +76,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -225,7 +229,7 @@ fun LiveBeaconDot(
     Box(boxMod, contentAlignment = Alignment.Center) {
         if (active) {
             val pulse = rememberInfiniteTransition(label = "liveBeacon")
-            val scale by pulse.animateFloat(
+            val scaleState = pulse.animateFloat(
                 initialValue = 0.78f,
                 targetValue = 1.18f,
                 animationSpec = infiniteRepeatable(
@@ -234,7 +238,7 @@ fun LiveBeaconDot(
                 ),
                 label = "beaconScale",
             )
-            val alpha by pulse.animateFloat(
+            val alphaState = pulse.animateFloat(
                 initialValue = 0.30f,
                 targetValue = 0.12f,
                 animationSpec = infiniteRepeatable(
@@ -247,11 +251,13 @@ fun LiveBeaconDot(
                 Modifier
                     .size(outerSize)
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
+                        val s = scaleState.value
+                        scaleX = s
+                        scaleY = s
+                        alpha = alphaState.value
                     }
                     .clip(CircleShape)
-                    .background(color.copy(alpha = alpha)),
+                    .background(color),
             )
         }
         Box(Modifier.size(innerSize).clip(CircleShape).background(color))
@@ -335,8 +341,8 @@ fun LiveSessionPill(
         border = BorderStroke(1.dp, accent.copy(alpha = if (extra.dark) 0.4f else 0.28f)),
     ) {
         Row(
-            Modifier.heightIn(min = 36.dp).clickable(role = Role.Button, onClick = onClick)
-                .padding(start = 10.dp, end = if (onStop != null) 4.dp else 12.dp),
+            Modifier.heightIn(min = 44.dp).clickable(role = Role.Button, onClick = onClick)
+                .padding(start = 12.dp, end = if (onStop != null) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LiveBeaconDot(color = accent, active = !paused, outerSize = 14.dp, innerSize = 7.dp)
@@ -350,7 +356,7 @@ fun LiveSessionPill(
             )
             if (onStop != null) {
                 Box(
-                    Modifier.size(32.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Stop mocking", onClick = onStop),
+                    Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Stop mocking", onClick = onStop),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.Stop, "Stop", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
@@ -370,6 +376,7 @@ fun PinpointChip(
     icon: ImageVector? = null,
     accent: Color? = null,
     role: Role = Role.Button,
+    horizontalPadding: Dp? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val fill by animateColorAsState(
@@ -398,13 +405,13 @@ fun PinpointChip(
     )
     Row(
         modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(fill)
             .border(1.dp, stroke, CircleShape)
             .clickable(role = role, onClick = onClick)
             .semantics { if (selected && role != Role.Button) stateDescription = "Selected" }
-            .padding(horizontal = if (icon != null) 12.dp else 14.dp, vertical = 6.dp),
+            .padding(horizontal = horizontalPadding ?: if (icon != null) 12.dp else 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -635,6 +642,31 @@ fun PlainIconButton(
     colors = IconButtonDefaults.iconButtonColors(contentColor = tint, disabledContentColor = tint.copy(alpha = 0.35f)),
 ) { Icon(icon, label, Modifier.size(22.dp)) }
 
+/**
+ * Whether a [Segmented] control should wrap from a single horizontal row into a multi-row grid
+ * so labels never clip or ellipsize at large font scales or compact widths.
+ */
+internal fun shouldWrapSegmented(
+    optionCount: Int,
+    maxLabelChars: Int,
+    hasIcons: Boolean,
+    availableWidthDp: Float,
+    fontScale: Float,
+): Boolean {
+    if (optionCount <= 1) return false
+    if (!availableWidthDp.isFinite() || availableWidthDp <= 0f) return false
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val perItemDp = availableWidthDp / optionCount
+    val chars = maxLabelChars.coerceAtLeast(1)
+    // Match Segmented's compact (12 sp, tighter padding) vs standard (13 sp) slot metrics.
+    val compact = (hasIcons && perItemDp < 88f) || perItemDp < 78f
+    val charDp = if (compact) 7.0f else 8.0f
+    val iconDp = if (!hasIcons) 0f else if (compact) 18f else 20f
+    val padDp = if (compact) 6f else 12f
+    val neededDp = chars * charDp * safeScale + iconDp + padDp
+    return neededDp > perItemDp
+}
+
 /** A compact single-choice row. A concentric sliding thumb highlights the active option without shouting. */
 @Composable
 fun <T> Segmented(
@@ -646,57 +678,129 @@ fun <T> Segmented(
 ) {
     val thumbShape = RoundedCornerShape(11.dp)
     val haptics = LocalHapticFeedback.current
+    val fontScale = LocalDensity.current.fontScale
+    val maxChars = options.maxOfOrNull { it.second.length } ?: 0
     BoxWithConstraints(
         modifier
             .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(3.dp),
     ) {
-        val perItem = if (options.isNotEmpty()) maxWidth / options.size else maxWidth
-        val compact = (icons.isNotEmpty() && perItem < 88.dp) || perItem < 78.dp
-        val index = options.indexOfFirst { it.first == selected }
-        if (index >= 0) {
-            val x by animateDpAsState(perItem * index, spring(dampingRatio = 0.85f, stiffness = 500f), label = "thumb")
-            val dark = MaterialTheme.extra.dark
-            val thumbFill = if (dark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
-            Box(
-                Modifier
-                    .offset { IntOffset(x.roundToPx(), 0) }
-                    .width(perItem)
-                    .height(34.dp)
-                    .shadow(if (dark) 0.dp else 1.dp, thumbShape)
-                    .background(thumbFill, thumbShape)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.45f else 0.7f), thumbShape),
-            )
-        }
-        Row(Modifier.fillMaxWidth().selectableGroup()) {
-            options.forEach { (value, label) ->
-                val on = value == selected
-                val ink by animateColorAsState(
-                    if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, label = "ink",
-                )
-                Row(
-                    Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(thumbShape)
-                        .selectable(on, role = Role.RadioButton) {
-                            if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelect(value)
+        val wrap = shouldWrapSegmented(
+            optionCount = options.size,
+            maxLabelChars = maxChars,
+            hasIcons = icons.isNotEmpty(),
+            availableWidthDp = maxWidth.value,
+            fontScale = fontScale,
+        )
+        val dark = MaterialTheme.extra.dark
+        val thumbFill = if (dark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
+        val thumbBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.45f else 0.7f)
+
+        if (wrap) {
+            val cols = if (options.size == 2) 1 else 2
+            Column(
+                Modifier.fillMaxWidth().selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                options.chunked(cols).forEach { rowOptions ->
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        rowOptions.forEach { (value, label) ->
+                            val on = value == selected
+                            val ink by animateColorAsState(
+                                if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                label = "ink",
+                            )
+                            val cellFill by animateColorAsState(
+                                if (on) thumbFill else Color.Transparent,
+                                label = "cellFill",
+                            )
+                            val cellBorder by animateColorAsState(
+                                if (on) thumbBorder else Color.Transparent,
+                                label = "cellBorder",
+                            )
+                            Row(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .shadow(if (on && !dark) 1.dp else 0.dp, thumbShape)
+                                    .clip(thumbShape)
+                                    .background(cellFill, thumbShape)
+                                    .border(1.dp, cellBorder, thumbShape)
+                                    .selectable(on, role = Role.RadioButton) {
+                                        if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelect(value)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                icons[value]?.let {
+                                    Icon(it, null, Modifier.padding(end = 5.dp).size(16.dp), tint = ink)
+                                }
+                                Text(
+                                    label,
+                                    color = ink,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        .padding(horizontal = if (compact) 3.dp else 6.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    icons[value]?.let { Icon(it, null, Modifier.padding(end = if (compact) 3.dp else 6.dp).size(if (compact) 15.dp else 17.dp), tint = ink) }
-                    Text(
-                        label,
-                        color = ink,
-                        style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                    }
+                }
+            }
+        } else {
+            val perItem = if (options.isNotEmpty()) maxWidth / options.size else maxWidth
+            val compact = (icons.isNotEmpty() && perItem < 88.dp) || perItem < 78.dp
+            val index = options.indexOfFirst { it.first == selected }
+            Box(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                if (index >= 0) {
+                    val x by animateDpAsState(perItem * index, spring(dampingRatio = 0.85f, stiffness = 500f), label = "thumb")
+                    Box(
+                        Modifier
+                            .offset { IntOffset(x.roundToPx(), 0) }
+                            .width(perItem)
+                            .fillMaxHeight()
+                            .shadow(if (dark) 0.dp else 1.dp, thumbShape)
+                            .background(thumbFill, thumbShape)
+                            .border(1.dp, thumbBorder, thumbShape),
                     )
+                }
+                Row(Modifier.fillMaxWidth().selectableGroup()) {
+                    options.forEach { (value, label) ->
+                        val on = value == selected
+                        val ink by animateColorAsState(
+                            if (on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant, label = "ink",
+                        )
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 36.dp)
+                                .clip(thumbShape)
+                                .selectable(on, role = Role.RadioButton) {
+                                    if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(value)
+                                }
+                                .padding(horizontal = if (compact) 3.dp else 6.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            icons[value]?.let { Icon(it, null, Modifier.padding(end = if (compact) 3.dp else 6.dp).size(if (compact) 15.dp else 17.dp), tint = ink) }
+                            Text(
+                                label,
+                                color = ink,
+                                style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -887,7 +991,7 @@ private fun TagBadge(label: String, highlighted: Boolean) {
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) = Text(
     text,
-    modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp),
+    modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
     style = MaterialTheme.typography.labelLarge,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
 )
@@ -940,7 +1044,7 @@ fun EmptyState(
 @Composable
 fun LoadingRowsSkeleton(modifier: Modifier = Modifier, count: Int = 3) {
     val pulse = rememberInfiniteTransition(label = "skeleton")
-    val alpha by pulse.animateFloat(
+    val alphaState = pulse.animateFloat(
         initialValue = 0.42f,
         targetValue = 0.82f,
         animationSpec = infiniteRepeatable(
@@ -949,9 +1053,9 @@ fun LoadingRowsSkeleton(modifier: Modifier = Modifier, count: Int = 3) {
         ),
         label = "skeletonAlpha",
     )
-    val base = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = alpha)
+    val base = MaterialTheme.colorScheme.surfaceContainerHigh
     val widths = listOf(0.56f to 0.72f, 0.44f to 0.62f, 0.64f to 0.50f)
-    Column(modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth().graphicsLayer { alpha = alphaState.value }) {
         repeat(count) { i ->
             val (titleW, detailW) = widths[i % widths.size]
             Row(

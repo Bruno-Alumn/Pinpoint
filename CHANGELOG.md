@@ -2,6 +2,32 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.0
+
+KML and GeoJSON routes, sharper recovery after interruptions, and a broad reliability and accessibility pass.
+
+### New
+- **KML and GeoJSON import**: open route files in either format alongside GPX, or share a route file straight to Pinpoint from another app.
+- **Picks up where you left off**: if Android closes Pinpoint in the background, your open screen, pin, and unfinished routine draft come back when you return.
+- **Swapped coordinates hint**: if latitude and longitude look reversed, search offers the corrected spot.
+- **More coordinate formats**: search and pasted links understand more degree, minute, and second styles, and decimal commas.
+
+### Maps and routes
+- **Routes across the Pacific**: routes that cross the 180° meridian draw correctly from either side.
+- **Large libraries and long routes**: 10,000-point routes and libraries with hundreds of favorites stay responsive.
+- **Overlapping favorites**: tapping a stack of favorites saved at the same spot cycles through each one.
+- **Offline maps**: cancelling, retrying, or running out of storage mid-download no longer leaves partial files or wrong cache sizes.
+
+### Reliability
+- **Routines**: schedules hold through time zone changes, daylight saving, midnight, and reboots.
+- **Mock location**: steadier timestamps, bearing, and altitude across pause, resume, and teleport, with clean recovery if Android restarts the service.
+- **Backups and saved data**: damaged entries are skipped so the rest can still be restored, and interrupted saves keep the previous copy.
+
+### Accessibility and layout
+- **Large text and landscape**: routines, directions, dialogs, the joystick, and the widget adapt to 2× text and short screens.
+- **TalkBack**: clearer labels, spoken status updates, and a joystick that can be expanded without dragging.
+- **Easier targets**: larger touch areas on map controls, chips, and stop rows.
+
 ## 1.14.0
 
 Custom-radius Area Wander and live Linger controls for realistic outdoor and indoor movement anywhere.

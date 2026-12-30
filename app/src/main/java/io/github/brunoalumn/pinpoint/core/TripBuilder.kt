@@ -40,10 +40,11 @@ class TripBuilder {
         var sinceWait = 0.0
         points.forEachIndexed { i, p ->
             val before = path.lastOrNull()
-            if (!append(p, speeds.getOrElse(i - 1) { mode.cruise }) || before == null) return@forEachIndexed
+            val segSpeed = speeds.getOrElse(i - 1) { mode.cruise }.let { if (it.isFinite() && it > 0.0) it else mode.cruise }
+            if (!append(p, segSpeed) || before == null) return@forEachIndexed
             sinceWait += Geo.distance(before.latLng, p.latLng)
             // Nobody waits at a light on a motorway, or on the doorstep of the destination.
-            if (i == points.lastIndex || sinceWait < waits.apart || p !in junctions || speeds.getOrElse(i - 1) { 0.0 } > 17) return@forEachIndexed
+            if (i == points.lastIndex || sinceWait < waits.apart || p !in junctions || segSpeed > 17) return@forEachIndexed
             val dice = dice(p)
             if (dice % 100 < waits.percent) {
                 halts += Halt(path.lastIndex, (waits.seconds.first + dice / 100 % (waits.seconds.last - waits.seconds.first + 1)).toDouble())
@@ -63,9 +64,10 @@ class TripBuilder {
 
     /** On foot to a stop, or between two. Whatever time is left over is spent waiting there. */
     fun walk(points: List<RoutePoint>, departs: Double, arrives: Double) = leg(TripLeg(TravelMode.WALK, 0, 0)) {
-        waitUntil(departs)
+        if (departs.isFinite()) waitUntil(departs)
         val line = distinct(listOfNotNull(path.lastOrNull()) + points)
-        val pace = (Geo.length(line) / max(arrives - clock, 1.0) * 1.05).coerceIn(1.15, 1.7)
+        val span = if (arrives.isFinite()) max(arrives - clock, 1.0) else 1.0
+        val pace = (Geo.length(line) / span * 1.05).coerceIn(1.15, 1.7)
         run(line, TravelMode.WALK, pace, null)
     }
 
@@ -75,12 +77,13 @@ class TripBuilder {
      */
     fun ride(template: TripLeg, points: List<RoutePoint>, departs: Double, arrives: Double, calls: List<Call>) = leg(template) {
         val mode = template.mode
-        waitUntil(departs)
+        if (departs.isFinite()) waitUntil(departs)
         val seed = distinct(listOfNotNull(path.lastOrNull()) + points)
         if (seed.isEmpty()) return@leg
         val (line, marks) = withStops(seed, calls.map { it.at })
         val cuts = listOf(0) + marks + line.lastIndex
-        val cruise = max(mode.cruise, 1.35 * Geo.length(line) / max(arrives - clock, 60.0))
+        val span = if (arrives.isFinite()) max(arrives - clock, 60.0) else 60.0
+        val cruise = max(mode.cruise, 1.35 * Geo.length(line) / span)
         for (k in 0 until cuts.lastIndex) {
             val call = calls.getOrNull(k)
             val hop = line.subList(cuts[k], cuts[k + 1] + 1)
@@ -99,7 +102,14 @@ class TripBuilder {
         }
     }
 
-    fun build(): PlannedTrip? = if (path.size < 2) null else PlannedTrip(path, Trip(legs, limits.map { (it * 100).roundToInt() / 100.0 }, halts))
+    fun build(): PlannedTrip? = if (path.size < 2) null else PlannedTrip(
+        path,
+        Trip(
+            legs,
+            limits.map { raw -> if (raw.isFinite() && raw > 0.0) ((raw * 100).roundToInt() / 100.0).coerceAtLeast(0.3) else 1.35 },
+            halts,
+        ),
+    )
 
     /** Runs [add], then records what it added as one leg. */
     private fun leg(template: TripLeg, add: () -> Unit) {
@@ -110,6 +120,7 @@ class TripBuilder {
     }
 
     private fun append(p: RoutePoint, limit: Double): Boolean {
+        if (!Geo.isValid(p.lat, p.lng)) return false
         val last = path.lastOrNull()
         if (last != null) {
             if (Geo.distance(last.latLng, p.latLng) <= 0.0) return false
@@ -158,7 +169,7 @@ class TripBuilder {
 
     companion object {
         private fun distinct(points: List<RoutePoint>): List<RoutePoint> = buildList {
-            for (p in points) if (isEmpty() || Geo.distance(last().latLng, p.latLng) > 0.0) add(p)
+            for (p in points) if (Geo.isValid(p.lat, p.lng) && (isEmpty() || Geo.distance(last().latLng, p.latLng) > 0.0)) add(p)
         }
 
         /** Adds a point to [line] beside each stop, in order, and says where they ended up. */

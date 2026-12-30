@@ -48,6 +48,9 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import java.util.Locale
+
+private const val MAX_NAME_LENGTH = 80
 
 /** Edits a name and, when [at] is given, the coordinates that go with it. */
 @Composable
@@ -61,7 +64,7 @@ fun NameDialog(title: String, name: String, onDismiss: () -> Unit, at: LatLng? =
     LaunchedEffect(Unit) { focus.requestFocus() }
     val save = {
         if (valid) {
-            onSave(text.text, parsed)
+            onSave(text.text.trim().take(MAX_NAME_LENGTH), parsed)
             onDismiss()
         }
     }
@@ -71,10 +74,10 @@ fun NameDialog(title: String, name: String, onDismiss: () -> Unit, at: LatLng? =
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 PinpointTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { if (it.text.length <= MAX_NAME_LENGTH || it.text.length < text.text.length) text = it },
                     label = "Name",
                     modifier = Modifier.fillMaxWidth().focusRequester(focus),
                     keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
@@ -134,14 +137,14 @@ fun FavoriteDialog(
             val finalTags = if (added.isNotEmpty()) LibraryFilter.normalizeTags(tags + added) else tags
             tags = finalTags
             tagInput = ""
-            onSave(name.text, parsed, finalTags)
+            onSave(name.text.trim().take(MAX_NAME_LENGTH), parsed, finalTags)
             onDismiss()
         }
     }
 
     val quickSuggestions = remember(suggestedTags, tags) {
-        val currentKeys = tags.mapTo(HashSet()) { it.lowercase() }
-        suggestedTags.filterNot { it.lowercase() in currentKeys }.take(8)
+        val currentKeys = tags.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
+        suggestedTags.filterNot { it.lowercase(Locale.ROOT) in currentKeys }.take(8)
     }
 
     AlertDialog(
@@ -153,7 +156,7 @@ fun FavoriteDialog(
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 PinpointTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { if (it.text.length <= MAX_NAME_LENGTH || it.text.length < name.text.length) name = it },
                     label = "Name",
                     modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
@@ -247,7 +250,7 @@ fun FavoriteDialog(
 private fun SelectedTagChip(tag: String, onRemove: () -> Unit) {
     Row(
         Modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primaryContainer)
             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
@@ -271,7 +274,7 @@ private fun SelectedTagChip(tag: String, onRemove: () -> Unit) {
 private fun SuggestedTagChip(tag: String, onAdd: () -> Unit) {
     Row(
         Modifier
-            .heightIn(min = 32.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)

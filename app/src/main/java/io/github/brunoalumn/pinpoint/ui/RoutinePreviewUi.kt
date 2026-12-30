@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -63,8 +64,14 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.pinpoint.auto.AtEnd
 import io.github.brunoalumn.pinpoint.auto.PreviewStep
@@ -185,6 +192,9 @@ fun RoutineTemplatesCard(
     }
 }
 
+/** Directional range arrow matching reading order in LTR and RTL layouts. */
+internal fun routineRangeArrow(rtl: Boolean): String = if (rtl) "←" else "→"
+
 /** Expandable dry-run timeline preview card shown inside the Routine Editor. */
 @Composable
 fun RoutineDryRunCard(
@@ -217,9 +227,10 @@ fun RoutineDryRunCard(
     val endLabel = remember(timeline.lastEventAtMs, timeline.startAtMs, is24Hour, zone) {
         Format.clockTime(timeline.lastEventAtMs, timeline.startAtMs, is24Hour, zone)
     }
-    val headerDetail = remember(timeline, startLabel, endLabel, units) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val headerDetail = remember(timeline, startLabel, endLabel, units, rtl) {
         buildString {
-            append("$startLabel → $endLabel")
+            append("$startLabel ${routineRangeArrow(rtl)} $endLabel")
             if (timeline.totalTravelSeconds > 0.0) {
                 append("  ·  ~${Format.duration(timeline.totalTravelSeconds)} travel")
             }
@@ -233,6 +244,7 @@ fun RoutineDryRunCard(
         Row(
             Modifier
                 .fillMaxWidth()
+                .semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }
                 .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse dry-run preview" else "Expand dry-run preview") {
                     expanded = !expanded
                 }
@@ -359,12 +371,22 @@ fun RoutinePreviewSheet(
                 onToggleStartMode = { useScheduled = it },
                 onPickMissingStep = null,
             )
-            Row(
-                Modifier.fillMaxWidth().padding(top = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SecondaryButton("Edit", onEdit, Modifier.weight(1f), Icons.Rounded.Edit)
-                PrimaryButton("Run now", Icons.Rounded.PlayArrow, onRun, Modifier.weight(1f), enabled = routine.isReady)
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+                if (shouldStackPinActions(maxWidth.value, fontScale)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryButton("Run now", Icons.Rounded.PlayArrow, onRun, Modifier.fillMaxWidth(), enabled = routine.isReady)
+                        SecondaryButton("Edit", onEdit, Modifier.fillMaxWidth(), Icons.Rounded.Edit)
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SecondaryButton("Edit", onEdit, Modifier.weight(1f), Icons.Rounded.Edit)
+                        PrimaryButton("Run now", Icons.Rounded.PlayArrow, onRun, Modifier.weight(1f), enabled = routine.isReady)
+                    }
+                }
             }
         }
     }
@@ -422,6 +444,10 @@ private fun RoutineTimelineBody(
         }
     }
 
+    val fontScale = LocalDensity.current.fontScale
+    val timeColWidth = routineTimeColumnWidthDp(fontScale, is24Hour).dp
+    val stackMeridiem = !is24Hour && fontScale >= STACK_MERIDIEM_FONT_SCALE
+
     Column(Modifier.fillMaxWidth()) {
         timeline.steps.forEachIndexed { idx, step ->
             if (idx > 0 || (idx == 0 && step.isRoute)) {
@@ -432,6 +458,7 @@ private fun RoutineTimelineBody(
                     seconds = step.travelSeconds,
                     estimated = step.travelEstimated,
                     units = units,
+                    timeColWidth = timeColWidth,
                 )
             }
             PreviewStepRow(
@@ -440,6 +467,8 @@ private fun RoutineTimelineBody(
                 is24Hour = is24Hour,
                 zone = zone,
                 hasNext = idx < timeline.steps.lastIndex || timeline.atEnd != AtEnd.STAY,
+                timeColWidth = timeColWidth,
+                stackMeridiem = stackMeridiem,
                 onPickMissingStep = onPickMissingStep,
             )
         }
@@ -453,6 +482,7 @@ private fun RoutineTimelineBody(
                 seconds = returnLeg.travelSeconds,
                 estimated = returnLeg.travelMeters >= 40.0,
                 units = units,
+                timeColWidth = timeColWidth,
             )
             EndFooterRow(
                 timeLabel = Format.clockTime(returnLeg.arriveAtMs, timeline.startAtMs, is24Hour, zone),
@@ -464,6 +494,8 @@ private fun RoutineTimelineBody(
                 } else {
                     "Starts over immediately"
                 },
+                timeColWidth = timeColWidth,
+                stackMeridiem = stackMeridiem,
             )
         } else if (timeline.atEnd == AtEnd.STOP) {
             EndFooterRow(
@@ -472,6 +504,8 @@ private fun RoutineTimelineBody(
                 tint = MaterialTheme.extra.real,
                 title = "Returns to real location",
                 detail = "Mock location stops automatically",
+                timeColWidth = timeColWidth,
+                stackMeridiem = stackMeridiem,
             )
         }
 
@@ -496,6 +530,7 @@ private fun TravelConnectorRow(
     seconds: Double,
     estimated: Boolean,
     units: Units,
+    timeColWidth: Dp,
 ) {
     val label = when {
         isRoute -> buildString {
@@ -511,10 +546,10 @@ private fun TravelConnectorRow(
         }
     }
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        Modifier.fillMaxWidth().padding(vertical = 3.dp).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Spacer(Modifier.width(TIME_COL_DP.dp))
+        Spacer(Modifier.width(timeColWidth))
         Box(Modifier.width(NODE_COL_DP.dp), contentAlignment = Alignment.Center) {
             Box(
                 Modifier
@@ -555,18 +590,24 @@ private fun PreviewStepRow(
     is24Hour: Boolean,
     zone: ZoneId,
     hasNext: Boolean,
+    timeColWidth: Dp,
+    stackMeridiem: Boolean,
     onPickMissingStep: ((Int) -> Unit)?,
 ) {
     val arriveLabel = Format.clockTime(step.arriveAtMs, referenceMs, is24Hour, zone)
     val leaveLabel = step.leaveAtMs?.let { Format.clockTime(it, referenceMs, is24Hour, zone) }
     val hasIssue = !step.hasTarget || step.lateForUntil
     val dotColor = if (hasIssue) MaterialTheme.extra.paused else MaterialTheme.colorScheme.primary
+    val hasInteractiveChip = !step.hasTarget && onPickMissingStep != null
 
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp)
+            .then(if (!hasInteractiveChip) Modifier.semantics(mergeDescendants = true) {} else Modifier),
         verticalAlignment = Alignment.Top,
     ) {
-        TimeColumnLabel(arriveLabel, Modifier.padding(top = 2.dp))
+        TimeColumnLabel(arriveLabel, timeColWidth, stackMeridiem, Modifier.padding(top = 2.dp))
         Box(
             Modifier.width(NODE_COL_DP.dp).padding(top = 5.dp),
             contentAlignment = Alignment.Center,
@@ -587,7 +628,7 @@ private fun PreviewStepRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val stayLine = when {
-                !hasNext -> if (step.linger) "Stays here · Lingers inside" else "Stays here"
+                !hasNext -> if (step.linger) "Stays here · Lingers" else "Stays here"
                 step.lateForUntil -> null
                 step.staySeconds <= 0.0 -> "No stay"
                 step.stayUntilMinute != null && leaveLabel != null -> buildString {
@@ -671,12 +712,14 @@ private fun EndFooterRow(
     tint: Color,
     title: String,
     detail: String,
+    timeColWidth: Dp,
+    stackMeridiem: Boolean,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(top = 4.dp),
+        Modifier.fillMaxWidth().padding(top = 4.dp).semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.Top,
     ) {
-        TimeColumnLabel(timeLabel, Modifier.padding(top = 2.dp))
+        TimeColumnLabel(timeLabel, timeColWidth, stackMeridiem, Modifier.padding(top = 2.dp))
         Box(
             Modifier.width(NODE_COL_DP.dp).padding(top = 2.dp),
             contentAlignment = Alignment.Center,
@@ -730,28 +773,61 @@ private fun WarningPill(text: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun TimeColumnLabel(formatted: String, modifier: Modifier = Modifier) {
-    val split = formatted.indexOf(" +")
-    val time = if (split > 0) formatted.substring(0, split) else formatted
-    val dayOffset = if (split > 0) formatted.substring(split + 1) else null
-    Column(modifier.width(TIME_COL_DP.dp)) {
+private fun TimeColumnLabel(
+    formatted: String,
+    width: Dp,
+    stackMeridiem: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val (primary, secondary) = splitClockLabel(formatted, stackMeridiem)
+    Column(modifier.width(width)) {
         Text(
-            time,
+            primary,
             style = MaterialTheme.typography.labelMedium.tabular,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             softWrap = false,
         )
-        if (dayOffset != null) {
+        if (secondary != null) {
             Text(
-                dayOffset,
+                secondary,
                 style = MaterialTheme.typography.labelSmall.tabular,
-                color = MaterialTheme.colorScheme.primary,
+                color = if (secondary.contains('+')) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                softWrap = false,
             )
         }
     }
 }
 
-private const val TIME_COL_DP = 64
+/**
+ * Computes the timeline clock column width so 12h and 24h times never clip up to 2.0x font scale.
+ * At >= 1.45x in 12h mode, meridiem stacks cleanly on line 2 so step titles keep generous room.
+ */
+internal fun routineTimeColumnWidthDp(fontScale: Float, is24Hour: Boolean): Float {
+    val scale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2f) else 1f
+    return when {
+        is24Hour -> (48f * scale).coerceIn(52f, 84f)
+        scale >= STACK_MERIDIEM_FONT_SCALE -> (44f * scale).coerceIn(64f, 84f)
+        else -> (64f * scale).coerceIn(64f, 92f)
+    }
+}
+
+/** Splits a formatted clock string (e.g. `"8:00 AM +1d"`) into primary line and optional secondary badge line. */
+internal fun splitClockLabel(formatted: String, stackMeridiem: Boolean): Pair<String, String?> {
+    val trimmed = formatted.trim()
+    val daySplit = trimmed.indexOf(" +")
+    val clockPart = if (daySplit > 0) trimmed.substring(0, daySplit) else trimmed
+    val dayOffset = if (daySplit > 0) trimmed.substring(daySplit + 1) else null
+    if (!stackMeridiem) return clockPart to dayOffset
+    val lastSpace = clockPart.indexOfLast { it.isWhitespace() }
+    if (lastSpace <= 0) return clockPart to dayOffset
+    val time = clockPart.substring(0, lastSpace).trim()
+    val meridiem = clockPart.substring(lastSpace + 1).trim()
+    if (time.isEmpty() || meridiem.isEmpty()) return clockPart to dayOffset
+    val secondary = if (dayOffset != null) "$meridiem $dayOffset" else meridiem
+    return time to secondary
+}
+
+private const val STACK_MERIDIEM_FONT_SCALE = 1.45f
 private const val NODE_COL_DP = 24

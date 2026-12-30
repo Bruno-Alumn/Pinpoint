@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +58,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -90,6 +93,7 @@ fun RouteProfileSection(
     onRetryElevation: () -> Unit,
     modifier: Modifier = Modifier,
     liveProgress: Float? = null,
+    returning: Boolean = false,
     externalScrubFraction: Float? = null,
     onScrub: ((Float, RouteProfilePoint) -> Unit)? = null,
     onScrubEnd: ((Float) -> Unit)? = null,
@@ -118,9 +122,10 @@ fun RouteProfileSection(
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
                 .clickable(role = Role.Button, onClickLabel = if (open) "Hide route profile" else "Show route profile", onClick = onToggleOpen)
-                .padding(start = 14.dp, end = 10.dp)
-                .height(44.dp),
+                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
+                .heightIn(min = 44.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(summaryIcon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -161,29 +166,39 @@ fun RouteProfileSection(
                         Row(
                             Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            MetricPill(
-                                label = "Elevation",
-                                icon = Icons.Rounded.Terrain,
-                                selected = activeMetric == ProfileMetric.ELEVATION,
-                                accentColor = accentColor,
-                                onClick = { onSelectMetric(ProfileMetric.ELEVATION) },
-                            )
-                            MetricPill(
-                                label = "Speed",
-                                icon = Icons.Rounded.Speed,
-                                selected = activeMetric == ProfileMetric.SPEED,
-                                accentColor = accentColor,
-                                onClick = { onSelectMetric(ProfileMetric.SPEED) },
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                if (liveProgress != null) "Drag to scrub" else "Drag to inspect",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
+                            Row(
+                                Modifier.selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                MetricPill(
+                                    label = "Elevation",
+                                    icon = Icons.Rounded.Terrain,
+                                    selected = activeMetric == ProfileMetric.ELEVATION,
+                                    accentColor = accentColor,
+                                    onClick = { onSelectMetric(ProfileMetric.ELEVATION) },
+                                )
+                                MetricPill(
+                                    label = "Speed",
+                                    icon = Icons.Rounded.Speed,
+                                    selected = activeMetric == ProfileMetric.SPEED,
+                                    accentColor = accentColor,
+                                    onClick = { onSelectMetric(ProfileMetric.SPEED) },
+                                )
+                            }
+                            if (LocalDensity.current.fontScale < 1.5f) {
+                                Text(
+                                    if (liveProgress != null) "Drag to scrub" else "Drag to inspect",
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.End,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -209,6 +224,7 @@ fun RouteProfileSection(
                             units = units,
                             accentColor = accentColor,
                             progressFraction = liveProgress,
+                            returning = returning,
                             inspectFraction = inspectFraction,
                             onTapFraction = { fraction ->
                                 if (liveProgress != null) {
@@ -272,10 +288,11 @@ private fun MetricPill(
     val border = if (selected) accentColor.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
     Row(
         Modifier
-            .heightIn(min = 30.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(fill)
             .border(1.dp, border, CircleShape)
+            .semantics { stateDescription = if (selected) "Selected" else "Not selected" }
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -336,9 +353,10 @@ private fun ElevationStatusBox(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(96.dp)
+            .heightIn(min = 96.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surface),
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
@@ -376,6 +394,7 @@ private fun InteractiveProfileCanvas(
     units: Units,
     accentColor: Color,
     progressFraction: Float?,
+    returning: Boolean,
     inspectFraction: Float?,
     onTapFraction: (Float) -> Unit,
     onScrubChange: (Float) -> Unit,
@@ -488,11 +507,14 @@ private fun InteractiveProfileCanvas(
             if (cursorFraction != null) {
                 val splitX = xOf(cursorFraction)
                 // Travelled portion carries richer fill; remaining portion stays calm.
+                // On a ping-pong return leg the dot moves right-to-left, so [splitX..width] is travelled.
+                val leftBrush = if (returning) drawCache.remainingBrush else drawCache.travelledBrush
+                val rightBrush = if (returning) drawCache.travelledBrush else drawCache.remainingBrush
                 clipRect(left = 0f, top = 0f, right = splitX, bottom = size.height) {
-                    drawPath(fillPath, drawCache.travelledBrush)
+                    drawPath(fillPath, leftBrush)
                 }
                 clipRect(left = splitX, top = 0f, right = width, bottom = size.height) {
-                    drawPath(fillPath, drawCache.remainingBrush)
+                    drawPath(fillPath, rightBrush)
                 }
             } else {
                 drawPath(fillPath, drawCache.neutralBrush)
@@ -583,12 +605,13 @@ private fun ProfileStatsFooter(
         }
     }
     Row(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             left,
+            Modifier.weight(1f).padding(end = 8.dp),
             style = MaterialTheme.typography.labelSmall.tabular,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

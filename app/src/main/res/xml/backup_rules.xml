@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <include domain="file" path="store/" />
+    <exclude domain="file" path="store/library.json.tmp" />
+    <exclude domain="file" path="store/prefs.json.tmp" />
+    <exclude domain="file" path="store/library.json.damaged" />
+    <exclude domain="file" path="store/prefs.json.damaged" />
 </full-backup-content>

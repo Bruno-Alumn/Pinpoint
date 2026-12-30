@@ -30,6 +30,14 @@ interface MapGestureListener {
     fun onMapMoved()
 }
 
+/** Resolves a finite pinch-zoom focus, falling back to [previousFocus] if [currentCentroid] is unspecified. */
+internal fun resolvePinchFocus(currentCentroid: Offset, previousFocus: Offset): Offset =
+    if (currentCentroid != Offset.Unspecified && currentCentroid.x.isFinite() && currentCentroid.y.isFinite()) {
+        currentCentroid
+    } else {
+        previousFocus
+    }
+
 /**
  * Pan, fling, pinch around the fingers, double-tap to zoom in, double-tap and drag to zoom with
  * one thumb, and two-finger tap to zoom out.
@@ -45,14 +53,18 @@ suspend fun PointerInputScope.mapGestures(state: MapState, listener: MapGestureL
 
     awaitEachGesture {
         val down = awaitFirstDown()
+        state.setGesturing(true)
+        pendingTap?.cancel()
+        pendingTap = null
         val wasMoving = state.animating
         state.stopAnimation()
         val second = lastTap != Offset.Unspecified &&
             down.uptimeMillis - lastTapAt < doubleTapMs && (down.position - lastTap).getDistance() < tapSpread
-        if (second) pendingTap?.cancel()
         lastTap = Offset.Unspecified
 
-        val handle = if (second) null else listener.grab(down.position)
+        var activeHandle = if (second) null else listener.grab(down.position)
+        var draggedHandle = false
+        var dragFinished = false
         val tracker = VelocityTracker().apply { addPointerInputChange(down) }
         var travelled = Offset.Zero
         var pastSlop = false
@@ -62,65 +74,96 @@ suspend fun PointerInputScope.mapGestures(state: MapState, listener: MapGestureL
         var centroid = down.position
         var cancelled = false
 
-        while (true) {
-            val event = awaitPointerEvent()
-            val pressed = event.changes.filter { it.pressed }
-            upAt = event.changes.first().uptimeMillis
-            if (pressed.isEmpty()) {
-                // Compose reports a cancelled touch, such as one that became the back gesture, as a lift that is already consumed.
-                cancelled = event.changes.all { it.isConsumed }
-                break
-            }
-            fingers = maxOf(fingers, pressed.size)
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val pressed = event.changes.filter { it.pressed }
+                upAt = event.changes.first().uptimeMillis
+                if (pressed.isEmpty()) {
+                    // Compose reports a cancelled touch, such as one that became the back gesture, as a lift that is already consumed.
+                    cancelled = event.changes.all { it.isConsumed }
+                    break
+                }
+                fingers = maxOf(fingers, pressed.size)
 
-            if (pressed.size > 1) {
-                val focus = event.calculateCentroid(useCurrent = false)
-                if (focus != Offset.Unspecified) {
-                    val scale = event.calculateZoom()
-                    val pan = event.calculatePan()
-                    travelled += pan
-                    if (pinched || scale !in 0.995f..1.005f || travelled.getDistance() > slop) {
-                        pinched = true
-                        if (!pastSlop) listener.onMapMoved()
+                if (pressed.size > 1) {
+                    val finishing = activeHandle
+                    if (draggedHandle && !dragFinished && finishing != null) {
+                        dragFinished = true
+                        listener.onDragEnd(finishing)
+                    }
+                    activeHandle = null
+                    draggedHandle = false
+                    val focus = event.calculateCentroid(useCurrent = false)
+                    if (focus != Offset.Unspecified) {
+                        val scale = event.calculateZoom()
+                        val pan = event.calculatePan()
+                        travelled += pan
+                        if (pinched || scale !in 0.995f..1.005f || travelled.getDistance() > slop) {
+                            pinched = true
+                            if (!pastSlop) listener.onMapMoved()
+                            pastSlop = true
+                            state.panBy(pan)
+                            if (scale.isFinite() && scale > 0f) {
+                                state.zoomBy(log2(scale.toDouble()), resolvePinchFocus(event.calculateCentroid(), focus))
+                            }
+                        }
+                        centroid = focus
+                    }
+                    tracker.resetTracking()
+                } else {
+                    val change = pressed[0]
+                    val delta = change.positionChange()
+                    travelled += delta
+                    if (!pastSlop && travelled.getDistance() > slop) {
                         pastSlop = true
-                        state.panBy(pan)
-                        if (scale > 0f) state.zoomBy(log2(scale.toDouble()), event.calculateCentroid())
+                        if (activeHandle == null) listener.onMapMoved()
                     }
-                    centroid = focus
-                }
-                tracker.resetTracking()
-            } else {
-                val change = pressed[0]
-                val delta = change.positionChange()
-                travelled += delta
-                if (!pastSlop && travelled.getDistance() > slop) {
-                    pastSlop = true
-                    if (handle == null) listener.onMapMoved()
-                }
-                if (pastSlop) when {
-                    // Lifted above the fingertip, so the marker stays visible while it moves.
-                    handle != null && fingers == 1 -> listener.onDrag(handle, change.position - Offset(0f, fingerLift))
-                    second && fingers == 1 -> state.zoomBy(delta.y / 120.0 / density, down.position)
-                    else -> {
-                        state.panBy(delta)
-                        tracker.addPointerInputChange(change)
+                    if (pastSlop) when {
+                        // Lifted above the fingertip, so the marker stays visible while it moves.
+                        activeHandle != null && fingers == 1 -> {
+                            draggedHandle = true
+                            listener.onDrag(activeHandle, change.position - Offset(0f, fingerLift))
+                        }
+                        second && fingers == 1 -> state.zoomBy(delta.y / 120.0 / density, down.position)
+                        else -> {
+                            state.panBy(delta)
+                            tracker.addPointerInputChange(change)
+                        }
                     }
                 }
+                event.changes.forEach { it.consume() }
             }
-            event.changes.forEach { it.consume() }
+        } finally {
+            state.setGesturing(false)
+            val interruptedHandle = activeHandle
+            if (draggedHandle && !dragFinished && interruptedHandle != null) {
+                dragFinished = true
+                listener.onDragEnd(interruptedHandle)
+            }
         }
 
         val quick = upAt - down.uptimeMillis < 300
+        val finishingHandle = activeHandle
         when {
-            handle != null && pastSlop && fingers == 1 -> listener.onDragEnd(handle)
+            draggedHandle && finishingHandle != null -> if (!dragFinished) {
+                dragFinished = true
+                listener.onDragEnd(finishingHandle)
+            }
             cancelled -> Unit
             pastSlop -> if (!second || fingers > 1) {
                 val limit = viewConfiguration.maximumFlingVelocity
                 val v = tracker.calculateVelocity(Velocity(limit, limit))
                 if (!pinched) state.fling(Offset(v.x, v.y))
             }
-            fingers == 2 && quick -> state.animateZoom(-1.0, centroid)
-            second && quick -> state.animateZoom(1.0, down.position)
+            fingers == 2 && quick -> {
+                listener.onMapMoved()
+                state.animateZoom(-1.0, centroid)
+            }
+            second && quick -> {
+                listener.onMapMoved()
+                state.animateZoom(1.0, down.position)
+            }
             // A tap that only stopped a fling was not meant to drop a pin.
             quick && !wasMoving -> {
                 lastTapAt = upAt

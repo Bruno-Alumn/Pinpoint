@@ -145,26 +145,29 @@ object RouteProfileBuilder {
         speedKmh: Double = 5.0,
         sampleCount: Int = DEFAULT_SAMPLES,
     ): RouteProfile? {
-        if (path.size < 2) return null
-        val cumulative = cumulativeMeters(path)
+        val allValid = path.all { Geo.isValid(it.lat, it.lng) }
+        val activeTrip = if (allValid) trip?.takeIf { realistic && it.fits(path) } else null
+        val safePath = if (allValid) path else path.filter { Geo.isValid(it.lat, it.lng) }
+        if (safePath.size < 2) return null
+        val cumulative = cumulativeMeters(safePath)
         val total = cumulative.last()
         if (!total.isFinite() || total <= 0.0) return null
 
         val count = sampleCount.coerceIn(2, 240)
         val knownEle = ArrayList<Pair<Double, Double>>()
-        for (i in path.indices) {
-            val ele = path[i].ele
+        for (i in safePath.indices) {
+            val ele = safePath[i].ele
             if (ele != null && ele.isFinite()) knownEle += cumulative[i] to ele
         }
         val hasEle = knownEle.size >= 2
 
-        val activeTrip = trip?.takeIf { realistic && it.fits(path) }
-        val timeline = activeTrip?.let { Timeline(path, it) }
+        val timeline = activeTrip?.let { Timeline(safePath, it) }
         val steadyKmh = if (speedKmh.isFinite() && speedKmh > 0.0) speedKmh else 0.0
 
         val interiorHalts = if (activeTrip != null) {
             activeTrip.halts
-                .filter { it.seconds > 0.0 && it.at in 1 until path.lastIndex }
+                .filter { it.seconds > 0.0 && it.at in 1 until safePath.lastIndex }
+                .distinctBy { it.at }
                 .map { cumulative[it.at] }
                 .sorted()
         } else {
@@ -175,13 +178,14 @@ object RouteProfileBuilder {
         val points = ArrayList<RouteProfilePoint>(count)
         var segIdx = 0
         var eleCursor = 0
+        var haltCursor = 0
         for (s in 0 until count) {
             val fraction = s.toFloat() / (count - 1)
             val d = if (s == count - 1) total else total * fraction
-            while (segIdx + 1 < path.lastIndex && cumulative[segIdx + 1] < d) segIdx++
+            while (segIdx + 1 < safePath.lastIndex && cumulative[segIdx + 1] < d) segIdx++
             val segLen = cumulative[segIdx + 1] - cumulative[segIdx]
             val segT = if (segLen > 0.0) ((d - cumulative[segIdx]) / segLen).coerceIn(0.0, 1.0) else 0.0
-            val pos = Geo.interpolate(path[segIdx].latLng, path[segIdx + 1].latLng, segT)
+            val pos = Geo.interpolate(safePath[segIdx].latLng, safePath[segIdx + 1].latLng, segT)
 
             val ele = if (hasEle) {
                 while (eleCursor + 1 < knownEle.lastIndex && knownEle[eleCursor + 1].first < d) eleCursor++
@@ -195,7 +199,10 @@ object RouteProfileBuilder {
             val halted: Boolean
             if (timeline != null) {
                 val t = timeline.secondsAt(d)
-                val nearHalt = s in 1 until count - 1 && interiorHalts.any { kotlin.math.abs(it - d) <= halfStep }
+                while (haltCursor < interiorHalts.size && interiorHalts[haltCursor] < d - halfStep) haltCursor++
+                val nearHalt = s in 1 until count - 1 &&
+                    haltCursor < interiorHalts.size &&
+                    interiorHalts[haltCursor] <= d + halfStep
                 if (nearHalt) {
                     speedValue = 0.0
                     halted = true
@@ -234,7 +241,9 @@ object RouteProfileBuilder {
                 val prev = prevEle
                 if (prev != null) {
                     val delta = e - prev
-                    if (delta > 0.0) gainM += delta else lossM += -delta
+                    if (delta.isFinite()) {
+                        if (delta > 0.0) gainM += delta else lossM += -delta
+                    }
                 }
                 prevEle = e
             }
@@ -269,7 +278,10 @@ object RouteProfileBuilder {
     private fun cumulativeMeters(path: List<RoutePoint>): DoubleArray {
         val cumulative = DoubleArray(path.size)
         for (i in 1 until path.size) {
-            cumulative[i] = cumulative[i - 1] + Geo.distance(path[i - 1].latLng, path[i].latLng)
+            val a = path[i - 1]
+            val b = path[i]
+            val d = if (Geo.isValid(a.lat, a.lng) && Geo.isValid(b.lat, b.lng)) Geo.distance(a.latLng, b.latLng) else 0.0
+            cumulative[i] = cumulative[i - 1] + if (d.isFinite()) d else 0.0
         }
         return cumulative
     }

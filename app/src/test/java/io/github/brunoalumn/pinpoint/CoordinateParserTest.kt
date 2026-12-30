@@ -141,4 +141,128 @@ class CoordinateParserTest {
         assertNull(CoordinateParser.find("Call me at 10, or 11"))
         assertEquals("https://maps.app.goo.gl/AbC", CoordinateParser.firstUrl("Look: https://maps.app.goo.gl/AbC."))
     }
+
+    @Test fun `integer fractions are rejected while decimal slashes and labeled pairs parse`() {
+        rejects("12/25", "3/4", "20/04")
+        check("40.4168 / -3.7038", 40.4168, -3.7038)
+        check("loc:40.4168,-3.7038", 40.4168, -3.7038)
+        check("lat: 40.4168, lon: -3.7038", 40.4168, -3.7038)
+        check("lat=40.4168, lng=-3.7038", 40.4168, -3.7038)
+        check("latitude: 40.4168; longitude: -3.7038", 40.4168, -3.7038)
+        check("lon: -3.7038, lat: 40.4168", 40.4168, -3.7038)
+        check("""{"lat": 40.4168, "lng": -3.7038}""", 40.4168, -3.7038)
+    }
+
+    @Test fun `dms preserves missing-minute slots, mixed hemispheres, slashes and rejects malformed tokens`() {
+        check("40° 30\" N 3° 15\" W", 40 + 30 / 3600.0, -(3 + 15 / 3600.0))
+        check("40° 30\", -3° 15\"", 40 + 30 / 3600.0, -(3 + 15 / 3600.0))
+        check("40°25'00\"N / 3°42'14\"W", 40 + 25 / 60.0, -(3 + 42 / 60.0 + 14 / 3600.0))
+        check("N40°25'00\" 3°42'14\"W", 40 + 25 / 60.0, -(3 + 42 / 60.0 + 14 / 3600.0))
+        check("N40°25'00\" / 3°42'14\"W", 40 + 25 / 60.0, -(3 + 42 / 60.0 + 14 / 3600.0))
+        rejects(
+            "1.2.3 N 4.5.6 W",
+            "40..5N 3W",
+            "40.5° 25' N 3° W",
+            "40° 25.5' 10\" N 3° W",
+            "40°25'10\"5 N 3° W",
+        )
+    }
+
+    @Test fun `bing, here, waze, generic lat-lon and dms query links parse`() {
+        check("https://www.bing.com/maps?cp=40.4168~-3.7038&lvl=15", 40.4168, -3.7038)
+        val bingPin = CoordinateParser.parse("https://www.bing.com/maps?sp=point.40.4168_-3.7038_Puerta%20del%20Sol&cp=1.0~2.0")!!
+        assertEquals(40.4168, bingPin.latLng.lat, 1e-9)
+        assertEquals(-3.7038, bingPin.latLng.lng, 1e-9)
+        assertEquals("Puerta del Sol", bingPin.label)
+
+        check("https://wego.here.com/?map=40.4168,-3.7038,15,normal", 40.4168, -3.7038)
+        check("https://share.here.com/l/40.4168,-3.7038,Puerta+del+Sol", 40.4168, -3.7038)
+        check("https://www.waze.com/live-map/directions?to=ll.40.4168%2C-3.7038", 40.4168, -3.7038)
+        check("https://www.openstreetmap.org/?lat=40.4168&lon=-3.7038&zoom=15", 40.4168, -3.7038)
+        check("https://example.org/map?lat=40.4168&lng=-3.7038", 40.4168, -3.7038)
+
+        val dmsLat = 40 + 25 / 60.0 + 0.5 / 3600
+        val dmsLng = -(3 + 42 / 60.0 + 13.7 / 3600)
+        check("geo:0,0?q=40%C2%B025'00.5%22N+3%C2%B042'13.7%22W", dmsLat, dmsLng)
+        check("https://maps.google.com/?q=40%C2%B025'00.5%22N+3%C2%B042'13.7%22W", dmsLat, dmsLng)
+
+        assertEquals("Museo del Prado", CoordinateParser.queryText("https://maps.apple.com/place?name=Museo+del+Prado"))
+        assertEquals("Museo del Prado", CoordinateParser.queryText("https://www.google.com/maps/search/Museo+del+Prado/"))
+    }
+
+    @Test fun `find skips invalid earlier pairs, handles unicode minus, embedded labeled and embedded dms`() {
+        val skipped = CoordinateParser.find("v99.123, 200.456 — actually meet at 40.4168, \u22123.7038 please")!!
+        assertEquals(40.4168, skipped.latLng.lat, 1e-9)
+        assertEquals(-3.7038, skipped.latLng.lng, 1e-9)
+
+        val labeled = CoordinateParser.find("Drop pin at lon: -3.7038, lat: 40.4168.")!!
+        assertEquals(40.4168, labeled.latLng.lat, 1e-9)
+        assertEquals(-3.7038, labeled.latLng.lng, 1e-9)
+
+        val dmsSuffix = CoordinateParser.find("Landmark is at 40°25'00.5\"N 3°42'13.7\"W near the square.")!!
+        assertEquals(40 + 25 / 60.0 + 0.5 / 3600, dmsSuffix.latLng.lat, 1e-9)
+        assertEquals(-(3 + 42 / 60.0 + 13.7 / 3600), dmsSuffix.latLng.lng, 1e-9)
+
+        val dmsPrefix = CoordinateParser.find("Meet at N 40°25'00.5\" W 3°42'13.7\".")!!
+        assertEquals(40 + 25 / 60.0 + 0.5 / 3600, dmsPrefix.latLng.lat, 1e-9)
+        assertEquals(-(3 + 42 / 60.0 + 13.7 / 3600), dmsPrefix.latLng.lng, 1e-9)
+    }
+
+    @Test fun `negative zero normalizes and detectSwapped suggests without relaxing parse`() {
+        val zero = CoordinateParser.parse("-0.0, -0.0")!!
+        assertEquals(0, zero.latLng.lat.compareTo(0.0))
+        assertEquals(0, zero.latLng.lng.compareTo(0.0))
+
+        // parse() strictly rejects out-of-range latitude while detectSwapped() offers a safe suggestion.
+        assertNull(CoordinateParser.parse("139.6503, 35.6762"))
+        val swapped = CoordinateParser.detectSwapped("139.6503, 35.6762")!!
+        assertEquals(35.6762, swapped.lat, 1e-9)
+        assertEquals(139.6503, swapped.lng, 1e-9)
+
+        assertNull(CoordinateParser.detectSwapped("40.4168, -3.7038"))
+        assertNull(CoordinateParser.detectSwapped("91, 10"))
+        assertNull(CoordinateParser.detectSwapped("190.5, 10.0"))
+        assertNull(CoordinateParser.detectSwapped("95.0, 95.0"))
+    }
+
+    @Test fun `unicode dashes, typographic spaces, quotes, prime-less ddm and comma decimals parse cleanly`() {
+        check("40.4168, \u20133.7038", 40.4168, -3.7038)
+        check("40.4168, \u20143.7038", 40.4168, -3.7038)
+        check("40.4168\uFF0C\uFF0D3.7038", 40.4168, -3.7038)
+        check("40.4168\u3000-3.7038", 40.4168, -3.7038)
+        check("\u201C40.4168, -3.7038\u201D", 40.4168, -3.7038)
+        check("\u00AB40.4168, -3.7038\u00BB", 40.4168, -3.7038)
+
+        val dmsLat = 40 + 25 / 60.0 + 0.5 / 3600
+        val dmsLng = -(3 + 42 / 60.0 + 13.7 / 3600)
+        check("40°\u200925′\u200900.5″\u202FN 3°\u200942′\u200913.7″\u202FW", dmsLat, dmsLng)
+        // Unmatched trailing curly double-quote is preserved as seconds, not stripped as a wrapper.
+        check("40° 30\u201D, -3° 10\u201D", 40 + 30 / 3600.0, -(3 + 10 / 3600.0))
+
+        val ddmLat = 40 + 25.008 / 60
+        val ddmLng = -(3 + 42.228 / 60)
+        check("40° 25.008 N, 3° 42.228 W", ddmLat, ddmLng)
+        check("N 40° 25.008, W 003° 42.228", ddmLat, ddmLng)
+        check("N40 25.008 W003 42.228", ddmLat, ddmLng)
+        rejects("40.5° 25 N 3° W", "40° 60 N 3° W")
+
+        // European comma-decimals in labeled and embedded prose without breaking standard lat, lng.
+        check("lat: 40,4168; lon: -3,7038", 40.4168, -3.7038)
+        check("lon: -3,7038; lat: 40,4168", 40.4168, -3.7038)
+        val embeddedComma = CoordinateParser.find("Meet at 40,4168; -3,7038.")!!
+        assertEquals(40.4168, embeddedComma.latLng.lat, 1e-9)
+        assertEquals(-3.7038, embeddedComma.latLng.lng, 1e-9)
+        val embeddedLabeledComma = CoordinateParser.find("Drop at lat: 40,4168; lon: -3,7038.")!!
+        assertEquals(40.4168, embeddedLabeledComma.latLng.lat, 1e-9)
+        assertEquals(-3.7038, embeddedLabeledComma.latLng.lng, 1e-9)
+
+        // Swapped detection with Unicode en-dash and labeled out-of-range pairs (parse still rejects).
+        assertNull(CoordinateParser.parse("lat: 139.6503, lon: 35.6762"))
+        val swappedDash = CoordinateParser.detectSwapped("139.6503, \u201335.6762")!!
+        assertEquals(-35.6762, swappedDash.lat, 1e-9)
+        assertEquals(139.6503, swappedDash.lng, 1e-9)
+        val swappedLabeled = CoordinateParser.detectSwapped("lat: 139.6503, lon: 35.6762")!!
+        assertEquals(35.6762, swappedLabeled.lat, 1e-9)
+        assertEquals(139.6503, swappedLabeled.lng, 1e-9)
+    }
 }

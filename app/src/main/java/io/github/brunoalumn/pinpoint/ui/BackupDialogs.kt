@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,7 +43,19 @@ import io.github.brunoalumn.pinpoint.data.BackupSelection
 import io.github.brunoalumn.pinpoint.data.Library
 import io.github.brunoalumn.pinpoint.data.PinpointBackup
 import io.github.brunoalumn.pinpoint.data.Settings
+import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+
+/** Returns a concise warning banner message when a partially corrupted backup had entries skipped. */
+internal fun backupSkippedWarning(document: BackupDocument): String? {
+    if (!document.hasSkippedData) return null
+    val summary = document.skippedSummary()
+    return if (!summary.isNullOrBlank()) {
+        "$summary — valid items can still be restored."
+    } else {
+        "Some damaged entries were skipped — valid items can still be restored."
+    }
+}
 
 /** Lets the user choose which categories to include when exporting a Pinpoint JSON backup. */
 @Composable
@@ -96,7 +109,7 @@ fun ExportBackupDialog(
                 BackupCategoryRow(
                     icon = Icons.Rounded.Tune,
                     title = "Settings",
-                    detail = "Theme, units, accuracy, intervals & joystick",
+                    detail = "Theme, units, linger, accuracy, intervals & joystick",
                     checked = selection.settings,
                     enabled = true,
                     onToggle = { selection = selection.copy(settings = it) },
@@ -163,6 +176,30 @@ fun RestoreBackupDialog(
                 Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val skippedWarning = remember(document) { backupSkippedWarning(document) }
+                if (skippedWarning != null) {
+                    val extra = MaterialTheme.extra
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.medium,
+                        color = extra.pausedContainer,
+                        contentColor = extra.onPausedContainer,
+                        border = BorderStroke(1.dp, extra.paused.copy(alpha = 0.35f)),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, null, Modifier.size(18.dp), tint = extra.paused)
+                            Text(
+                                text = skippedWarning,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extra.onPausedContainer,
+                            )
+                        }
+                    }
+                }
                 Segmented(
                     options = listOf(BackupMode.MERGE to "Merge", BackupMode.REPLACE to "Replace"),
                     selected = mode,
@@ -205,7 +242,7 @@ fun RestoreBackupDialog(
                 BackupCategoryRow(
                     icon = Icons.Rounded.Tune,
                     title = "Settings",
-                    detail = if (document.settings == null) "Not in backup" else "Theme, units, accuracy, intervals & joystick",
+                    detail = if (document.settings == null) "Not in backup" else "Theme, units, linger, accuracy, intervals & joystick",
                     checked = selection.settings && document.settings != null,
                     enabled = document.settings != null,
                     onToggle = { selection = selection.copy(settings = it) },
@@ -285,14 +322,14 @@ private fun BackupCategoryRow(
                     title,
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.onSurface,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     detail,
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = colors.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

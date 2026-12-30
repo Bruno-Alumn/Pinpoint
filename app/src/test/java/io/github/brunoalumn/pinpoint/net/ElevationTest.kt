@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.net
 
+import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
+import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
 
 class ElevationTest {
@@ -92,5 +94,104 @@ class ElevationTest {
         assertNotNull(enriched)
         assertTrue("expected multiple tiles, got ${urls.size}", urls.size >= 2)
         assertEquals("each unique tile should be fetched exactly once", urls.size, calls.get())
+    }
+
+    @Test
+    fun elevationRejectsInvalidCoordsZeroDimTilesAndFastFailsOfflineWhileUsingDiskCache() = runTest {
+        val zeroTile = object : ElevationTile {
+            override val width: Int = 0
+            override val height: Int = 0
+            override fun heightAt(x: Int, y: Int): Double = error("Must not read pixels from 0x0 tile")
+        }
+        val netCalls = AtomicInteger(0)
+        val broken = Elevation(
+            context = null,
+            disk = DiskTileCache(folder.newFolder("ele-invalid")),
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = {
+                netCalls.incrementAndGet()
+                byteArrayOf(1)
+            },
+            decodeTile = { zeroTile },
+        )
+        assertNull(broken.at(LatLng(Double.NaN, 0.0)))
+        assertEquals(0.0, broken.geoidOffset(LatLng(95.0, 0.0)), 0.0)
+        assertEquals(0, netCalls.get())
+        // Zero-dimension tile returns null cleanly instead of throwing.
+        assertNull(broken.at(LatLng(40.4, -3.7)))
+
+        // Offline fast-fail across 10+ tiles: pre-populate one tile on disk, then throw UnknownHostException on network.
+        val disk = DiskTileCache(folder.newFolder("ele-offline-fastfail"))
+        val cachedPoint = RoutePoint(40.40, -3.70)
+        // Warm cache for the starting tile while online.
+        val warmer = Elevation(
+            context = null,
+            disk = disk,
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = { byteArrayOf(42) },
+            decodeTile = { ConstantTile(300.0) },
+        )
+        assertEquals(300.0, warmer.at(cachedPoint.latLng)!!, 0.0)
+
+        // Now go offline on a 12-tile route: cached starting points still resolve while S3 fails fast on first DNS error.
+        val offlineCalls = AtomicInteger(0)
+        val offline = Elevation(
+            context = null,
+            disk = disk,
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = {
+                offlineCalls.incrementAndGet()
+                throw UnknownHostException("offline")
+            },
+            decodeTile = { ConstantTile(300.0) },
+        )
+        val longRoute = buildList {
+            add(RoutePoint(40.400, -3.700))
+            add(RoutePoint(40.401, -3.701)) // same cached tile
+            for (i in 1..12) add(RoutePoint(40.40 + i * 0.12, -3.70 + i * 0.12)) // 12 distinct uncached tiles
+        }
+        val partial = offline.enrichPath(longRoute)
+        assertNotNull("Cached tile should still allow partial enrichment offline", partial)
+        assertTrue("Expected offline DNS fast-fail (<= 3 workers), got ${offlineCalls.get()}", offlineCalls.get() <= 3)
+    }
+
+    @Test
+    fun elevationHandlesPolarAntimeridianCoordsEvictsCorruptDiskTileAndSamplesDirectly() = runTest {
+        val disk = DiskTileCache(folder.newFolder("ele-corrupt-polar"))
+        val validBytes = byteArrayOf(1, 2, 3, 4)
+        val corruptBytes = byteArrayOf(9, 9)
+        var failNetwork = true
+        val elevation = Elevation(
+            context = null,
+            disk = disk,
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = {
+                if (failNetwork) throw IOException("offline") else validBytes
+            },
+            decodeTile = { bytes -> if (bytes.contentEquals(validBytes)) ConstantTile(420.0) else null },
+        )
+
+        // Polar and antimeridian coordinates clamp cleanly into valid [0, 4095] z=12 tiles.
+        for (edge in listOf(LatLng(90.0, 0.0), LatLng(-90.0, 0.0), LatLng(0.0, 180.0), LatLng(0.0, -180.0))) {
+            val c = elevation.tileCoord(edge)
+            assertTrue("tx out of range for $edge: ${c.tx}", c.tx in 0..4095)
+            assertTrue("ty out of range for $edge: ${c.ty}", c.ty in 0..4095)
+        }
+
+        // Corrupt cached disk tile is evicted when decode fails offline so it doesn't waste space or keep failing.
+        val spot = LatLng(0.0, 179.95)
+        val key = elevation.tileCoord(spot).key
+        disk.put(key, corruptBytes)
+        assertNotNull(disk.get(key))
+        assertNull(elevation.at(spot))
+        assertNull("Corrupt disk tile should have been evicted", disk.get(key))
+
+        // Once back online, direct-sampling enrichPath across the antimeridian succeeds cleanly.
+        failNetwork = false
+        val crossDateLine = listOf(RoutePoint(0.0, 179.95), RoutePoint(0.0, -179.95))
+        val enriched = elevation.enrichPath(crossDateLine)
+        assertNotNull(enriched)
+        assertEquals(2, enriched!!.size)
+        assertTrue(enriched.all { it.ele == 420.0 })
     }
 }

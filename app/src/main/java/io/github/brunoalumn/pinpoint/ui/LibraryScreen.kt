@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -56,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,26 +76,53 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.FavoriteTagFilter
 import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Units
+import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 private val SHELF_TABS = listOf(Shelf.FAVORITES, Shelf.RECENT, Shelf.ROUTES, Shelf.ROUTINES)
 
+/** Low-frequency projection of [MockState] so 2–5 Hz motion ticks never recompose LibraryScreen. */
+@Immutable
+internal data class LibraryMockState(
+    val injecting: Boolean,
+    val paused: Boolean,
+    val activeRouteId: String?,
+    val origin: LatLng?,
+    val stationaryPosition: LatLng?,
+) {
+    companion object {
+        fun from(s: MockState): LibraryMockState = LibraryMockState(
+            injecting = s.injecting,
+            paused = s.run == RunState.PAUSED,
+            activeRouteId = s.route?.route?.id?.takeIf { it.isNotEmpty() },
+            origin = s.origin.takeIf { s.injecting },
+            stationaryPosition = s.position.takeIf { s.injecting && s.speedMps <= 0.0 },
+        )
+    }
+}
+
+private fun initialLibraryMock(vm: MainViewModel): LibraryMockState = LibraryMockState.from(vm.session.state.value)
+
 @Composable
 fun ScreenHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) = Row(
-    Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(60.dp),
+    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).heightIn(min = 60.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
     Text(
         title,
-        Modifier.weight(1f).padding(start = 6.dp),
+        Modifier.weight(1f).padding(start = 6.dp).semantics { heading() },
         style = MaterialTheme.typography.titleLarge,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
@@ -107,16 +135,19 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     val library by vm.store.library.collectAsStateWithLifecycle()
     val shelf = vm.shelf
     val running by vm.runner.status.collectAsStateWithLifecycle()
-    val mock by vm.session.state.collectAsStateWithLifecycle()
+    val mock by remember(vm) {
+        vm.session.state.map(LibraryMockState::from).distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialLibraryMock(vm) })
     var renaming by remember { mutableStateOf<SavedRoute?>(null) }
     var previewingRoutine by remember { mutableStateOf<Routine?>(null) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var untaggedOnly by rememberSaveable { mutableStateOf(false) }
 
+    val activeSelectedTag = selectedTag
     val rawTagFilter = when {
         untaggedOnly -> FavoriteTagFilter.Untagged
-        selectedTag != null -> FavoriteTagFilter.Tag(selectedTag!!)
+        activeSelectedTag != null -> FavoriteTagFilter.Tag(activeSelectedTag)
         else -> FavoriteTagFilter.All
     }
     val tagFilter = remember(library.favorites, rawTagFilter) {
@@ -130,20 +161,21 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     }
 
     val tagSummaries = remember(library.favorites) { LibraryFilter.collectTags(library.favorites) }
-    val showUntagged = remember(library.favorites) { LibraryFilter.hasUntagged(library.favorites) }
     val untaggedCount = remember(library.favorites) { LibraryFilter.untaggedCount(library.favorites) }
+    val showUntagged = untaggedCount > 0
+    val routeLengthCache = remember { HashMap<String, Pair<List<RoutePoint>, Double>>() }
 
-    val filteredFavorites = remember(library.favorites, filterQuery, tagFilter) {
-        LibraryFilter.filterFavorites(library.favorites, filterQuery, tagFilter)
+    val filteredFavorites = remember(shelf, library.favorites, filterQuery, tagFilter) {
+        if (shelf == Shelf.FAVORITES) LibraryFilter.filterFavorites(library.favorites, filterQuery, tagFilter) else emptyList()
     }
-    val filteredRoutes = remember(library.routes, filterQuery) {
-        LibraryFilter.filterRoutes(library.routes, filterQuery)
+    val filteredRoutes = remember(shelf, library.routes, filterQuery) {
+        if (shelf == Shelf.ROUTES) LibraryFilter.filterRoutes(library.routes, filterQuery) else emptyList()
     }
-    val filteredRoutines = remember(library.routines, filterQuery) {
-        LibraryFilter.filterRoutines(library.routines, filterQuery)
+    val filteredRoutines = remember(shelf, library.routines, filterQuery) {
+        if (shelf == Shelf.ROUTINES) LibraryFilter.filterRoutines(library.routines, filterQuery) else emptyList()
     }
-    val filteredHistory = remember(library.history, filterQuery) {
-        LibraryFilter.filterHistory(library.history, filterQuery)
+    val filteredHistory = remember(shelf, library.history, filterQuery) {
+        if (shelf == Shelf.RECENT) LibraryFilter.filterHistory(library.history, filterQuery) else emptyList()
     }
 
     val shelfHasItems = when (shelf) {
@@ -156,7 +188,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
 
     val export = rememberExporter(vm)
     val importGpx = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
-    val paused = mock.run == RunState.PAUSED
+    val paused = mock.paused
 
     val clearFilters = {
         filterQuery = ""
@@ -171,7 +203,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
         ScreenHeader("Library", { vm.screen = Screen.MAP }) {
             when (shelf) {
                 Shelf.RECENT -> if (library.history.isNotEmpty()) AccentTextButton("Clear", vm::clearHistory)
-                Shelf.ROUTES -> AccentTextButton("Import GPX", { importGpx.launch(arrayOf("*/*")) })
+                Shelf.ROUTES -> AccentTextButton("Import route", { importGpx.launch(arrayOf("*/*")) })
                 Shelf.ROUTINES -> AccentTextButton("New", { vm.editRoutine(null) })
                 Shelf.FAVORITES -> Unit
             }
@@ -279,7 +311,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     val activeTag = (tagFilter as? FavoriteTagFilter.Tag)?.name
                     items(filteredFavorites, key = { it.id }) { place ->
                         val activeHere = mock.injecting && (
-                            mock.position?.let { Geo.distance(it, place.at) <= 5.0 } == true ||
+                            mock.stationaryPosition?.let { Geo.distance(it, place.at) <= 5.0 } == true ||
                                 mock.origin?.let { Geo.distance(it, place.at) <= 5.0 } == true
                             )
                         val detail = if (activeHere) {
@@ -322,20 +354,20 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         EmptyState(
                             Icons.Rounded.Route,
                             "No saved routes yet",
-                            "Draw or import a GPX route on the map, then save it to keep it here.",
+                            "Draw or import a GPX, KML, or GeoJSON route on the map, then save it to keep it here.",
                             accent = MaterialTheme.colorScheme.primary,
                             action = {
-                                SecondaryButton("Import GPX", { importGpx.launch(arrayOf("*/*")) }, icon = Icons.Rounded.FileOpen)
+                                SecondaryButton("Import route", { importGpx.launch(arrayOf("*/*")) }, icon = Icons.Rounded.FileOpen)
                             },
                         )
                     } else if (filteredRoutes.isEmpty()) item {
                         FilteredEmptyState("No matching routes", clearFilters)
                     }
                     items(filteredRoutes, key = { it.id }) { route ->
-                        val activeRoute = route.id.isNotEmpty() && mock.route?.route?.id == route.id
+                        val activeRoute = route.id.isNotEmpty() && mock.activeRouteId == route.id
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated
                         ListRow(
-                            Icons.Rounded.Route, route.name, describe(route, units), { vm.openRoute(route) },
+                            Icons.Rounded.Route, route.name, describe(route, units, routeLengthCache), { vm.openRoute(route) },
                             Modifier.animateItem(),
                             tint = if (activeRoute) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             clickLabel = "Show on map",
@@ -418,7 +450,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         ListRow(
                             if (route == null) Icons.Rounded.Place else Icons.Rounded.Route,
                             entry.name,
-                            "${ago(entry.usedAt)}  ·  ${route?.let { describe(it, units) } ?: Format.coordinates(entry.at, 5)}",
+                            "${ago(entry.usedAt)}  ·  ${route?.let { describe(it, units, routeLengthCache) } ?: Format.coordinates(entry.at, 5)}",
                             { vm.openHistory(entry) }, Modifier.animateItem(), clickLabel = "Show on map",
                         ) {
                             PlainIconButton(
@@ -445,7 +477,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                         }
                                     }
                                 }
-                                MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.store.removeHistory(entry.id) }
+                                MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeHistory(entry.id) }
                             }
                         }
                     }
@@ -497,7 +529,7 @@ private fun LibraryFilterBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Box(Modifier.weight(1f).padding(horizontal = 10.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
                 if (query.isEmpty()) {
                     Text(
                         placeholder,
@@ -547,9 +579,27 @@ private fun describe(r: Routine): String {
     return listOfNotNull(schedule, if (r.steps.size == 1) "1 step" else "${r.steps.size} steps").joinToString("  ·  ")
 }
 
+/** Memoizes [Geo.length] per saved route ID & path identity so LazyColumn scrolling skips repeated O(N) scans. */
+internal fun cachedRouteLengthMeters(
+    cache: MutableMap<String, Pair<List<RoutePoint>, Double>>,
+    route: SavedRoute,
+): Double {
+    val key = route.id.takeIf { it.isNotEmpty() } ?: return Geo.length(route.path)
+    val hit = cache[key]
+    if (hit != null && hit.first === route.path) return hit.second
+    val meters = Geo.length(route.path)
+    if (cache.size > 512) cache.clear()
+    cache[key] = route.path to meters
+    return meters
+}
+
 @Composable
-private fun describe(route: SavedRoute, units: Units): String {
-    val meters = remember(route.path) { Geo.length(route.path) }
+private fun describe(
+    route: SavedRoute,
+    units: Units,
+    lengthCache: MutableMap<String, Pair<List<RoutePoint>, Double>>,
+): String {
+    val meters = remember(route.id, route.path) { cachedRouteLengthMeters(lengthCache, route) }
     return listOfNotNull(
         Format.distance(meters, units),
         if (route.realisticTrip != null) "Realistic pace" else Format.speed(route.speedKmh, units),

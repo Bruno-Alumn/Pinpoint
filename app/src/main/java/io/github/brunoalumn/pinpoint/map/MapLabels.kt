@@ -30,8 +30,18 @@ enum class LabelStyle(val sp: Float, val bold: Boolean, val spaced: Boolean = fa
 class MapLabel(val text: String, val style: LabelStyle, val x: Double, val y: Double, val angle: Float) {
     /** When it was first drawn, so it can fade in. */
     var shownAt = 0L
-    val id: String get() = "$style $text ${(x * 4096).toInt()} ${(y * 4096).toInt()}"
+    val id: String = "$style $text ${(x * 4096).toInt()} ${(y * 4096).toInt()}"
 }
+
+/** Antimeridian-safe spacing check for repeated labels of the same street name. */
+internal fun streetLabelsTooClose(
+    ax: Double,
+    ay: Double,
+    bx: Double,
+    by: Double,
+    world: Double,
+    density: Float,
+): Boolean = hypot(MapState.wrap(ax - bx), ay - by) * world < 320.0 * density
 
 /** Measures and draws names. One for the layout thread and one for the screen, as paints cannot be shared. */
 class LabelPens(private val density: Float, private val fontScale: Float) {
@@ -109,7 +119,7 @@ class LabelLayout(private val density: Float, fontScale: Float, private val lang
         for (c in found) {
             if (c.style == LabelStyle.STREET) {
                 val same = streets.getOrPut(c.text) { mutableListOf() }
-                if (same.any { hypot(it.x - c.x, it.y - c.y) * world < 320 * density }) continue
+                if (same.any { streetLabelsTooClose(it.x, it.y, c.x, c.y, world, density) }) continue
                 val boxes = boxes(c, x0, y0, world)
                 if (boxes.any { taken.collides(it) }) continue
                 for (b in boxes) taken.add(b)

@@ -96,11 +96,13 @@ object JoystickSpeedPresets {
     fun nudge(kmh: Double, delta: Int, units: Units): Double {
         val currentKmh = clampKmh(kmh)
         if (delta == 0) return currentKmh
-        val steps = abs(delta)
+        val steps = abs(delta.coerceIn(-500, 500))
         val up = delta > 0
         var display = toDisplaySpeed(currentKmh, units)
-        repeat(steps) {
-            display = stepDisplayOnce(display, up, units)
+        for (i in 0 until steps) {
+            val next = stepDisplayOnce(display, up, units)
+            if (next == display) break
+            display = next
         }
         return when (units) {
             Units.METRIC -> clampKmh(display)

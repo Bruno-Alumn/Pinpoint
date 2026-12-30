@@ -6,8 +6,10 @@ import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
+import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.animation.core.Animatable
@@ -28,10 +30,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -46,8 +51,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,6 +77,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -154,7 +162,10 @@ class JoystickOverlay(
     private val windows = context.getSystemService(WindowManager::class.java)
     private var view: ComposeView? = null
     private var owner: OverlayOwner? = null
+    private var miniAnchor: Pair<Int, Int>? = null
+    private var draggedWhileExpanded = false
     private var systemDark by mutableStateOf(isNightMode(context.resources.configuration))
+    private var maxHeightDp by mutableIntStateOf(520)
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -174,9 +185,26 @@ class JoystickOverlay(
         systemDark = isNightMode(context.resources.configuration)
         val saved = store.prefs.value.joystick
         val bounds = safeBounds()
+        refreshMaxHeightDp(bounds)
         val density = context.resources.displayMetrics.density
-        params.x = (saved.x ?: (bounds.left + (16 * density).toInt())).coerceIn(bounds.left, bounds.right)
-        params.y = (saved.y ?: (bounds.top + (bounds.height() * 0.28).toInt())).coerceIn(bounds.top, bounds.bottom)
+        val fontScale = context.resources.configuration.fontScale
+        val (estW, estH) = estimatedSizePx(saved.collapsed, density, fontScale)
+        val rawX = saved.x ?: (bounds.left + (16 * density).toInt())
+        val rawY = saved.y ?: (bounds.top + (bounds.height() * 0.28).toInt())
+        val (clampedX, clampedY) = clampOverlayPosition(
+            x = rawX,
+            y = rawY,
+            viewW = estW,
+            viewH = estH,
+            boundsLeft = bounds.left,
+            boundsTop = bounds.top,
+            boundsRight = bounds.right,
+            boundsBottom = bounds.bottom,
+        )
+        params.x = clampedX
+        params.y = clampedY
+        miniAnchor = null
+        draggedWhileExpanded = false
 
         val owner = OverlayOwner().also { it.start() }
         val view = ComposeView(context).apply {
@@ -187,6 +215,20 @@ class JoystickOverlay(
             addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
                 if (r - l != or - ol || b - t != ob - ot) post(::keepOnScreen)
             }
+            // Recover cleanly if Android detaches the overlay window (e.g. overlay permission revoked mid-session).
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    if (this@JoystickOverlay.view === v) {
+                        this@JoystickOverlay.view = null
+                        this@JoystickOverlay.owner?.stop()
+                        this@JoystickOverlay.owner = null
+                        miniAnchor = null
+                        draggedWhileExpanded = false
+                        session.showJoystick(false)
+                    }
+                }
+            })
         }
         try {
             windows.addView(view, params)
@@ -203,6 +245,8 @@ class JoystickOverlay(
     fun hide() {
         val view = view ?: return
         this.view = null
+        miniAnchor = null
+        draggedWhileExpanded = false
         try {
             windows.removeView(view)
         } catch (_: RuntimeException) {
@@ -214,20 +258,67 @@ class JoystickOverlay(
 
     fun onConfigurationChanged(newConfig: Configuration) {
         systemDark = isNightMode(newConfig)
+        val bounds = safeBounds()
+        refreshMaxHeightDp(bounds)
+        miniAnchor = reclampMiniAnchor(
+            anchor = miniAnchor,
+            density = context.resources.displayMetrics.density,
+            boundsLeft = bounds.left,
+            boundsTop = bounds.top,
+            boundsRight = bounds.right,
+            boundsBottom = bounds.bottom,
+        )
         keepOnScreen()
+        // WindowManager insets/metrics can settle one frame after Service.onConfigurationChanged on rotation/fold.
+        view?.post {
+            val settled = safeBounds()
+            refreshMaxHeightDp(settled)
+            miniAnchor = reclampMiniAnchor(
+                anchor = miniAnchor,
+                density = context.resources.displayMetrics.density,
+                boundsLeft = settled.left,
+                boundsTop = settled.top,
+                boundsRight = settled.right,
+                boundsBottom = settled.bottom,
+            )
+            keepOnScreen()
+        }
+    }
+
+    private fun refreshMaxHeightDp(bounds: Rect = safeBounds()) {
+        val d = context.resources.displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        maxHeightDp = ((bounds.height() / d) - 8f).roundToInt().coerceAtLeast(180)
     }
 
     fun keepOnScreen() {
         moveTo(params.x, params.y)
     }
 
-    private fun moveTo(x: Int, y: Int) {
+    private fun moveTo(x: Int, y: Int, overrideW: Int? = null, overrideH: Int? = null) {
         val view = view ?: return
+        if (!Settings.canDrawOverlays(context)) {
+            hide()
+            session.showJoystick(false)
+            return
+        }
         val bounds = safeBounds()
-        val maxX = (bounds.right - view.width).coerceAtLeast(bounds.left)
-        val maxY = (bounds.bottom - view.height).coerceAtLeast(bounds.top)
-        val nx = x.coerceIn(bounds.left, maxX)
-        val ny = y.coerceIn(bounds.top, maxY)
+        val (estW, estH) = estimatedSizePx(
+            store.prefs.value.joystick.collapsed,
+            context.resources.displayMetrics.density,
+            context.resources.configuration.fontScale,
+        )
+        val viewW = overrideW ?: if (view.width > 0) view.width else estW
+        val viewH = overrideH ?: if (view.height > 0) view.height else estH
+        val (nx, ny) = clampOverlayPosition(
+            x = x,
+            y = y,
+            viewW = viewW,
+            viewH = viewH,
+            boundsLeft = bounds.left,
+            boundsTop = bounds.top,
+            boundsRight = bounds.right,
+            boundsBottom = bounds.bottom,
+        )
         if (nx == params.x && ny == params.y) return
         params.x = nx
         params.y = ny
@@ -251,8 +342,9 @@ class JoystickOverlay(
         Rect(b.left + insets.left, b.top + insets.top, (b.right - insets.right).coerceAtLeast(b.left + insets.left), (b.bottom - insets.bottom).coerceAtLeast(b.top + insets.top))
     } else {
         @Suppress("DEPRECATION")
-        val p = Point().also { windows.defaultDisplay.getRealSize(it) }
-        Rect(0, 0, p.x, p.y)
+        val usable = Point().also { windows.defaultDisplay.getSize(it) }
+        val topInset = (24f * context.resources.displayMetrics.density).roundToInt().coerceIn(0, usable.y)
+        Rect(0, topInset, usable.x, usable.y)
     }
 
     /** Raw screen coordinates, because local ones shift as the window moves under the finger. */
@@ -260,6 +352,7 @@ class JoystickOverlay(
     @Composable
     private fun Modifier.dragWindow(onTap: () -> Unit = {}): Modifier {
         val drag = remember { WindowDrag() }
+        val currentOnTap by rememberUpdatedState(onTap)
         return pointerInteropFilter { e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -267,14 +360,40 @@ class JoystickOverlay(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = e.rawX - drag.fingerX
-                    val dy = e.rawY - drag.fingerY
-                    if (!drag.moved && hypot(dx, dy) > SLOP_DP * context.resources.displayMetrics.density) drag.moved = true
+                    if (drag.activePointerId == MotionEvent.INVALID_POINTER_ID) return@pointerInteropFilter true
+                    val idx = e.findPointerIndex(drag.activePointerId)
+                    if (idx < 0) return@pointerInteropFilter true
+                    val rawX = if (Build.VERSION.SDK_INT >= 29) e.getRawX(idx) else if (idx == 0) e.rawX else return@pointerInteropFilter true
+                    val rawY = if (Build.VERSION.SDK_INT >= 29) e.getRawY(idx) else if (idx == 0) e.rawY else return@pointerInteropFilter true
+                    val dx = rawX - drag.fingerX
+                    val dy = rawY - drag.fingerY
+                    if (!drag.moved && hypot(dx, dy) > SLOP_DP * context.resources.displayMetrics.density) {
+                        drag.moved = true
+                        if (!store.prefs.value.joystick.collapsed) {
+                            draggedWhileExpanded = true
+                            miniAnchor = null
+                        }
+                    }
                     if (drag.moved) moveTo((drag.windowX + dx).roundToInt(), (drag.windowY + dy).roundToInt())
                     true
                 }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    if (e.getPointerId(e.actionIndex) == drag.activePointerId) {
+                        if (drag.moved) savePosition()
+                        drag.reset()
+                    }
+                    true
+                }
                 MotionEvent.ACTION_UP -> {
-                    if (drag.moved) savePosition() else onTap()
+                    if (drag.activePointerId != MotionEvent.INVALID_POINTER_ID) {
+                        if (drag.moved) savePosition() else currentOnTap()
+                        drag.reset()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (drag.moved) savePosition()
+                    drag.reset()
                     true
                 }
                 else -> true
@@ -283,6 +402,7 @@ class JoystickOverlay(
     }
 
     private class WindowDrag {
+        var activePointerId = MotionEvent.INVALID_POINTER_ID
         var fingerX = 0f
         var fingerY = 0f
         var windowX = 0
@@ -290,10 +410,16 @@ class JoystickOverlay(
         var moved = false
 
         fun start(e: MotionEvent, params: WindowManager.LayoutParams) {
+            activePointerId = e.getPointerId(0)
             fingerX = e.rawX
             fingerY = e.rawY
             windowX = params.x
             windowY = params.y
+            moved = false
+        }
+
+        fun reset() {
+            activePointerId = MotionEvent.INVALID_POINTER_ID
             moved = false
         }
     }
@@ -320,7 +446,25 @@ class JoystickOverlay(
             ThemeMode.LIGHT -> false
         }
         PinpointTheme(dark = dark) {
-            val collapse: (Boolean) -> Unit = { c -> store.updatePrefs { it.copy(joystick = it.joystick.copy(collapsed = c)) } }
+            val collapse: (Boolean) -> Unit = { c ->
+                if (!c) {
+                    miniAnchor = params.x to params.y
+                    draggedWhileExpanded = false
+                } else {
+                    val (targetX, targetY) = resolveCollapsePosition(
+                        expandedX = params.x,
+                        expandedY = params.y,
+                        savedMiniAnchor = miniAnchor,
+                        draggedWhileExpanded = draggedWhileExpanded,
+                    )
+                    miniAnchor = null
+                    draggedWhileExpanded = false
+                    val (estW, estH) = estimatedSizePx(collapsed = true, density = context.resources.displayMetrics.density)
+                    moveTo(targetX, targetY, overrideW = estW, overrideH = estH)
+                    savePosition()
+                }
+                store.updatePrefs { it.copy(joystick = it.joystick.copy(collapsed = c)) }
+            }
             if (prefsUi.collapsed) {
                 MiniDot(state, prefsUi.units) { collapse(false) }
             } else {
@@ -343,7 +487,14 @@ class JoystickOverlay(
                 .padding(4.dp)
                 .size(52.dp)
                 .shadow(if (extra.dark) 8.dp else 10.dp, CircleShape, clip = false, ambientColor = shade, spotColor = shade)
-                .semantics { contentDescription = "Expand joystick, $speedLabel"; role = Role.Button }
+                .semantics {
+                    contentDescription = "Expand joystick, $speedLabel"
+                    role = Role.Button
+                    onClick(label = "Expand joystick") {
+                        onExpand()
+                        true
+                    }
+                }
                 .dragWindow(onExpand),
             shape = CircleShape,
             color = colors.surfaceContainer.copy(alpha = 0.96f),
@@ -386,11 +537,14 @@ class JoystickOverlay(
         val canStepDown = JoystickSpeedPresets.nudge(kmh, -1, units) < kmh - 0.01
         val canStepUp = JoystickSpeedPresets.nudge(kmh, 1, units) > kmh + 0.01
         val shade = Color.Black.copy(alpha = if (extra.dark) 0.45f else 0.16f)
+        val fontScale = LocalDensity.current.fontScale
+        val layout = layoutSpec(presets.size, fontScale)
 
         Surface(
             Modifier
                 .padding(4.dp)
-                .width(WIDTH_DP.dp)
+                .width(layout.widthDp.dp)
+                .heightIn(max = maxHeightDp.dp)
                 .shadow(if (extra.dark) 10.dp else 12.dp, MaterialTheme.shapes.large, clip = false, ambientColor = shade, spotColor = shade),
             shape = MaterialTheme.shapes.large,
             color = colors.surfaceContainer.copy(alpha = 0.96f),
@@ -398,12 +552,12 @@ class JoystickOverlay(
             border = BorderStroke(1.dp, colors.outlineVariant),
         ) {
             Column(
-                Modifier.padding(8.dp),
+                Modifier.verticalScroll(rememberScrollState()).padding(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.weight(1f).height(36.dp).dragWindow().semantics { contentDescription = "Drag joystick" },
+                        Modifier.weight(1f).height(40.dp).dragWindow().semantics { contentDescription = "Drag joystick" },
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Icon(
@@ -424,7 +578,7 @@ class JoystickOverlay(
                     Row(
                         Modifier
                             .weight(1f)
-                            .height(40.dp)
+                            .heightIn(min = 40.dp)
                             .clip(MaterialTheme.shapes.small)
                             .background(colors.surfaceContainerHigh)
                             .border(1.dp, colors.outlineVariant, MaterialTheme.shapes.small),
@@ -437,7 +591,10 @@ class JoystickOverlay(
                             onStep = { stepSpeed(-1) },
                         )
                         Column(
-                            Modifier.weight(1f),
+                            Modifier
+                                .weight(1f)
+                                .padding(vertical = 3.dp)
+                                .semantics(mergeDescendants = true) {},
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
@@ -496,6 +653,7 @@ class JoystickOverlay(
                     activeId = activePreset?.id,
                     units = units,
                     paused = paused,
+                    layout = layout,
                     onSelect = { preset ->
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         setSpeed(preset.kmh)
@@ -567,9 +725,10 @@ class JoystickOverlay(
         activeId: String?,
         units: Units,
         paused: Boolean,
+        layout: JoystickLayoutSpec,
         onSelect: (JoystickSpeedPreset) -> Unit,
     ) {
-        val columns = if (presets.size == 2 || presets.size == 4) 2 else 3
+        val columns = layout.presetColumns
         val rows = presets.chunked(columns)
         Column(
             Modifier.fillMaxWidth().padding(top = 2.dp),
@@ -586,7 +745,7 @@ class JoystickOverlay(
                             active = preset.id == activeId,
                             units = units,
                             paused = paused,
-                            compact = columns == 3,
+                            compact = layout.compactChips,
                             onClick = { onSelect(preset) },
                             modifier = Modifier.weight(1f),
                         )
@@ -629,7 +788,7 @@ class JoystickOverlay(
         val fullSpeed = Format.speedFine(preset.kmh, units)
 
         val chipModifier = modifier
-            .height(if (compact) 38.dp else 32.dp)
+            .heightIn(min = if (compact) 38.dp else 34.dp)
             .clip(shape)
             .background(fill)
             .border(1.dp, stroke, shape)
@@ -638,7 +797,7 @@ class JoystickOverlay(
                 contentDescription = "${preset.label}, $fullSpeed"
                 selected = active
             }
-            .padding(horizontal = if (compact) 4.dp else 7.dp)
+            .padding(horizontal = if (compact) 5.dp else 7.dp, vertical = 4.dp)
 
         if (compact) {
             Column(
@@ -692,7 +851,7 @@ class JoystickOverlay(
 
     @Composable
     private fun SmallButton(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
-        Modifier.size(36.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
 
@@ -713,6 +872,9 @@ class JoystickOverlay(
         val idleRim = colors.outline.copy(alpha = 0.55f)
         val activeColor = if (state.run == RunState.PAUSED) extra.paused else extra.simulated
         val tipPath = remember { Path() }
+        DisposableEffect(Unit) {
+            onDispose { session.stick(0.0, 0.0, held = false) }
+        }
         Box(
             modifier
                 .size(STICK_DP.dp)
@@ -721,6 +883,7 @@ class JoystickOverlay(
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val reach = size.width / 2f - KNOB_DP.dp.toPx() / 2f
                     fun move(at: Offset) {
+                        if (reach <= 0f) return
                         val raw = at - center
                         val d = raw.getDistance()
                         val o = if (d > reach) raw * (reach / d) else raw
@@ -731,14 +894,17 @@ class JoystickOverlay(
                         val down = awaitFirstDown()
                         down.consume()
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        move(down.position)
-                        while (true) {
-                            val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            move(change.position)
+                        try {
+                            move(down.position)
+                            while (true) {
+                                val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                change.consume()
+                                move(change.position)
+                            }
+                        } finally {
+                            session.stick(0.0, 0.0, held = false)
                         }
-                        session.stick(0.0, 0.0, held = false)
                         scope.launch { knob.animateTo(Offset.Zero, spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) }
                     }
                 }
@@ -792,13 +958,90 @@ class JoystickOverlay(
         }
     }
 
-    private companion object {
+    internal data class JoystickLayoutSpec(
+        val widthDp: Int,
+        val presetColumns: Int,
+        val compactChips: Boolean,
+    )
+
+    internal companion object {
         const val WIDTH_DP = 204
+        const val WIDE_WIDTH_DP = 244
         const val STICK_DP = 124
         const val KNOB_DP = 50
         const val SLOP_DP = 6
         const val STEP_REPEAT_INITIAL_MS = 340L
         const val STEP_REPEAT_INTERVAL_MS = 95L
+
+        internal fun layoutSpec(presetCount: Int, fontScale: Float): JoystickLayoutSpec {
+            val scale = if (fontScale.isFinite()) fontScale.coerceIn(0.8f, 3f) else 1f
+            val largeFont = scale >= 1.35f
+            val cols = if (largeFont || presetCount == 2 || presetCount == 4) 2 else 3
+            return JoystickLayoutSpec(
+                widthDp = if (largeFont) WIDE_WIDTH_DP else WIDTH_DP,
+                presetColumns = cols,
+                compactChips = cols == 3 || largeFont,
+            )
+        }
+
+        internal fun estimatedSizePx(collapsed: Boolean, density: Float, fontScale: Float = 1f): Pair<Int, Int> {
+            val d = if (density.isFinite() && density > 0f) density else 1f
+            if (collapsed) {
+                val s = (60 * d).roundToInt()
+                return s to s
+            }
+            val scale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f
+            val wDp = if (scale >= 1.35f) WIDE_WIDTH_DP + 8 else WIDTH_DP + 8
+            val hDp = (356f + ((scale - 1f) * 90f)).roundToInt()
+            return (wDp * d).roundToInt() to (hDp * d).roundToInt()
+        }
+
+        internal fun reclampMiniAnchor(
+            anchor: Pair<Int, Int>?,
+            density: Float,
+            boundsLeft: Int,
+            boundsTop: Int,
+            boundsRight: Int,
+            boundsBottom: Int,
+        ): Pair<Int, Int>? {
+            val (x, y) = anchor ?: return null
+            val (estW, estH) = estimatedSizePx(collapsed = true, density = density)
+            return clampOverlayPosition(
+                x = x,
+                y = y,
+                viewW = estW,
+                viewH = estH,
+                boundsLeft = boundsLeft,
+                boundsTop = boundsTop,
+                boundsRight = boundsRight,
+                boundsBottom = boundsBottom,
+            )
+        }
+
+        internal fun resolveCollapsePosition(
+            expandedX: Int,
+            expandedY: Int,
+            savedMiniAnchor: Pair<Int, Int>?,
+            draggedWhileExpanded: Boolean,
+        ): Pair<Int, Int> =
+            if (!draggedWhileExpanded && savedMiniAnchor != null) savedMiniAnchor else expandedX to expandedY
+
+        internal fun clampOverlayPosition(
+            x: Int,
+            y: Int,
+            viewW: Int,
+            viewH: Int,
+            boundsLeft: Int,
+            boundsTop: Int,
+            boundsRight: Int,
+            boundsBottom: Int,
+        ): Pair<Int, Int> {
+            val safeW = viewW.coerceAtLeast(0)
+            val safeH = viewH.coerceAtLeast(0)
+            val maxX = (boundsRight - safeW).coerceAtLeast(boundsLeft)
+            val maxY = (boundsBottom - safeH).coerceAtLeast(boundsTop)
+            return x.coerceIn(boundsLeft, maxX) to y.coerceIn(boundsTop, maxY)
+        }
 
         fun isNightMode(config: Configuration): Boolean =
             (config.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES

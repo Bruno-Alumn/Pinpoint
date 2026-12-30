@@ -9,7 +9,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Train
@@ -59,15 +63,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.data.Settings
@@ -77,6 +86,7 @@ import io.github.brunoalumn.pinpoint.net.Suggestion
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import java.util.Locale
 
 private val TravelMode.icon: ImageVector
     get() = when (this) {
@@ -91,7 +101,7 @@ private val TravelMode.icon: ImageVector
 
 /** Multi-stop origin, intermediate stops, and destination bar that replaces the top bar during Directions. */
 @Composable
-fun DirectionsBar(vm: MainViewModel, modifier: Modifier) {
+fun DirectionsBar(vm: MainViewModel, modifier: Modifier = Modifier, waypointsMaxHeight: Dp = 176.dp) {
     val waypoints = vm.waypoints
     val firstEmpty = waypoints.indexOfFirst { it == null }
     val multiStop = waypoints.size > 2
@@ -112,7 +122,7 @@ fun DirectionsBar(vm: MainViewModel, modifier: Modifier) {
                 Column(
                     Modifier
                         .weight(1f)
-                        .heightIn(max = 176.dp)
+                        .heightIn(max = waypointsMaxHeight)
                         .verticalScroll(rememberScrollState())
                         .padding(end = 6.dp),
                 ) {
@@ -160,7 +170,7 @@ private fun WaypointRow(
 ) {
     val hint = DirectionsStops.slotHint(index, total)
     Row(
-        Modifier.fillMaxWidth().height(44.dp),
+        Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         WaypointTimelineGlyph(
@@ -175,7 +185,7 @@ private fun WaypointRow(
                 .fillMaxHeight()
                 .clip(MaterialTheme.shapes.small)
                 .clickable(onClickLabel = hint, role = Role.Button, onClick = onPick)
-                .padding(start = 6.dp, end = 4.dp),
+                .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
@@ -191,13 +201,14 @@ private fun WaypointRow(
             )
         }
         if (showActions) {
+            val stopLabel = end?.name ?: hint
             if (index > 0) {
-                StopRowIcon(Icons.Rounded.KeyboardArrowUp, "Move stop up", onMoveUp)
+                StopRowIcon(Icons.Rounded.KeyboardArrowUp, "Move $stopLabel up", onMoveUp)
             }
             if (index < total - 1) {
-                StopRowIcon(Icons.Rounded.KeyboardArrowDown, "Move stop down", onMoveDown)
+                StopRowIcon(Icons.Rounded.KeyboardArrowDown, "Move $stopLabel down", onMoveDown)
             }
-            StopRowIcon(Icons.Rounded.Close, "Remove stop", onRemove)
+            StopRowIcon(Icons.Rounded.Close, "Remove $stopLabel", onRemove)
         }
     }
 }
@@ -259,7 +270,7 @@ private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, modif
 @Composable
 private fun StopRowIcon(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
     Modifier
-        .size(width = 30.dp, height = 40.dp)
+        .size(width = 40.dp, height = 44.dp)
         .clip(CircleShape)
         .semantics { contentDescription = label }
         .clickable(onClickLabel = label, role = Role.Button, onClick = onClick),
@@ -276,8 +287,8 @@ private fun DirectionsBarFooter(vm: MainViewModel, waypoints: List<Endpoint?>) {
     Row(
         Modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .padding(horizontal = 12.dp),
+            .heightIn(min = 40.dp)
+            .padding(horizontal = 12.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -349,7 +360,10 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
             )
         }
         DirectionsState.Loading -> Row(
-            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 18.dp),
+            Modifier
+                .fillMaxWidth()
+                .semantics { liveRegion = LiveRegionMode.Polite }
+                .padding(horizontal = 4.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -371,9 +385,10 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                     if (vm.directionsMode == DirectionsMode.TRANSIT) "Checking timetables…" else "Finding routes…",
                     style = MaterialTheme.typography.titleMedium,
                 )
+                val modeLower = vm.directionsMode.label.lowercase(Locale.ROOT)
                 Text(
-                    if (stopCount > 0) "Connecting ${waypoints.size} stops by ${vm.directionsMode.label.lowercase()}"
-                    else "Planning ${vm.directionsMode.label.lowercase()} route",
+                    if (stopCount > 0) "Connecting ${waypoints.size} stops by $modeLower"
+                    else "Planning $modeLower route",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -382,7 +397,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
             }
         }
         DirectionsState.Offline -> {
-            Message("Directions are out of reach", "Check your connection, then try again", Icons.Rounded.CloudOff)
+            Message("Directions are out of reach", "Check your connection, then try again", Icons.Rounded.CloudOff, live = true)
             SecondaryButton("Try again", vm::findDirections, Modifier.fillMaxWidth())
         }
         is DirectionsState.Found -> {
@@ -393,6 +408,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                         if (stopCount > 0) "No timetable connects all stops right now" else "It may not run now, or walking may be quicker",
                         Icons.Rounded.DirectionsBus,
                         MaterialTheme.extra.paused,
+                        live = true,
                     )
                 } else {
                     Message(
@@ -400,6 +416,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                         if (stopCount > 0) "No road or path connects all these stops" else "No road or path connects these two places",
                         Icons.Rounded.Route,
                         MaterialTheme.extra.paused,
+                        live = true,
                     )
                 }
                 return
@@ -411,7 +428,8 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 Modifier
                     .padding(top = 8.dp, bottom = 6.dp)
                     .heightIn(max = 176.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState())
+                    .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 state.options.forEachIndexed { i, s ->
@@ -426,25 +444,53 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                     ) { vm.chooseSuggestion(i) }
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                PinpointChip(
-                    label = "Linger on arrival",
-                    selected = vm.draft.linger,
-                    onClick = { vm.setLingerOnArrival(!vm.draft.linger) },
-                    icon = Icons.Rounded.Apartment,
-                    accent = MaterialTheme.extra.simulated,
-                    role = Role.Switch,
-                )
-                Credit(vm.directionsMode, Modifier.weight(1f, fill = false).padding(start = 8.dp))
+            val stackCredit = LocalDensity.current.fontScale >= 1.45f
+            if (stackCredit) {
+                Column(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    PinpointChip(
+                        label = "Linger on arrival",
+                        selected = vm.draft.linger,
+                        onClick = { vm.setLingerOnArrival(!vm.draft.linger) },
+                        icon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
+                        accent = MaterialTheme.extra.simulated,
+                        role = Role.Switch,
+                    )
+                    Credit(vm.directionsMode)
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    PinpointChip(
+                        label = "Linger on arrival",
+                        selected = vm.draft.linger,
+                        onClick = { vm.setLingerOnArrival(!vm.draft.linger) },
+                        icon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
+                        accent = MaterialTheme.extra.simulated,
+                        role = Role.Switch,
+                    )
+                    Credit(vm.directionsMode, Modifier.weight(1f, fill = false).padding(start = 8.dp))
+                }
             }
             if (allowed) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    PrimaryButton("Start", Icons.Rounded.PlayArrow, { vm.useSuggestion(play = true) }, Modifier.weight(1f))
-                    SecondaryButton("Customize", { vm.useSuggestion(play = false) }, icon = Icons.Rounded.Tune)
+                val fontScale = LocalDensity.current.fontScale
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    if (shouldStackPinActions(maxWidth.value, fontScale)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryButton("Start", Icons.Rounded.PlayArrow, { vm.useSuggestion(play = true) }, Modifier.fillMaxWidth())
+                            SecondaryButton("Customize", { vm.useSuggestion(play = false) }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Tune)
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            PrimaryButton("Start", Icons.Rounded.PlayArrow, { vm.useSuggestion(play = true) }, Modifier.weight(1f))
+                            SecondaryButton("Customize", { vm.useSuggestion(play = false) }, icon = Icons.Rounded.Tune)
+                        }
+                    }
                 }
             } else {
                 SetupCard(vm.access, LocalContext.current)
@@ -459,8 +505,12 @@ private fun Message(
     detail: String,
     icon: ImageVector? = null,
     accent: Color? = null,
+    live: Boolean = false,
 ) = Row(
-    Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
+    Modifier
+        .fillMaxWidth()
+        .then(if (live) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier)
+        .padding(start = 4.dp, end = 4.dp, top = 12.dp, bottom = 12.dp),
     verticalAlignment = Alignment.CenterVertically,
     horizontalArrangement = Arrangement.spacedBy(12.dp),
 ) {
@@ -555,7 +605,7 @@ private fun Detail(text: String) = Text(
     Modifier.padding(top = 2.dp),
     style = MaterialTheme.typography.bodySmall.tabular,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
-    maxLines = 1,
+    maxLines = 2,
     overflow = TextOverflow.Ellipsis,
 )
 
@@ -613,15 +663,20 @@ private fun Credit(mode: DirectionsMode, modifier: Modifier = Modifier) {
         DirectionsMode.DRIVE -> "No live traffic · OSRM" to "https://project-osrm.org/"
         else -> "Routes: FOSSGIS · OSM" to "https://routing.openstreetmap.de/about.html"
     }
-    Text(
-        text,
+    Box(
         modifier
+            .heightIn(min = 36.dp)
             .clip(MaterialTheme.shapes.extraSmall)
-            .clickable(onClickLabel = "Open routing source") { uri.openUri(url) }
+            .clickable(role = Role.Button, onClickLabel = "Open routing source") { uri.openUri(url) }
             .padding(horizontal = 4.dp, vertical = 4.dp),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-    )
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }

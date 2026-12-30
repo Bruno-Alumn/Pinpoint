@@ -33,6 +33,7 @@ class RealLocation(private val context: Context) {
     val fix: StateFlow<RealFix?> = _fix.asStateFlow()
 
     private var listening = false
+    private var listeningFine = false
     private val listener = LocationListenerCompat(::take)
 
     private val hasFine: Boolean
@@ -48,12 +49,16 @@ class RealLocation(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun start() {
         if (!allowed) {
+            stop()
             _fix.value = null
             return
         }
-        if (listening) return
-        val mgr = manager ?: return
         val fine = hasFine
+        if (listening) {
+            if (listeningFine == fine) return
+            stop()
+        }
+        val mgr = manager ?: return
         val all = try {
             mgr.allProviders
         } catch (_: SecurityException) {
@@ -104,12 +109,14 @@ class RealLocation(private val context: Context) {
             }
         }
         listening = started
+        listeningFine = started && fine
     }
 
     @SuppressLint("MissingPermission")
     fun stop() {
         if (!listening) return
         listening = false
+        listeningFine = false
         val mgr = manager ?: return
         try {
             LocationManagerCompat.removeUpdates(mgr, listener)

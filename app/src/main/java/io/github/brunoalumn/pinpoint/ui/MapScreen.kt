@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -87,7 +89,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -96,6 +101,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -132,6 +138,7 @@ import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -160,6 +167,7 @@ private data class MapChromeState(
     val building: List<LatLng>,
     val lingerOrigin: LatLng?,
     val lingerRadiusM: Double?,
+    val lingerReturning: Boolean,
     val routePath: List<RoutePoint>?,
     val routeLoop: LoopMode?,
     val routeTrip: Trip?,
@@ -175,6 +183,7 @@ private data class MapChromeState(
                 building = s.building?.outline.orEmpty(),
                 lingerOrigin = s.origin.takeIf { s.mode == MoveMode.LINGER && s.lingerRadiusM != null },
                 lingerRadiusM = s.lingerRadiusM.takeIf { s.mode == MoveMode.LINGER },
+                lingerReturning = s.lingerReturning && s.mode == MoveMode.LINGER,
                 routePath = r?.path,
                 routeLoop = r?.loop,
                 routeTrip = r?.trip,
@@ -187,6 +196,14 @@ private data class MapChromeState(
 private fun initialMapChrome(vm: MainViewModel): MapChromeState = MapChromeState.from(vm.session.state.value)
 
 private fun initialHasActiveRoute(vm: MainViewModel): Boolean = vm.session.state.value.route != null
+
+private fun initialDockSession(vm: MainViewModel, units: Units): DockSessionState =
+    DockSessionState.from(vm.session.state.value, units)
+
+private fun initialLivePill(vm: MainViewModel, units: Units): LivePillSnapshot =
+    LivePillSnapshot.from(vm.session.state.value, vm.runner.status.value, units)
+
+private fun initialFavorites(vm: MainViewModel): List<Place> = vm.store.library.value.favorites
 
 /** An action on the real location, which asks for the permission first if it has to. */
 @Composable
@@ -230,17 +247,15 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
     val live = rememberLiveMarker(vm, settings.movingIntervalMs)
     LaunchedEffect(vm) {
         snapshotFlow { live.value?.at }.collect { at ->
-            if (at != null && vm.following && !vm.map.animating) vm.map.jumpTo(at)
+            if (at != null && vm.following && !vm.map.animating && !vm.map.gesturing) vm.map.jumpTo(at)
         }
     }
 
     val favorites by remember(vm) {
         vm.store.library.map { it.favorites }.distinctUntilChanged()
-    }.collectAsStateWithLifecycle(initialValue = remember(vm) { vm.store.library.value.favorites })
+    }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialFavorites(vm) })
     val reconciledMapTag = remember(favorites, vm.mapFavoriteTag) {
-        val current = vm.mapFavoriteTag ?: return@remember null
-        val reconciled = LibraryFilter.reconcileFilter(favorites, FavoriteTagFilter.Tag(current))
-        (reconciled as? FavoriteTagFilter.Tag)?.name
+        reconcileMapFavoriteTag(favorites, vm.mapFavoriteTag)
     }
     LaunchedEffect(reconciledMapTag) {
         if (vm.mapFavoriteTag != reconciledMapTag) vm.mapFavoriteTag = reconciledMapTag
@@ -285,8 +300,18 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 when (item) {
                     is FavoriteMapItem.Single -> onSingle(item.place)
                     is FavoriteMapItem.Cluster -> {
-                        if (FavoriteClusters.isInseparable(item.places)) onSingle(item.places.first())
-                        else vm.expandFavoriteCluster(item.places)
+                        if (FavoriteClusters.shouldSelectDirectly(item.places, vm.map.zoom)) {
+                            val currentPin = vm.pin
+                            val currentId = FavoriteClusters.resolveSelectedId(
+                                places = item.places,
+                                activeFavoriteId = currentPin?.favoriteId,
+                                activePinAt = currentPin?.at,
+                                activePinName = currentPin?.name,
+                            )
+                            FavoriteClusters.pickNext(item.places, currentId)?.let(onSingle)
+                        } else {
+                            vm.expandFavoriteCluster(item.places)
+                        }
                     }
                 }
             }
@@ -330,15 +355,16 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         val bookSplit = fold.hasBookSplit(maxWidth)
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = LocalLayoutDirection.current
-        val start = safe.calculateLeftPadding(direction)
-        val end = safe.calculateRightPadding(direction)
+        val rtl = direction == LayoutDirection.Rtl
+        val start = safe.calculateStartPadding(direction)
+        val end = safe.calculateEndPadding(direction)
         val top = safe.calculateTopPadding()
         // The map stays put when the keyboard of another screen opens on top of it.
         val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
         var panel by remember { mutableStateOf(0.dp) }
         var topBarHeight by remember { mutableStateOf(TopBarHeight) }
-        val panelWidth = if (wide) sidePaneWidth(maxWidth, fold.verticalLeft) - (if (bookSplit) start else 0.dp) else maxWidth - start - end - 24.dp
-        val mapStart = rightPaneStart(maxWidth, start, fold)
+        val panelWidth = if (wide) sidePaneWidth(maxWidth, fold.startHingeEdge(maxWidth, rtl)) - (if (bookSplit) start else 0.dp) else maxWidth - start - end - 24.dp
+        val mapStart = rightPaneStart(maxWidth, start, fold, rtl)
 
         // The crosshair glides with the panel (or centers in the upper half in tabletop posture).
         val coverage = with(density) { mapBottomInset(maxWidth, maxHeight, bottom, panel, fold).toPx() }
@@ -347,8 +373,15 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         val topTargetPx = with(density) { (if (wide) top else top + header).toPx() }
         val topCovered by animateFloatAsState(topTargetPx, tween(200), label = "topCovered")
         val settled by rememberUpdatedState(panel > 0.dp && covered == coverage && topCovered == topTargetPx)
-        val left = with(density) { (if (wide) mapStart else 0.dp).toPx() }
-        SideEffect { vm.map.insets(topCovered, covered, left) }
+        val paneInsetPx = with(density) { (if (wide) mapStart else 0.dp).toPx() }
+        SideEffect {
+            vm.map.insets(
+                top = topCovered,
+                bottom = covered,
+                left = if (rtl) 0f else paneInsetPx,
+                right = if (rtl) paneInsetPx else 0f,
+            )
+        }
         LaunchedEffect(vm.suggestion, vm.directionsOpen) {
             val shown = vm.suggestion?.takeIf { vm.directionsOpen } ?: return@LaunchedEffect
             // The list is about to change height. The room for the map is known once it settles.
@@ -370,11 +403,15 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
 
         val lingerOrigin = chrome.lingerOrigin
         val lingerRadius = chrome.lingerRadiusM
+        val previewRadius = vm.lingerRadiusPreviewM
         val wanderZone = if (lingerOrigin != null && lingerRadius != null) {
             WanderZone(
                 center = lingerOrigin,
                 radiusM = lingerRadius,
                 label = Format.radius(lingerRadius, settings.units),
+                previewRadiusM = previewRadius,
+                previewLabel = previewRadius?.let { Format.radius(it, settings.units) },
+                returning = chrome.lingerReturning,
             )
         } else null
 
@@ -419,7 +456,11 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
             transitionSpec = { PinpointMotion.barSwap(targetState) },
             label = "topMapBar",
         ) { inDirections ->
-            if (inDirections) DirectionsBar(vm, Modifier.fillMaxWidth()) else TopMapBar(vm, Modifier.fillMaxWidth())
+            if (inDirections) {
+                DirectionsBar(vm, Modifier.fillMaxWidth(), directionsWaypointsMaxHeight(maxHeight))
+            } else {
+                TopMapBar(vm, Modifier.fillMaxWidth())
+            }
         }
 
         val showLivePill = chrome.active && vm.directionsOpen
@@ -456,21 +497,31 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 }
             }
             AnimatedVisibility(vm.tiles.offline, enter = PinpointMotion.pillEnter, exit = PinpointMotion.pillExit) {
-                Panel(shape = CircleShape) {
-                    Text(
-                        "Offline · Showing saved tiles",
-                        Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                Panel(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, shape = CircleShape) {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .heightIn(min = 44.dp)
+                            .clickable(role = Role.Button, onClickLabel = "Retry loading map tiles", onClick = vm.tiles::retryNow)
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "Offline · Tap to retry",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
         }
 
-        // BottomEnd on wide/square foldables keeps Layers/Joystick/Locate within easy right-thumb reach.
+        // BottomEnd on wide/square foldables keeps Layers/Joystick/Locate within easy right-thumb reach,
+        // and clears the horizontal crease above the bottom dock in half-folded tabletop posture.
         val simulatedAccent = MaterialTheme.extra.simulated
+        val controlsBottom = mapControlsBottomPadding(maxWidth, maxHeight, bottom, panel, fold)
         Panel(
             Modifier.align(Alignment.BottomEnd)
-                .padding(end = end + 12.dp, bottom = if (wide) bottom + 16.dp else panel + bottom + 20.dp),
+                .padding(end = end + 12.dp, bottom = controlsBottom),
             shape = RoundedCornerShape(24.dp),
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -504,6 +555,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         }
 
         val links = TextLinkStyles(SpanStyle())
+        val creditsBottom = mapCreditsBottomPadding(maxWidth, maxHeight, bottom, panel, fold)
         Text(
             buildAnnotatedString {
                 layer.credits.forEachIndexed { i, credit ->
@@ -515,7 +567,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 .align(Alignment.BottomStart)
                 .padding(
                     start = if (wide) mapStart + 12.dp else start + 20.dp,
-                    bottom = if (wide) bottom + 8.dp else panel + bottom + 16.dp,
+                    bottom = creditsBottom,
                     end = 68.dp,
                 ),
             style = TextStyle(
@@ -562,7 +614,11 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         shape = MaterialTheme.shapes.large,
         icon = { Icon(Icons.Rounded.SportsEsports, null, tint = MaterialTheme.extra.simulated) },
         title = { Text("Let the joystick float") },
-        text = { Text("To steer from inside other apps, Pinpoint needs Android's \"Display over other apps\" permission. Turn it on for Pinpoint, then come back.") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("To steer from inside other apps, Pinpoint needs Android's \"Display over other apps\" permission. Turn it on for Pinpoint, then come back.")
+            }
+        },
         confirmButton = {
             AccentTextButton("Open settings", {
                 vm.waitForOverlayPermission()
@@ -590,10 +646,18 @@ private fun BottomDockContent(vm: MainViewModel, settings: Settings) {
             when (target) {
                 DockMode.DIRECTIONS -> DirectionsPanel(vm, settings)
                 DockMode.PIN -> {
-                    val mock by vm.session.state.collectAsStateWithLifecycle()
-                    PinPanel(vm, mock, settings)
+                    val session by remember(vm, settings.units) {
+                        vm.session.state.map { DockSessionState.from(it, settings.units) }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(initialValue = remember(vm, settings.units) { initialDockSession(vm, settings.units) })
+                    PinPanel(vm, session, settings)
                 }
-                DockMode.ROUTE_EDITOR, DockMode.ROUTE_PLAYER -> {
+                DockMode.ROUTE_EDITOR -> {
+                    val session by remember(vm, settings.units) {
+                        vm.session.state.map { DockSessionState.from(it, settings.units) }.distinctUntilChanged()
+                    }.collectAsStateWithLifecycle(initialValue = remember(vm, settings.units) { initialDockSession(vm, settings.units) })
+                    RouteEditorPanel(vm, session, settings)
+                }
+                DockMode.ROUTE_PLAYER -> {
                     val mock by vm.session.state.collectAsStateWithLifecycle()
                     RoutePanel(vm, mock, settings)
                 }
@@ -602,16 +666,28 @@ private fun BottomDockContent(vm: MainViewModel, settings: Settings) {
     }
 }
 
+/** Low-frequency projection for the floating Directions pill so 2–5 Hz ticks don't recompose it unnecessarily. */
+@Immutable
+internal data class LivePillSnapshot(val label: String, val paused: Boolean) {
+    companion object {
+        fun from(mock: MockState, routine: RoutineStatus?, units: Units): LivePillSnapshot =
+            LivePillSnapshot(livePillLabel(mock, routine, units), mock.run == RunState.PAUSED)
+    }
+}
+
 /** Isolated collector for the floating live pill shown during Directions. */
 @Composable
 private fun LiveDirectionsPill(vm: MainViewModel, units: Units) {
-    val mock by vm.session.state.collectAsStateWithLifecycle()
-    val routine by vm.runner.status.collectAsStateWithLifecycle()
+    val pill by remember(vm, units) {
+        combine(vm.session.state, vm.runner.status) { mock, routine ->
+            LivePillSnapshot.from(mock, routine, units)
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(vm, units) { initialLivePill(vm, units) })
     LiveSessionPill(
-        label = livePillLabel(mock, routine, units),
-        paused = mock.run == RunState.PAUSED,
+        label = pill.label,
+        paused = pill.paused,
         onClick = vm::focusMock,
-        onStop = vm.session::stop,
+        onStop = vm::stop,
     )
 }
 
@@ -668,12 +744,13 @@ private fun TopMapBar(vm: MainViewModel, modifier: Modifier) = Row(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    Panel(Modifier.weight(1f).height(TopBarHeight), CircleShape) {
+    Panel(Modifier.weight(1f).heightIn(min = TopBarHeight), CircleShape) {
         Row(
             Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .heightIn(min = TopBarHeight)
                 .clickable(role = Role.Button, onClickLabel = "Search or paste a place") { vm.screen = Screen.SEARCH }
-                .padding(horizontal = 16.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Search, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -705,8 +782,9 @@ private fun TopIconPill(icon: ImageVector, label: String, onClick: () -> Unit) =
 private fun FavoriteTagFilterPill(tag: String, count: Int, onClear: () -> Unit) = Panel(shape = CircleShape) {
     Row(
         Modifier
+            .heightIn(min = 40.dp)
             .clickable(role = Role.Button, onClickLabel = "Clear favorite tag filter", onClick = onClear)
-            .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -758,12 +836,30 @@ private fun LayerSheet(
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
-                MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
+            val wrapLayers = LocalDensity.current.fontScale >= 1.35f
+            if (wrapLayers) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
+                        LayerTile(MapLayer.STANDARD.label, MapLayer.STANDARD, selected == MapLayer.STANDARD, Modifier.weight(1f)) { onSelect(MapLayer.STANDARD) }
+                        LayerTile(MapLayer.DARK.label, MapLayer.DARK, selected == MapLayer.DARK, Modifier.weight(1f)) { onSelect(MapLayer.DARK) }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LayerTile(MapLayer.SATELLITE.label, MapLayer.SATELLITE, selected == MapLayer.SATELLITE, Modifier.weight(1f)) { onSelect(MapLayer.SATELLITE) }
+                        LayerTile(MapLayer.TERRAIN.label, MapLayer.TERRAIN, selected == MapLayer.TERRAIN, Modifier.weight(1f)) { onSelect(MapLayer.TERRAIN) }
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
+                    MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
+                }
             }
             Text(
                 "Auto follows your light or dark theme.",

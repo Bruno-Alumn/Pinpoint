@@ -160,7 +160,33 @@ object OfflineRegionPlanner {
         cache: DiskTileCache? = null,
         maxAllowedTiles: Int = OfflineMapCache.MAX_TILES_PER_DOWNLOAD,
     ): OfflineRegionPlan {
-        val specs = layer.sources.map { source -> SourceZoomSpec(source, targetLevels(source, bounds.zoom, detail)) }
+        val safeMax = maxAllowedTiles.coerceAtLeast(1)
+        val validBounds = bounds.zoom.isFinite() &&
+            bounds.leftX.isFinite() &&
+            bounds.rightX.isFinite() &&
+            bounds.topY.isFinite() &&
+            bounds.bottomY.isFinite()
+        if (!validBounds) {
+            return OfflineRegionPlan(
+                layer = layer,
+                detail = detail,
+                bounds = bounds,
+                minZoom = 0,
+                maxZoom = 0,
+                totalTiles = 0,
+                alreadyCached = 0,
+                toDownload = 0,
+                estimatedDownloadBytes = 0L,
+                exceedsLimit = false,
+                maxAllowedTiles = safeMax,
+                tiles = emptyList(),
+            )
+        }
+        val safeZoom = bounds.zoom.coerceIn(0.0, 22.0)
+        val clampedTop = bounds.topY.coerceIn(0.0, 1.0)
+        val clampedBottom = bounds.bottomY.coerceIn(clampedTop, 1.0)
+        val normalizedBounds = bounds.copy(topY = clampedTop, bottomY = clampedBottom, zoom = safeZoom)
+        val specs = layer.sources.map { source -> SourceZoomSpec(source, targetLevels(source, safeZoom, detail)) }
         val minZoom = specs.minOf { it.levels.min() }
         val maxZoom = specs.maxOf { it.levels.max() }
 
@@ -168,19 +194,19 @@ object OfflineRegionPlanner {
         var analyticalCount = 0L
         for (spec in specs) {
             for (z in spec.levels) {
-                analyticalCount += countTilesAtZoom(bounds, z)
-                if (analyticalCount > maxAllowedTiles * 2L) break
+                analyticalCount += countTilesAtZoom(normalizedBounds, z)
+                if (analyticalCount > safeMax * 2L) break
             }
-            if (analyticalCount > maxAllowedTiles * 2L) break
+            if (analyticalCount > safeMax * 2L) break
         }
 
-        if (analyticalCount > maxAllowedTiles) {
+        if (analyticalCount > safeMax) {
             val capped = analyticalCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
             val avgBytes = specs.sumOf { OfflineMapCache.estimatedTileBytes(it.source, maxZoom) } / specs.size.coerceAtLeast(1)
             return OfflineRegionPlan(
                 layer = layer,
                 detail = detail,
-                bounds = bounds,
+                bounds = normalizedBounds,
                 minZoom = minZoom,
                 maxZoom = maxZoom,
                 totalTiles = capped,
@@ -188,19 +214,21 @@ object OfflineRegionPlanner {
                 toDownload = capped,
                 estimatedDownloadBytes = capped.toLong() * avgBytes,
                 exceedsLimit = true,
-                maxAllowedTiles = maxAllowedTiles,
+                maxAllowedTiles = safeMax,
                 tiles = emptyList(),
             )
         }
 
         val ordered = LinkedHashMap<String, TileKey>()
-        val centerX = bounds.leftX + (bounds.rightX - bounds.leftX) / 2.0
-        val centerY = (bounds.topY + bounds.bottomY) / 2.0
+        val xSpan = (normalizedBounds.rightX - normalizedBounds.leftX).coerceAtLeast(0.0)
+        val normLeft = normalizedBounds.leftX - floor(normalizedBounds.leftX)
+        val centerX = if (xSpan >= 1.0) 0.5 else normLeft + xSpan / 2.0
+        val centerY = (clampedTop + clampedBottom) / 2.0
         for (spec in specs) {
             for (z in spec.levels) {
                 val n = 1 shl z
-                val xRange = xTileRange(bounds, n)
-                val yRange = yTileRange(bounds, n)
+                val xRange = xTileRange(normalizedBounds, n)
+                val yRange = yTileRange(normalizedBounds, n)
                 val mx = centerX * n - 0.5
                 val my = centerY * n - 0.5
                 val levelCoords = ArrayList<Pair<Int, Int>>()
@@ -219,12 +247,12 @@ object OfflineRegionPlanner {
         }
 
         val tiles = ordered.values.toList()
-        if (tiles.size > maxAllowedTiles) {
+        if (tiles.size > safeMax) {
             val avgBytes = specs.sumOf { OfflineMapCache.estimatedTileBytes(it.source, maxZoom) } / specs.size.coerceAtLeast(1)
             return OfflineRegionPlan(
                 layer = layer,
                 detail = detail,
-                bounds = bounds,
+                bounds = normalizedBounds,
                 minZoom = minZoom,
                 maxZoom = maxZoom,
                 totalTiles = tiles.size,
@@ -232,7 +260,7 @@ object OfflineRegionPlanner {
                 toDownload = tiles.size,
                 estimatedDownloadBytes = tiles.size.toLong() * avgBytes,
                 exceedsLimit = true,
-                maxAllowedTiles = maxAllowedTiles,
+                maxAllowedTiles = safeMax,
                 tiles = emptyList(),
             )
         }
@@ -251,7 +279,7 @@ object OfflineRegionPlanner {
         return OfflineRegionPlan(
             layer = layer,
             detail = detail,
-            bounds = bounds,
+            bounds = normalizedBounds,
             minZoom = minZoom,
             maxZoom = maxZoom,
             totalTiles = tiles.size,
@@ -259,7 +287,7 @@ object OfflineRegionPlanner {
             toDownload = tiles.size - alreadyCached,
             estimatedDownloadBytes = estimatedBytes,
             exceedsLimit = false,
-            maxAllowedTiles = maxAllowedTiles,
+            maxAllowedTiles = safeMax,
             tiles = tiles,
         )
     }
@@ -275,6 +303,20 @@ object OfflineRegionPlanner {
             if (target.isEmpty()) break
         }
         return target
+    }
+
+    /**
+     * Returns disk cache keys belonging exclusively to [region], excluding tiles still needed by
+     * [remaining] regions or an active in-progress download ([protectedPaths]).
+     */
+    fun deletableTilePaths(
+        region: OfflineRegion,
+        remaining: List<OfflineRegion>,
+        protectedPaths: Set<String> = emptySet(),
+    ): Set<String> {
+        val unique = uniqueTilePaths(region, remaining)
+        if (protectedPaths.isEmpty() || unique.isEmpty()) return unique
+        return unique.filterNotTo(HashSet(unique.size)) { it in protectedPaths }
     }
 
     /** Zoom levels to fetch on the server for [source] at camera [zoom] and [detail]. */
@@ -313,18 +355,20 @@ object OfflineRegionPlanner {
             n.toLong()
         } else {
             val r = xTileRange(bounds, n)
-            (r.last - r.first + 1L).coerceIn(1L, n.toLong())
+            (r.last.toLong() - r.first.toLong() + 1L).coerceIn(1L, n.toLong())
         }
         val yRange = yTileRange(bounds, n)
-        val yCount = (yRange.last - yRange.first + 1L).coerceAtLeast(1L)
+        val yCount = (yRange.last.toLong() - yRange.first.toLong() + 1L).coerceAtLeast(1L)
         return xCount * yCount
     }
 
     private fun xTileRange(bounds: OfflineBounds, n: Int): IntRange {
         val span = (bounds.rightX - bounds.leftX).coerceAtLeast(0.0)
         if (span >= 1.0) return 0 until n
-        val minX = floor(bounds.leftX * n).toInt()
-        val maxX = floor((bounds.rightX * n - 1e-9).coerceAtLeast(bounds.leftX * n)).toInt()
+        val normLeft = bounds.leftX - floor(bounds.leftX)
+        val normRight = normLeft + span
+        val minX = floor(normLeft * n).toInt()
+        val maxX = floor((normRight * n - 1e-9).coerceAtLeast(normLeft * n)).toInt()
         return minX..maxX
     }
 
@@ -346,6 +390,7 @@ class OfflineTileDownloader(
         Http.getCancellable(key.source.url(key.z, key.x, key.y), timeoutMs = 12_000)
     },
     private val validate: (TileSource, ByteArray) -> Boolean = ::isValidTilePayload,
+    private val sleep: suspend (Long) -> Unit = { delay(it) },
 ) {
     suspend fun download(
         plan: OfflineRegionPlan,
@@ -407,66 +452,105 @@ class OfflineTileDownloader(
             withContext(dispatcher) {
                 val workerCount = min(concurrency.coerceAtLeast(1), tiles.size)
                 val cursor = AtomicInteger(0)
-                coroutineScope {
-                    repeat(workerCount) {
-                        launch {
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                if (abortedOffline.get()) break
-                                val index = cursor.getAndIncrement()
-                                if (index >= tiles.size) break
-                                val tile = tiles[index]
-                                val age = disk.ageMs(tile.path)
-                                if (age != null && age < OfflineMapCache.FRESH_MS) {
-                                    skipped.incrementAndGet()
-                                    completed.incrementAndGet()
-                                    maybeEmit()
-                                    continue
-                                }
-                                var stored = false
-                                var notFound = false
-                                var networkError = false
-                                for (attempt in 0..1) {
+                try {
+                    coroutineScope {
+                        repeat(workerCount) {
+                            launch {
+                                while (true) {
                                     coroutineContext.ensureActive()
                                     if (abortedOffline.get()) break
-                                    try {
-                                        val bytes = fetch(tile)
-                                        if (validate(tile.source, bytes)) {
-                                            disk.put(tile.path, bytes)
-                                            bytesDownloaded.addAndGet(bytes.size.toLong())
-                                            downloaded.incrementAndGet()
-                                            consecutiveNetFailures.set(0)
-                                            stored = true
-                                        }
-                                        break
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (e: HttpStatusException) {
-                                        if (e.code == 404) {
-                                            notFound = true
-                                            consecutiveNetFailures.set(0)
+                                    val index = cursor.getAndIncrement()
+                                    if (index >= tiles.size) break
+                                    val tile = tiles[index]
+                                    val age = disk.ageMs(tile.path)
+                                    if (age != null && age < OfflineMapCache.FRESH_MS) {
+                                        skipped.incrementAndGet()
+                                        completed.incrementAndGet()
+                                        maybeEmit()
+                                        continue
+                                    }
+                                    var stored = false
+                                    var notFound = false
+                                    var networkError = false
+                                    for (attempt in 0..2) {
+                                        coroutineContext.ensureActive()
+                                        if (abortedOffline.get()) break
+                                        try {
+                                            val bytes = fetch(tile)
+                                            if (validate(tile.source, bytes)) {
+                                                disk.put(tile.path, bytes)
+                                                if (disk.ageMs(tile.path) != null) {
+                                                    bytesDownloaded.addAndGet(bytes.size.toLong())
+                                                    downloaded.incrementAndGet()
+                                                    consecutiveNetFailures.set(0)
+                                                    stored = true
+                                                }
+                                            }
+                                            break
+                                        } catch (e: CancellationException) {
+                                            throw e
+                                        } catch (e: HttpStatusException) {
+                                            when {
+                                                e.code == 404 || e.code == 410 -> {
+                                                    notFound = true
+                                                    consecutiveNetFailures.set(0)
+                                                    break
+                                                }
+                                                e.code == 429 -> {
+                                                    // Rate-limited: back off politely without flagging the device offline.
+                                                    networkError = false
+                                                    if (attempt < 2) {
+                                                        val waitMs = (e.retryAfterMs?.takeIf { it > 0L } ?: RATE_LIMIT_DELAY_MS)
+                                                            .coerceAtMost(MAX_RATE_LIMIT_DELAY_MS)
+                                                        sleep(waitMs)
+                                                        continue
+                                                    }
+                                                    break
+                                                }
+                                                e.code in 400..499 && e.code != 408 -> {
+                                                    // Permanent 4xx client error: fail fast without tripping offline abort.
+                                                    networkError = false
+                                                    break
+                                                }
+                                                else -> {
+                                                    networkError = true
+                                                    if (attempt == 0) {
+                                                        sleep(RETRY_DELAY_MS)
+                                                        continue
+                                                    }
+                                                    break
+                                                }
+                                            }
+                                        } catch (_: IOException) {
+                                            networkError = true
+                                            if (attempt == 0) {
+                                                sleep(RETRY_DELAY_MS)
+                                                continue
+                                            }
                                             break
                                         }
-                                        networkError = true
-                                    } catch (_: IOException) {
-                                        networkError = true
                                     }
-                                    if (attempt == 0) delay(250L)
-                                }
-                                if (abortedOffline.get()) break
-                                if (notFound) {
-                                    skipped.incrementAndGet()
-                                } else if (!stored) {
-                                    failed.incrementAndGet()
-                                    if (networkError && consecutiveNetFailures.incrementAndGet() >= OFFLINE_ABORT_STREAK) {
-                                        abortedOffline.set(true)
+                                    if (abortedOffline.get()) break
+                                    if (notFound) {
+                                        skipped.incrementAndGet()
+                                    } else if (!stored) {
+                                        failed.incrementAndGet()
+                                        if (networkError && consecutiveNetFailures.incrementAndGet() >= OFFLINE_ABORT_STREAK) {
+                                            abortedOffline.set(true)
+                                            completed.incrementAndGet()
+                                            throw OfflineAbortSignal()
+                                        }
                                     }
+                                    completed.incrementAndGet()
+                                    maybeEmit()
                                 }
-                                completed.incrementAndGet()
-                                maybeEmit()
                             }
                         }
                     }
+                } catch (_: OfflineAbortSignal) {
+                    // Sibling workers were cancelled promptly after consecutive network failures;
+                    // still propagate external caller cancellation if the parent scope was cancelled.
+                    coroutineContext.ensureActive()
                 }
             }
             snapshot(active = false).also(onProgress)
@@ -476,8 +560,13 @@ class OfflineTileDownloader(
         }
     }
 
+    private class OfflineAbortSignal : Exception("Offline abort")
+
     companion object {
         private const val OFFLINE_ABORT_STREAK = 6
+        private const val RETRY_DELAY_MS = 250L
+        internal const val RATE_LIMIT_DELAY_MS = 1_500L
+        internal const val MAX_RATE_LIMIT_DELAY_MS = 15_000L
 
         internal fun isValidTilePayload(source: TileSource, bytes: ByteArray): Boolean {
             if (bytes.isEmpty()) return false

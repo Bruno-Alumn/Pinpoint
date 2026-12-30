@@ -7,6 +7,7 @@ import android.location.Location
 import android.location.altitude.AltitudeConverter
 import android.os.Build
 import androidx.core.graphics.get
+import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Mercator
 import io.github.brunoalumn.pinpoint.core.RoutePoint
@@ -21,8 +22,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.math.min
 
@@ -47,7 +52,9 @@ class Elevation internal constructor(
     private val context: Context?,
     private val disk: DiskTileCache,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val fetchTile: suspend (String) -> ByteArray = { Http.getCancellable(it) },
+    private val fetchTile: suspend (String) -> ByteArray = {
+        Http.get(it, timeoutMs = 10_000, maxBytes = MAX_TILE_BYTES, maxAttempts = 2)
+    },
     private val decodeTile: (ByteArray) -> ElevationTile? = ::decodeBitmapTile,
 ) {
     constructor(context: Context, disk: DiskTileCache) : this(
@@ -57,18 +64,24 @@ class Elevation internal constructor(
     )
 
     private val decodedLock = Any()
+    private val clearGen = AtomicLong(0L)
     private val decoded = object : LinkedHashMap<String, ElevationTile>(MAX_DECODED_TILES + 2, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ElevationTile>?): Boolean =
             size > MAX_DECODED_TILES
     }
-    private val tileLocks = ConcurrentHashMap<String, Mutex>()
+    /** Fixed-size lock stripes eliminate check-then-act eviction races while keeping memory strictly bounded. */
+    private val lockStripes = Array(LOCK_STRIPES) { Mutex() }
+    private val converterMutex = Mutex()
     private val converter by lazy {
         if (Build.VERSION.SDK_INT >= 34) AltitudeConverter() else null
     }
 
     /** Clears in-memory decoded elevation tiles (e.g. after clearing the Elevation disk cache). */
     fun clearMemory() {
-        synchronized(decodedLock) { decoded.clear() }
+        synchronized(decodedLock) {
+            clearGen.incrementAndGet()
+            decoded.clear()
+        }
     }
 
     /**
@@ -76,6 +89,7 @@ class Elevation internal constructor(
      * ellipsoid while maps and GPX files use sea level; the two differ by up to 100 m.
      */
     suspend fun geoidOffset(p: LatLng): Double = withContext(dispatcher) {
+        if (!Geo.isValid(p.lat, p.lng)) return@withContext 0.0
         val ctx = context ?: return@withContext 0.0
         if (Build.VERSION.SDK_INT < 34) return@withContext 0.0
         val activeConverter = converter ?: return@withContext 0.0
@@ -86,7 +100,9 @@ class Elevation internal constructor(
             verticalAccuracyMeters = 1f
         }
         try {
-            activeConverter.addMslAltitudeToLocation(ctx, probe)
+            converterMutex.withLock {
+                activeConverter.addMslAltitudeToLocation(ctx, probe)
+            }
             if (probe.hasMslAltitude()) -probe.mslAltitudeMeters else 0.0
         } catch (_: IOException) {
             0.0
@@ -97,9 +113,10 @@ class Elevation internal constructor(
 
     /** Metres above sea level, or null when the tile cannot be fetched. */
     suspend fun at(p: LatLng): Double? = withContext(dispatcher) {
+        if (!Geo.isValid(p.lat, p.lng)) return@withContext null
         val coord = tileCoord(p)
         val tile = getOrLoadTile(coord.key, coord.tx, coord.ty) ?: return@withContext null
-        sample(tile, coord.fx, coord.fy)
+        sample(tile, coord.fx, coord.fy).takeIf { it.isFinite() }
     }
 
     /**
@@ -114,17 +131,22 @@ class Elevation internal constructor(
         if (path.size < 2) return@withContext null
         if (RouteProfileBuilder.hasElevation(path)) return@withContext path
         val indices = RouteProfileBuilder.sampleIndices(path.size, maxSamples)
-        val coordsByIndex = HashMap<Int, SampleCoord>(indices.size)
-        val uniqueTiles = LinkedHashMap<String, Pair<Int, Int>>()
+        val tileSamples = LinkedHashMap<String, Pair<Pair<Int, Int>, MutableList<Pair<Int, SampleCoord>>>>()
+        var validCount = 0
         for (idx in indices) {
-            val coord = tileCoord(path[idx].latLng)
-            coordsByIndex[idx] = coord
-            uniqueTiles.putIfAbsent(coord.key, coord.tx to coord.ty)
+            val pt = path[idx].latLng
+            if (!Geo.isValid(pt.lat, pt.lng)) continue
+            validCount++
+            val coord = tileCoord(pt)
+            val bucket = tileSamples.getOrPut(coord.key) { (coord.tx to coord.ty) to ArrayList(4) }
+            bucket.second += idx to coord
         }
+        if (validCount < 2) return@withContext null
 
-        // Fetch each unique Terrarium tile at most once, with bounded parallelism.
-        val tileEntries = uniqueTiles.entries.toList()
-        val fetched = ConcurrentHashMap<String, ElevationTile>(tileEntries.size)
+        // Sample heights as each tile loads instead of holding every decoded tile bitmap alive concurrently.
+        val tileEntries = tileSamples.entries.toList()
+        val sampledMap = ConcurrentHashMap<Int, Double>(validCount)
+        val offline = AtomicBoolean(false)
         val cursor = AtomicInteger(0)
         val workers = min(ENRICH_CONCURRENCY, tileEntries.size.coerceAtLeast(1))
         coroutineScope {
@@ -134,55 +156,72 @@ class Elevation internal constructor(
                         coroutineContext.ensureActive()
                         val i = cursor.getAndIncrement()
                         if (i >= tileEntries.size) break
-                        val (key, xy) = tileEntries[i]
-                        getOrLoadTile(key, xy.first, xy.second)?.let { fetched[key] = it }
+                        val (key, pair) = tileEntries[i]
+                        val (xy, points) = pair
+                        val tile = getOrLoadTile(key, xy.first, xy.second, offline) ?: continue
+                        for ((idx, coord) in points) {
+                            val ele = sample(tile, coord.fx, coord.fy)
+                            if (ele.isFinite()) sampledMap[idx] = ele
+                        }
                     }
                 }
             }
         }
 
-        val sampled = LinkedHashMap<Int, Double>(indices.size)
+        val sampled = LinkedHashMap<Int, Double>(sampledMap.size)
         for (idx in indices) {
-            val coord = coordsByIndex[idx] ?: continue
-            val tile = fetched[coord.key] ?: continue
-            val ele = sample(tile, coord.fx, coord.fy)
-            if (ele.isFinite()) sampled[idx] = ele
+            sampledMap[idx]?.let { sampled[idx] = it }
         }
         if (sampled.size < 2) null else RouteProfileBuilder.interpolateElevations(path, sampled)
     }
 
-    private suspend fun getOrLoadTile(key: String, x: Int, y: Int): ElevationTile? {
+    private suspend fun getOrLoadTile(key: String, x: Int, y: Int, offline: AtomicBoolean? = null): ElevationTile? {
         synchronized(decodedLock) { decoded[key] }?.let { return it }
-        val lock = tileLocks.computeIfAbsent(key) { Mutex() }
-        return try {
-            lock.withLock {
-                synchronized(decodedLock) { decoded[key] }?.let { return@withLock it }
-                val loaded = load(key, x, y) ?: return@withLock null
-                synchronized(decodedLock) { decoded[key] = loaded }
-                loaded
+        val lock = lockStripes[(key.hashCode() and Int.MAX_VALUE) % LOCK_STRIPES]
+        return lock.withLock {
+            synchronized(decodedLock) { decoded[key] }?.let { return@withLock it }
+            val gen = clearGen.get()
+            val loaded = load(key, x, y, gen, offline) ?: return@withLock null
+            synchronized(decodedLock) {
+                if (clearGen.get() == gen) decoded[key] = loaded
             }
-        } finally {
-            if (!lock.isLocked) tileLocks.remove(key, lock)
+            loaded
         }
     }
 
-    private suspend fun load(key: String, x: Int, y: Int): ElevationTile? {
+    private suspend fun load(
+        key: String,
+        x: Int,
+        y: Int,
+        gen: Long,
+        offline: AtomicBoolean? = null,
+    ): ElevationTile? {
         disk.get(key)?.bytes?.let { cached ->
             decodeTile(cached)?.let { return it }
+            // Evict corrupt cached PNGs so offline lookups do not repeatedly fail decoding the same file.
+            disk.remove(listOf(key))
         }
+        if (offline?.get() == true) return null
         val fresh = try {
             fetchTile("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$ZOOM/$x/$y.png")
+        } catch (_: UnknownHostException) {
+            offline?.set(true)
+            return null
+        } catch (_: NoRouteToHostException) {
+            offline?.set(true)
+            return null
         } catch (_: IOException) {
+            coroutineContext.ensureActive()
             return null
         }
         val tile = decodeTile(fresh) ?: return null
-        disk.put(key, fresh)
+        if (clearGen.get() == gen) disk.put(key, fresh)
         return tile
     }
 
-    private data class SampleCoord(val key: String, val tx: Int, val ty: Int, val fx: Double, val fy: Double)
+    internal data class SampleCoord(val key: String, val tx: Int, val ty: Int, val fx: Double, val fy: Double)
 
-    private fun tileCoord(p: LatLng): SampleCoord {
+    internal fun tileCoord(p: LatLng): SampleCoord {
         val n = 1 shl ZOOM
         val fx = (Mercator.x(p.lng) * n).coerceIn(0.0, n - 1e-6)
         val fy = (Mercator.y(p.lat) * n).coerceIn(0.0, n - 1e-6)
@@ -192,6 +231,7 @@ class Elevation internal constructor(
     }
 
     private fun sample(tile: ElevationTile, fx: Double, fy: Double): Double {
+        if (tile.width <= 0 || tile.height <= 0) return Double.NaN
         // Bilinear between pixel centers, so a walk uphill climbs instead of stepping.
         val px = ((fx - fx.toInt()) * tile.width - 0.5).coerceIn(0.0, (tile.width - 1).coerceAtLeast(0).toDouble())
         val py = ((fy - fy.toInt()) * tile.height - 0.5).coerceIn(0.0, (tile.height - 1).coerceAtLeast(0).toDouble())
@@ -208,12 +248,23 @@ class Elevation internal constructor(
         return if (meters < -12) 0.0 else meters
     }
 
-    private companion object {
+    internal companion object {
         const val ZOOM = 12
         const val MAX_DECODED_TILES = 8
+        const val LOCK_STRIPES = 64
         const val ENRICH_CONCURRENCY = 3
+        const val MAX_TILE_BYTES = 2 * 1024 * 1024
+        const val MAX_TILE_DIM = 1024
 
-        fun decodeBitmapTile(bytes: ByteArray): ElevationTile? =
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(::BitmapElevationTile)
+        internal fun isValidTileDimensions(width: Int, height: Int): Boolean =
+            width in 1..MAX_TILE_DIM && height in 1..MAX_TILE_DIM
+
+        fun decodeBitmapTile(bytes: ByteArray): ElevationTile? {
+            if (bytes.isEmpty()) return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            if (!isValidTileDimensions(bounds.outWidth, bounds.outHeight)) return null
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(::BitmapElevationTile)
+        }
     }
 }

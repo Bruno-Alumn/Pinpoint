@@ -2,6 +2,8 @@ package io.github.brunoalumn.pinpoint.widget
 
 import io.github.brunoalumn.pinpoint.core.Building
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Prefs
@@ -296,5 +298,315 @@ class WidgetStateTest {
             WidgetState.syncKey(area100, Prefs(), sampleFavorites),
             WidgetState.syncKey(area250, Prefs(), sampleFavorites),
         )
+
+        val returning = area100.copy(lingerReturning = true)
+        assertEquals("Returning to zone · 100 m", WidgetState.snapshot(returning, Prefs(), sampleFavorites).subtitle)
+        assertNotEquals(
+            WidgetState.syncKey(area100, Prefs(), sampleFavorites),
+            WidgetState.syncKey(returning, Prefs(), sampleFavorites),
+        )
+
+        val findingBuilding = base.copy(lingerAt = donostia)
+        assertEquals("Finding building", WidgetState.snapshot(findingBuilding, Prefs(), sampleFavorites).subtitle)
+        assertNotEquals(
+            WidgetState.syncKey(base, Prefs(), sampleFavorites),
+            WidgetState.syncKey(findingBuilding, Prefs(), sampleFavorites),
+        )
+    }
+
+    @Test
+    fun `idle area linger reflects configured radius and syncs on radius or mode changes`() {
+        val prefsArea100 = Prefs(
+            lastPlace = Place("last", "Park", donostia),
+            lastLinger = true,
+            settings = Settings(linger = LingerConfig(mode = LingerMode.AREA, radiusM = 100.0)),
+        )
+        val prefsArea250 = prefsArea100.copy(
+            settings = Settings(linger = LingerConfig(mode = LingerMode.AREA, radiusM = 250.0)),
+        )
+        val prefsBuilding = prefsArea100.copy(
+            settings = Settings(linger = LingerConfig(mode = LingerMode.BUILDING, radiusM = 250.0)),
+        )
+        assertEquals("Last place · Area · 100 m", WidgetState.snapshot(MockState(), prefsArea100, emptyList()).subtitle)
+        assertEquals("Last place · Area · 250 m", WidgetState.snapshot(MockState(), prefsArea250, emptyList()).subtitle)
+        assertEquals("Last place · Linger", WidgetState.snapshot(MockState(), prefsBuilding, emptyList()).subtitle)
+        assertNotEquals(
+            WidgetState.syncKey(MockState(), prefsArea100, emptyList()),
+            WidgetState.syncKey(MockState(), prefsArea250, emptyList()),
+        )
+        assertNotEquals(
+            WidgetState.syncKey(MockState(), prefsArea250, emptyList()),
+            WidgetState.syncKey(MockState(), prefsBuilding, emptyList()),
+        )
+    }
+
+    @Test
+    fun `narrow widget sizes adapt header chrome compact subtitles and single-line labels`() {
+        // 2x1 ultra-narrow: hide pin, badge, and primary pill label so title/subtitle stay visible.
+        val narrow2x1 = WidgetState.headerChrome(150)
+        assertFalse(narrow2x1.showPinIcon)
+        assertFalse(narrow2x1.showBadge)
+        assertFalse(narrow2x1.showPrimaryPillLabel)
+        assertTrue(narrow2x1.compactText)
+
+        // 3x1 narrow: keep semantic pin, hide badge and pill label, use compact subtitle.
+        val narrow3x1 = WidgetState.headerChrome(210)
+        assertTrue(narrow3x1.showPinIcon)
+        assertFalse(narrow3x1.showBadge)
+        assertFalse(narrow3x1.showPrimaryPillLabel)
+        assertTrue(narrow3x1.compactText)
+
+        // 4x1+ wide: show full chrome and full subtitle.
+        val wide = WidgetState.headerChrome(280)
+        assertTrue(wide.showPinIcon)
+        assertTrue(wide.showBadge)
+        assertTrue(wide.showPrimaryPillLabel)
+        assertFalse(wide.compactText)
+
+        val returningArea = MockState(
+            run = RunState.RUNNING,
+            mode = MoveMode.LINGER,
+            name = "Central\nPark   North",
+            position = donostia,
+            origin = donostia,
+            lingerRadiusM = 100.0,
+            lingerReturning = true,
+        )
+        val snap = WidgetState.snapshot(returningArea, Prefs(), listOf(Place("f1", "My\nSpot", donostia, tags = listOf("Work\tHQ"))))
+        assertEquals("Central Park North", snap.title)
+        assertEquals("My Spot", snap.favorites.first().name)
+        assertEquals("Work HQ", snap.favorites.first().tag)
+        assertEquals("Returning · 100 m", WidgetState.subtitleForWidth(snap, 160))
+        assertEquals("Returning to zone · 100 m", WidgetState.subtitleForWidth(snap, 280))
+
+        val idleArea = WidgetState.snapshot(
+            MockState(),
+            Prefs(
+                lastPlace = Place("last", "Park", donostia),
+                lastLinger = true,
+                settings = Settings(linger = LingerConfig(LingerMode.AREA, 250.0)),
+            ),
+            emptyList(),
+        )
+        assertEquals("Area · 250 m", WidgetState.subtitleForWidth(idleArea, 180))
+        assertEquals("Last place · Area · 250 m", WidgetState.subtitleForWidth(idleArea, 300))
+
+        val pausedPin = WidgetState.snapshot(
+            MockState(run = RunState.PAUSED, mode = MoveMode.PINNED, name = "Home", position = donostia),
+            Prefs(),
+            emptyList(),
+        )
+        assertEquals("Paused · Real GPS", WidgetState.subtitleForWidth(pausedPin, 180))
+        assertEquals("Paused · Real GPS active", WidgetState.subtitleForWidth(pausedPin, 280))
+    }
+
+    @Test
+    fun `widget actions open app cleanly when mock permission is missing and handle stale resume`() {
+        val home = Place("f1", "Home", donostia)
+        var startLastCalls = 0
+        var teleportCalls = 0
+        var resumeCalls = 0
+        var stopCalls = 0
+        var pauseCalls = 0
+
+        // Missing permission on TELEPORT_LAST: opens app without touching startLast or teleport.
+        val deniedLast = WidgetState.executeAction(
+            action = PinpointWidget.ACTION_TELEPORT_LAST,
+            favoriteId = null,
+            sessionActive = false,
+            hasMockAccess = { false },
+            startLast = { startLastCalls++; true },
+            firstFavorite = { home },
+            findFavorite = { home },
+            teleportPlace = { teleportCalls++; true },
+            pauseSession = { pauseCalls++ },
+            resumeSession = { resumeCalls++ },
+            stopSession = { stopCalls++ },
+        )
+        assertEquals(WidgetActionOutcome.OPEN_APP, deniedLast)
+        assertEquals(0, startLastCalls)
+        assertEquals(0, teleportCalls)
+
+        // Missing permission on TELEPORT_FAVORITE: opens app without flashing a doomed FGS.
+        val deniedFav = WidgetState.executeAction(
+            action = PinpointWidget.ACTION_TELEPORT_FAVORITE,
+            favoriteId = "f1",
+            sessionActive = false,
+            hasMockAccess = { false },
+            startLast = { startLastCalls++; true },
+            firstFavorite = { home },
+            findFavorite = { home },
+            teleportPlace = { teleportCalls++; true },
+            pauseSession = { pauseCalls++ },
+            resumeSession = { resumeCalls++ },
+            stopSession = { stopCalls++ },
+        )
+        assertEquals(WidgetActionOutcome.OPEN_APP, deniedFav)
+        assertEquals(0, teleportCalls)
+
+        // Missing permission on RESUME while paused session is still active: stops stale session and opens app!
+        val deniedResume = WidgetState.executeAction(
+            action = PinpointWidget.ACTION_RESUME,
+            favoriteId = null,
+            sessionActive = true,
+            hasMockAccess = { false },
+            startLast = { startLastCalls++; true },
+            firstFavorite = { home },
+            findFavorite = { home },
+            teleportPlace = { teleportCalls++; true },
+            pauseSession = { pauseCalls++ },
+            resumeSession = { resumeCalls++ },
+            stopSession = { stopCalls++ },
+        )
+        assertEquals(WidgetActionOutcome.OPEN_APP, deniedResume)
+        assertEquals(1, stopCalls)
+        assertEquals(0, resumeCalls)
+
+        // Granted permission on cold-start RESUME falls back from startLast -> firstFavorite.
+        val coldResume = WidgetState.executeAction(
+            action = PinpointWidget.ACTION_RESUME,
+            favoriteId = null,
+            sessionActive = false,
+            hasMockAccess = { true },
+            startLast = { startLastCalls++; false },
+            firstFavorite = { home },
+            findFavorite = { home },
+            teleportPlace = { teleportCalls++; true },
+            pauseSession = { pauseCalls++ },
+            resumeSession = { resumeCalls++ },
+            stopSession = { stopCalls++ },
+        )
+        assertEquals(WidgetActionOutcome.HANDLED, coldResume)
+        assertEquals(1, startLastCalls)
+        assertEquals(1, teleportCalls)
+
+        // PAUSE, STOP, and unknown actions behave cleanly.
+        assertEquals(
+            WidgetActionOutcome.HANDLED,
+            WidgetState.executeAction(
+                action = PinpointWidget.ACTION_PAUSE,
+                favoriteId = null,
+                sessionActive = true,
+                hasMockAccess = { false },
+                startLast = { false },
+                firstFavorite = { null },
+                findFavorite = { null },
+                teleportPlace = { false },
+                pauseSession = { pauseCalls++ },
+                resumeSession = { resumeCalls++ },
+                stopSession = { stopCalls++ },
+            ),
+        )
+        assertEquals(1, pauseCalls)
+        assertEquals(
+            WidgetActionOutcome.IGNORED,
+            WidgetState.executeAction(
+                action = "com.example.UNKNOWN",
+                favoriteId = null,
+                sessionActive = false,
+                hasMockAccess = { true },
+                startLast = { false },
+                firstFavorite = { null },
+                findFavorite = { null },
+                teleportPlace = { false },
+                pauseSession = {},
+                resumeSession = {},
+                stopSession = {},
+            ),
+        )
+    }
+
+    @Test
+    fun `font scale adapts header chrome syncKey and paused joystick subtitle`() {
+        // 280dp at 1.0x shows full chrome; at 1.5x (effective 187dp) hides badge/pill label/pin for readability.
+        val normal = WidgetState.headerChrome(280, fontScale = 1.0f)
+        assertTrue(normal.showPinIcon && normal.showBadge && normal.showPrimaryPillLabel && !normal.compactText)
+        val scaled15 = WidgetState.headerChrome(280, fontScale = 1.5f)
+        assertFalse(scaled15.showPinIcon)
+        assertFalse(scaled15.showBadge)
+        assertFalse(scaled15.showPrimaryPillLabel)
+        assertTrue(scaled15.compactText)
+
+        // 420dp at 2.0x (effective 210dp) keeps pin icon but drops badge & "Teleport" pill label.
+        val scaled20 = WidgetState.headerChrome(420, fontScale = 2.0f)
+        assertTrue(scaled20.showPinIcon)
+        assertFalse(scaled20.showBadge)
+        assertFalse(scaled20.showPrimaryPillLabel)
+        assertTrue(scaled20.compactText)
+
+        // Paused joystick stops injecting mock fixes and aligns with "Paused · Real GPS active".
+        val pausedJoy = MockState(
+            run = RunState.PAUSED,
+            mode = MoveMode.JOYSTICK,
+            name = "Downtown",
+            position = donostia,
+            joystick = JoystickState(visible = true, speedKmh = 10.0),
+        )
+        val snap = WidgetState.snapshot(pausedJoy, Prefs(), emptyList())
+        assertEquals("Paused · Real GPS active", snap.subtitle)
+        assertEquals("Paused · Real GPS", WidgetState.subtitleForWidth(snap, 280, fontScale = 2.0f))
+
+        // syncKey detects fontScale changes and unnamed lastPlace coordinate changes.
+        val prefsA = Prefs(lastPlace = Place("last", "", donostia))
+        val prefsB = Prefs(lastPlace = Place("last", "", bilbao))
+        assertNotEquals(
+            WidgetState.syncKey(MockState(), prefsA, emptyList(), fontScale = 1.0f),
+            WidgetState.syncKey(MockState(), prefsB, emptyList(), fontScale = 1.0f),
+        )
+        assertNotEquals(
+            WidgetState.syncKey(MockState(), prefsA, emptyList(), fontScale = 1.0f),
+            WidgetState.syncKey(MockState(), prefsA, emptyList(), fontScale = 1.5f),
+        )
+    }
+
+    @Test
+    fun `widget header and favorite accessibility descriptions reflect open action and active state`() {
+        val activeState = MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, name = "Home", position = donostia)
+        val snap = WidgetState.snapshot(
+            activeState,
+            Prefs(),
+            listOf(Place("home", "Home", donostia), Place("work", "Work", bilbao)),
+        )
+        assertTrue(WidgetState.headerContentDescription(snap).endsWith(". Open Pinpoint"))
+        assertTrue(WidgetState.headerContentDescription(snap).contains("Home"))
+        assertEquals("Home, active", WidgetState.favoriteContentDescription(snap.favorites[0]))
+        assertEquals("Teleport to favorite Work", WidgetState.favoriteContentDescription(snap.favorites[1]))
+    }
+
+    @Test
+    fun `looping route lap rollover updates syncKey and widget subtitles`() {
+        val route = SavedRoute(
+            id = "loop",
+            name = "Loop Trail",
+            path = listOf(RoutePoint(donostia.lat, donostia.lng), RoutePoint(bilbao.lat, bilbao.lng)),
+            speedKmh = 60.0,
+        )
+        val lap1 = MockState(
+            run = RunState.RUNNING,
+            mode = MoveMode.ROUTE,
+            name = "Loop Trail",
+            position = donostia,
+            route = RouteStatus(route, travelled = 400.0, remaining = 600.0, lap = 1, playing = true, finished = false),
+        )
+        val lap2 = lap1.copy(route = lap1.route!!.copy(lap = 2))
+        val pausedLap2 = lap2.copy(run = RunState.PAUSED, route = lap2.route!!.copy(playing = false))
+
+        assertNotEquals(
+            WidgetState.syncKey(lap1, Prefs(), emptyList()),
+            WidgetState.syncKey(lap2, Prefs(), emptyList()),
+        )
+        val snapLap2 = WidgetState.snapshot(lap2, Prefs(), emptyList())
+        assertTrue(snapLap2.subtitle.contains("Lap 2 · 40%"))
+        assertEquals("Lap 2 · 40%", WidgetState.subtitleForWidth(snapLap2, 180))
+
+        val snapPausedLap2 = WidgetState.snapshot(pausedLap2, Prefs(), emptyList())
+        assertEquals("Paused · Lap 2 · 40%", snapPausedLap2.subtitle)
+        assertEquals("Paused · Lap 2 · 40%", WidgetState.subtitleForWidth(snapPausedLap2, 180))
+
+        // Tall widget favorite tags hide at >= 1.4x font scale so 2x2 chips never clip Row 2.
+        assertTrue(WidgetState.headerChrome(320, fontScale = 1.0f).showFavoriteTags)
+        assertTrue(WidgetState.headerChrome(320, fontScale = 1.3f).showFavoriteTags)
+        assertFalse(WidgetState.headerChrome(320, fontScale = 1.4f).showFavoriteTags)
+        assertFalse(WidgetState.headerChrome(320, fontScale = 2.0f).showFavoriteTags)
     }
 }

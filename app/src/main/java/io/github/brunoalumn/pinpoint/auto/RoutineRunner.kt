@@ -62,14 +62,17 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
     private val skipSignal = MutableStateFlow(0L)
     @Volatile private var skipped = false
     private var job: Job? = null
-    private var generation = 0L
+    @Volatile private var generation = 0L
 
     /** Runs up to the first wait before returning, so that Android sees the service start in time. */
-    @Synchronized
     fun start(routine: Routine, from: Int = 0, until: Long? = null) {
         cancel()
         if (from !in routine.steps.indices) return
-        val runId = ++generation
+        if (!routine.isReady) {
+            stage.failed(routine)
+            return
+        }
+        val runId = synchronized(this) { ++generation }
         val launched = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 run(routine, from, until, runId)
@@ -77,9 +80,15 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 finish(runId)
             }
         }
-        if (generation == runId && launched.isActive) {
-            job = launched
+        val superseded = synchronized(this) {
+            if (generation == runId) {
+                if (launched.isActive) job = launched
+                false
+            } else {
+                true
+            }
         }
+        if (superseded) launched.cancel()
     }
 
     /** Leaves for the next step now. */
@@ -93,31 +102,63 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         nudge.trySend(Unit)
     }
 
-    @Synchronized
+    /**
+     * Reconciles an active saved routine against library edits, deletions, or backup replacements.
+     * Synthetic command runs (blank id) and harmless name/schedule-only edits are left running.
+     */
+    fun syncLibrary(routines: List<Routine>) {
+        val active = _status.value?.routine ?: return
+        if (active.id.isEmpty()) return
+        val current = routines.firstOrNull { it.id == active.id }
+        val stale = current == null || !current.isReady || current.steps != active.steps || current.atEnd != active.atEnd
+        if (stale) cancel()
+    }
+
     fun cancel() {
-        generation++
-        job?.cancel()
-        job = null
-        clear()
-    }
-
-    @Synchronized
-    private fun cancelIfCurrent(runId: Long) {
-        if (generation == runId) cancel()
-    }
-
-    @Synchronized
-    private fun finish(runId: Long) {
-        if (generation == runId) {
+        val (toCancel, gen) = synchronized(this) {
+            val next = ++generation
+            val prev = job
             job = null
-            clear()
+            _status.value = null
+            prev to next
+        }
+        toCancel?.cancel()
+        if (generation == gen) {
+            stage.wakeAt(null)
+            stage.remember(null)
         }
     }
 
-    private fun clear() {
-        _status.value = null
-        stage.wakeAt(null)
-        stage.remember(null)
+    private fun cancelIfCurrent(runId: Long) {
+        val (toCancel, gen) = synchronized(this) {
+            if (generation != runId) return
+            val next = ++generation
+            val prev = job
+            job = null
+            _status.value = null
+            prev to next
+        }
+        toCancel?.cancel()
+        if (generation == gen) {
+            stage.wakeAt(null)
+            stage.remember(null)
+        }
+    }
+
+    private fun finish(runId: Long) {
+        val cleared = synchronized(this) {
+            if (generation == runId) {
+                job = null
+                _status.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (cleared && generation == runId) {
+            stage.wakeAt(null)
+            stage.remember(null)
+        }
     }
 
     private suspend fun run(routine: Routine, from: Int, until: Long?, runId: Long) = coroutineScope {
@@ -128,13 +169,20 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         var lap = 0
         // Once mocking is on, stopping it or steering by hand means the user has taken over.
         var watch: Job? = null
-        fun watch() {
-            if (watch == null) watch = launch {
-                stage.state.first { !it.active || it.mode == MoveMode.JOYSTICK }
+        var watchingLoop = false
+        fun watch(includeLoop: Boolean) {
+            if (watch != null && (!includeLoop || watchingLoop)) return
+            watch?.cancel()
+            watchingLoop = includeLoop
+            watch = launch {
+                stage.state.first {
+                    !it.active || it.mode == MoveMode.JOYSTICK ||
+                        (includeLoop && it.route != null && it.route.route.loop != LoopMode.ONCE)
+                }
                 cancelIfCurrent(runId)
             }
         }
-        if (stage.state.value.active) watch()
+        if (stage.state.value.active) watch(includeLoop = false)
 
         while (true) {
             var step = routine.steps[index]
@@ -147,7 +195,10 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 if (departs != null && departs > stage.now()) {
                     stage.remember(RoutineRun(routine, index, null))
                     show(routine, index, "Leaving for ${step.name} at ${clock(departs)}", staying = true)
-                    waitUntil(departs)
+                    waitUntil(
+                        initialTarget = departs,
+                        onTargetUpdated = { show(routine, index, "Leaving for ${step.name} at ${clock(it)}", staying = true) },
+                    )
                 }
             }
             show(routine, index, if (plan == null) "At ${step.name}" else "On the way to ${step.name}")
@@ -157,7 +208,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 stage.failed(routine)
                 return@coroutineScope
             }
-            watch()
+            watch(includeLoop = true)
             plan = null
             before = step.name
             stage.state.first { it.route == null || it.route.finished }
@@ -172,11 +223,22 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             val ahead = async {
                 next?.let { plan(if (index == routine.steps.lastIndex) it.copy(by = step.by) else it, before, leave) }
             }
-            val hurried = waitUntil(leave)
-            if (!hurried && ahead.isCompleted && !ahead.isCancelled) {
+            var targetAdjusted = false
+            val hurried = waitUntil(
+                initialTarget = leave,
+                adjustBackwardJump = step.until == null,
+                onTimezoneChange = if (step.until != null) { now, zone, _ -> step.leaveAt(now, zone) } else null,
+                onTargetUpdated = { updatedTarget ->
+                    if (updatedTarget != leave) targetAdjusted = true
+                    stage.remember(RoutineRun(routine, index, updatedTarget))
+                    show(routine, index, "At ${step.name} until ${clock(updatedTarget)}", staying = true)
+                },
+            )
+            if (!hurried && !targetAdjusted && ahead.isCompleted && !ahead.isCancelled) {
                 val prepared = ahead.await()
-                // If planning ahead only produced an offline straight-line fallback, retry at departure time.
-                if (prepared != null && !prepared.fallback) plan = prepared
+                val expiredTransit = prepared?.departs != null && prepared.departs + STALE_DEPARTURE_MS < stage.now()
+                // If planning ahead only produced an offline straight-line fallback or an expired transit leg, retry now.
+                if (prepared != null && !prepared.fallback && !expiredTransit) plan = prepared
             }
             ahead.cancel()
             if (next == null) {
@@ -246,12 +308,36 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
     }
 
     /** True if the wait was cut short by [skip]. */
-    private suspend fun waitUntil(time: Long): Boolean {
+    private suspend fun waitUntil(
+        initialTarget: Long,
+        adjustBackwardJump: Boolean = false,
+        onTimezoneChange: ((now: Long, zone: ZoneId, currentTarget: Long) -> Long)? = null,
+        onTargetUpdated: ((Long) -> Unit)? = null,
+    ): Boolean {
         skipped = false
-        stage.wakeAt(time)
+        var target = initialTarget
+        var lastNow = stage.now()
+        var lastZone = stage.zone
         while (!skipped) {
-            val left = time - stage.now()
+            val now = stage.now()
+            val currentZone = stage.zone
+            var updated = false
+            if (adjustBackwardJump && now < lastNow - CLOCK_JUMP_THRESHOLD_MS) {
+                target = (target - (lastNow - now)).coerceAtLeast(now)
+                updated = true
+            }
+            if (currentZone != lastZone) {
+                lastZone = currentZone
+                if (onTimezoneChange != null) {
+                    target = onTimezoneChange(now, currentZone, target)
+                }
+                updated = true
+            }
+            lastNow = now
+            if (updated) onTargetUpdated?.invoke(target)
+            val left = target - now
             if (left <= 0) break
+            stage.wakeAt(target)
             withTimeoutOrNull(left) { nudge.receive() }
         }
         stage.wakeAt(null)
@@ -274,6 +360,8 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
     private companion object {
         const val TRIES = 3
         const val LONGEST_WAIT_MS = 2 * 3_600_000L
+        const val STALE_DEPARTURE_MS = 15 * 60_000L
+        const val CLOCK_JUMP_THRESHOLD_MS = 60_000L
         val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
     }
 }

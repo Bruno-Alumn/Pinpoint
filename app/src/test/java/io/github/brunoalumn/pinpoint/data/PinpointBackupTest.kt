@@ -210,7 +210,7 @@ class PinpointBackupTest {
 
         // Short route dropped, valid route speed clamped and mismatched trip stripped.
         assertEquals(1, doc.routes.size)
-        assertEquals(200.0, doc.routes[0].speedKmh, 0.0)
+        assertEquals(300.0, doc.routes[0].speedKmh, 0.0)
         assertEquals(20_000.0, doc.routes[0].path[0].ele!!, 0.0)
         assertNull(doc.routes[0].trip)
 
@@ -397,5 +397,443 @@ class PinpointBackupTest {
             Settings(linger = LingerConfig(mode = LingerMode.AREA, radiusM = 50_000.0, pace = LingerPace.CALM)),
         )
         assertEquals(LingerConfig.MAX_RADIUS_M, clamped.linger.radiusM, 0.0)
+    }
+
+    @Test fun `legacy partial backups migrate cleanly and single corrupt items are salvaged`() {
+        // Older v1.5 backup omitting tags, joystickPresets, mapCacheLimitMb, showFavoritesOnMap, linger.
+        val legacyJson = """
+        {
+          "format": "pinpoint-backup",
+          "version": 1,
+          "appVersion": "1.5.0",
+          "favorites": [
+            {"id": "ok1", "name": "Legacy Home", "at": {"lat": 40.4168, "lng": -3.7038}},
+            {"id": "corrupt", "name": null, "at": {}},
+            {"id": "ok2", "name": "Legacy Work", "at": {"lat": 48.8566, "lng": 2.3522}}
+          ],
+          "routes": [
+            {"id": "badRoute", "name": "Broken"},
+            {"id": "okRoute", "name": "Morning", "path": [{"lat": 40.4168, "lng": -3.7038}, {"lat": 48.8566, "lng": 2.3522}]}
+          ],
+          "routines": [
+            {"id": "badDays", "name": "Bad Schedule", "steps": [{"place": {"id": "p", "name": "Home", "at": {"lat": 40.4168, "lng": -3.7038}}}], "schedule": {"minute": 480, "days": [0, 99], "on": true}}
+          ],
+          "settings": {
+            "theme": "DARK",
+            "units": "IMPERIAL",
+            "accuracyM": 8.0
+          }
+        }
+        """.trimIndent()
+
+        // Feed through a chunked stream that occasionally returns 0 bytes before EOF.
+        val bytes = legacyJson.toByteArray()
+        var offset = 0
+        var zeroTurn = true
+        val chunked = object : java.io.InputStream() {
+            override fun read(): Int = if (offset < bytes.size) bytes[offset++].toInt() and 0xff else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (offset >= bytes.size) return -1
+                if (zeroTurn) {
+                    zeroTurn = false
+                    return 0
+                }
+                zeroTurn = true
+                val n = minOf(len, 16, bytes.size - offset)
+                System.arraycopy(bytes, offset, b, off, n)
+                offset += n
+                return n
+            }
+        }
+
+        val doc = PinpointBackup.parse(chunked)
+        assertEquals(listOf("Legacy Home", "Legacy Work"), doc.favorites.map { it.name })
+        assertEquals(1, doc.routes.size)
+        assertEquals("Morning", doc.routes[0].name)
+        assertEquals(1, doc.routines.size)
+        assertFalse("schedule with no valid days must be turned off", doc.routines[0].schedule!!.on)
+        assertTrue(doc.routines[0].schedule!!.days.isEmpty())
+
+        val s = doc.settings!!
+        assertEquals(ThemeMode.DARK, s.theme)
+        assertEquals(Units.IMPERIAL, s.units)
+        assertEquals(LingerConfig(), s.linger)
+        assertEquals(JoystickSpeedPresets.DEFAULTS, s.joystickPresets)
+        assertTrue(s.showFavoritesOnMap)
+
+        // Long.MIN_VALUE interval must not overflow abs().
+        val safeIntervals = PinpointBackup.sanitizeSettings(
+            Settings(stillIntervalMs = Long.MIN_VALUE, movingIntervalMs = Long.MIN_VALUE),
+        )
+        assertEquals(1000L, safeIntervals.stillIntervalMs)
+        assertEquals(200L, safeIntervals.movingIntervalMs)
+    }
+
+    @Test fun `full v1_14 round trip preserves all fields and salvages partially corrupt settings`() {
+        val routeStep = Step(route = sampleRoute("rs", "Bike"), by = Travel.CYCLE, linger = true, minutes = 15)
+        val routine = Routine(
+            id = "rtFull",
+            name = "Full Day",
+            steps = listOf(
+                Step(place = Place("p1", "Home", madrid, tags = listOf("Home")), by = Travel.TELEPORT, linger = true, minutes = 20),
+                routeStep,
+            ),
+            atEnd = AtEnd.REPEAT,
+            schedule = Schedule(minute = 7 * 60 + 30, days = setOf(1, 3, 5), on = true),
+        )
+        val fullSettings = Settings(
+            theme = ThemeMode.DARK,
+            layer = MapLayer.TERRAIN,
+            units = Units.IMPERIAL,
+            accuracyM = 7.5,
+            autoAltitude = false,
+            altitudeM = 320.0,
+            jitter = true,
+            stillIntervalMs = 5000L,
+            movingIntervalMs = 200L,
+            commands = true,
+            autoCheckUpdates = false,
+            mapCacheLimitMb = 500,
+            joystickPresets = listOf(
+                JoystickSpeedPreset("p1", "Slow", 2.5),
+                JoystickSpeedPreset("p2", "Fast", 85.0),
+            ),
+            showFavoritesOnMap = false,
+            linger = LingerConfig(mode = LingerMode.AREA, radiusM = 350.0, pace = LingerPace.ACTIVE),
+        )
+        val lib = Library(
+            favorites = listOf(Place("f1", "Sol", madrid, 500L, listOf("Home", "Travel"))),
+            routes = listOf(sampleRoute()),
+            routines = listOf(routine),
+        )
+        val raw = PinpointBackup.encode(PinpointBackup.create(lib, fullSettings, appVersion = "1.14.0", exportedAt = 1_766_700_000L))
+        val parsed = PinpointBackup.parse(raw)
+        val store = PinpointStore(folder.root, { it.run() })
+        val (plan, _) = store.applyBackup(parsed, BackupSelection(), BackupMode.REPLACE)
+        assertTrue(plan.hasChanges)
+
+        val reloaded = PinpointStore(folder.root, { it.run() })
+        assertEquals(fullSettings, reloaded.prefs.value.settings)
+        assertEquals(lib.favorites, reloaded.library.value.favorites)
+        assertEquals(lib.routes, reloaded.library.value.routes)
+        assertEquals(lib.routines, reloaded.library.value.routines)
+
+        // Corrupt sub-object inside settings + future unknown keys: valid sibling settings survive!
+        val partialCorruptSettings = """
+        {
+          "format": "pinpoint-backup",
+          "version": 1,
+          "settings": {
+            "theme": "DARK",
+            "units": "IMPERIAL",
+            "mapCacheLimitMb": 250,
+            "showFavoritesOnMap": false,
+            "futureFlag": 123,
+            "linger": "not-an-object",
+            "joystickPresets": [{"broken": true}]
+          }
+        }
+        """.trimIndent()
+        val salvaged = PinpointBackup.parse(partialCorruptSettings).settings!!
+        assertEquals(ThemeMode.DARK, salvaged.theme)
+        assertEquals(Units.IMPERIAL, salvaged.units)
+        assertEquals(250, salvaged.mapCacheLimitMb)
+        assertFalse(salvaged.showFavoritesOnMap)
+        assertEquals(LingerConfig(), salvaged.linger)
+        assertEquals(JoystickSpeedPresets.DEFAULTS, salvaged.joystickPresets)
+    }
+
+    @Test fun `parse rejects deeply nested json DoS and reports accurate skipped salvage counts`() {
+        // 50,000 nested brackets under 10 MB must fail cleanly with BackupException (no StackOverflowError).
+        val nested = "[".repeat(50_000) + "]".repeat(50_000)
+        try {
+            PinpointBackup.parse(nested)
+            fail("Expected BackupException on deeply nested JSON")
+        } catch (e: BackupException) {
+            assertTrue(e.message.orEmpty().contains("not a valid Pinpoint backup", ignoreCase = true))
+        }
+
+        // Clean backup reports zero skipped data.
+        val cleanDoc = PinpointBackup.parse(
+            PinpointBackup.encode(
+                BackupDocument(
+                    format = PinpointBackup.FORMAT,
+                    version = 1,
+                    favorites = listOf(Place("f1", "Sol", madrid, 100L)),
+                    settings = Settings(units = Units.IMPERIAL),
+                ),
+            ),
+        )
+        assertFalse(cleanDoc.hasSkippedData)
+        assertEquals(0, cleanDoc.skippedItems)
+        assertEquals(0, cleanDoc.skippedSettings)
+        assertNull(cleanDoc.skippedSummary())
+
+        // Partially damaged backup reports exact skipped item & setting counts.
+        val partial = """
+        {
+          "format": "pinpoint-backup",
+          "version": 1,
+          "favorites": [
+            {"id": "ok", "name": "Sol", "at": {"lat": 40.4168, "lng": -3.7038}},
+            {"id": "badJson", "name": null, "at": {}},
+            {"id": "badCoord", "name": "Out", "at": {"lat": 999.0, "lng": 0.0}}
+          ],
+          "settings": {
+            "theme": "DARK",
+            "linger": "broken-linger"
+          }
+        }
+        """.trimIndent()
+        val parsed = PinpointBackup.parse(partial)
+        assertEquals(1, parsed.favorites.size)
+        assertTrue(parsed.hasSkippedData)
+        assertEquals(2, parsed.skippedItems)
+        assertEquals(1, parsed.skippedSettings)
+        val summary = parsed.skippedSummary()!!
+        assertTrue(summary.contains("2 damaged items"))
+        assertTrue(summary.contains("1 invalid setting"))
+    }
+
+    @Test fun `parse strips utf8 bom, preserves distinct colliding-id items, guards repeating newId and caps oversized lists`() {
+        val bomJson = "\uFEFF" + """
+        {
+          "format": "pinpoint-backup",
+          "version": 1,
+          "favorites": [
+            {"id": "dup-1", "name": "Madrid", "at": {"lat": 40.4168, "lng": -3.7038}},
+            {"id": "dup-1", "name": "Tokyo", "at": {"lat": 35.6762, "lng": 139.6503}}
+          ],
+          "routes": [
+            {"id": "dup-r", "name": "Route A", "path": [{"lat": 40.4168, "lng": -3.7038}, {"lat": 48.8566, "lng": 2.3522}]},
+            {"id": "dup-r", "name": "Route B", "path": [{"lat": 35.6762, "lng": 139.6503}, {"lat": 48.8566, "lng": 2.3522}]}
+          ],
+          "routines": [
+            {"id": "dup-rt", "name": "Weekday", "steps": [{"place": {"id": "p1", "name": "Madrid", "at": {"lat": 40.4168, "lng": -3.7038}}}]},
+            {"id": "dup-rt", "name": "Weekend", "steps": [{"place": {"id": "p2", "name": "Tokyo", "at": {"lat": 35.6762, "lng": 139.6503}}}]}
+          ]
+        }
+        """.trimIndent()
+
+        val doc = PinpointBackup.parse(bomJson)
+        assertEquals(2, doc.favorites.size)
+        assertEquals(2, doc.routes.size)
+        assertEquals(2, doc.routines.size)
+
+        // MERGE against existing library that ALSO uses colliding IDs keeps all distinct items with unique non-blank IDs.
+        val current = Library(
+            favorites = listOf(Place("dup-1", "Paris", paris)),
+            routes = listOf(sampleRoute("dup-r", "Local", paris, madrid)),
+            routines = listOf(sampleRoutine("dup-rt", "Existing")),
+        )
+        // Repeating/blank newId lambda must not infinite-loop; UUID fallback assigns distinct IDs.
+        val merged = PinpointBackup.plan(
+            currentLibrary = current,
+            currentSettings = Settings(),
+            backup = doc,
+            selection = BackupSelection(),
+            mode = BackupMode.MERGE,
+            newId = { "   " },
+        )
+        assertEquals(3, merged.library.favorites.size)
+        assertEquals(3, merged.library.favorites.map { it.id }.toSet().size)
+        assertTrue(merged.library.favorites.all { it.id.isNotBlank() })
+        assertEquals(3, merged.library.routes.size)
+        assertEquals(3, merged.library.routes.map { it.id }.toSet().size)
+        assertEquals(3, merged.library.routines.size)
+        assertEquals(3, merged.library.routines.map { it.id }.toSet().size)
+
+        // Re-importing the exact same backup in MERGE mode is idempotent.
+        val repeat = PinpointBackup.plan(merged.library, merged.settings, doc, BackupSelection(), BackupMode.MERGE)
+        assertFalse(repeat.hasChanges)
+
+        // Oversized favorites array is capped at MAX_FAVORITES and excess is reported in skippedItems.
+        val hugeFavs = (0 until PinpointBackup.MAX_FAVORITES + 5).joinToString(",") { i ->
+            val lat = -60.0 + (i / 100) * 0.5
+            val lng = -100.0 + (i % 100) * 0.5
+            """{"id":"f$i","name":"P$i","at":{"lat":$lat,"lng":$lng}}"""
+        }
+        val capped = PinpointBackup.parse("""{"format":"pinpoint-backup","version":1,"favorites":[$hugeFavs]}""")
+        assertEquals(PinpointBackup.MAX_FAVORITES, capped.favorites.size)
+        assertEquals(5, capped.skippedItems)
+    }
+
+    @Test fun `parse stream decodes utf16le and utf16be bom backup files`() {
+        val raw = PinpointBackup.encode(
+            BackupDocument(
+                format = PinpointBackup.FORMAT,
+                version = 1,
+                favorites = listOf(Place("f1", "San Sebastián", madrid, 100L, listOf("Travel"))),
+                routes = listOf(sampleRoute()),
+                routines = listOf(sampleRoutine()),
+                settings = Settings(units = Units.IMPERIAL),
+            ),
+        )
+        val leBytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + raw.toByteArray(Charsets.UTF_16LE)
+        val beBytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + raw.toByteArray(Charsets.UTF_16BE)
+
+        for (bytes in listOf(leBytes, beBytes)) {
+            val doc = PinpointBackup.parse(ByteArrayInputStream(bytes))
+            assertEquals("San Sebastián", doc.favorites.single().name)
+            assertEquals(1, doc.routes.size)
+            assertEquals(1, doc.routines.size)
+            assertEquals(Units.IMPERIAL, doc.settings?.units)
+        }
+    }
+
+    @Test fun `backup tolerates unknown future enum values and extra keys, and preserves full speed and 7-day stay ranges`() {
+        // Forward-compatibility: unknown JSON keys and future enum names degrade cleanly via coerceInputValues.
+        val futureJson = """
+            {
+              "format": "pinpoint-backup",
+              "version": 1,
+              "futureHeaderFlag": true,
+              "favorites": [
+                {"id": "f1", "name": "Madrid", "at": {"lat": 40.4168, "lng": -3.7038}, "futurePinColor": "#ff00ff"}
+              ],
+              "routes": [
+                {
+                  "id": "r1",
+                  "name": "TGV",
+                  "path": [{"lat": 40.4168, "lng": -3.7038}, {"lat": 48.8566, "lng": 2.3522}],
+                  "profile": "ROCKET",
+                  "loop": "SPIRAL",
+                  "speedKmh": 300.0,
+                  "trip": {
+                    "legs": [{"mode": "HYPERLOOP", "from": 0, "to": 1, "seconds": 600.0}],
+                    "limits": [80.0],
+                    "halts": []
+                  }
+                }
+              ],
+              "routines": [
+                {
+                  "id": "rt1",
+                  "name": "Week",
+                  "atEnd": "HIBERNATE",
+                  "steps": [
+                    {"place": {"id": "p1", "name": "Madrid", "at": {"lat": 40.4168, "lng": -3.7038}}, "by": "TELEPORT_V2", "minutes": 10080}
+                  ]
+                }
+              ],
+              "settings": {
+                "theme": "OLED_FUTURE",
+                "layer": "VECTOR_3D",
+                "units": "NAUTICAL",
+                "linger": {"mode": "CAMPUS", "radiusM": 150.0, "pace": "SPRINT"},
+                "unknownSetting": 42
+              }
+            }
+        """.trimIndent()
+
+        val parsed = PinpointBackup.parse(futureJson)
+        assertEquals(0, parsed.skippedItems)
+        assertEquals(0, parsed.skippedSettings)
+        assertEquals(1, parsed.favorites.size)
+        val route = parsed.routes.single()
+        assertEquals(TravelProfile.FOOT, route.profile)
+        assertEquals(LoopMode.ONCE, route.loop)
+        assertEquals(300.0, route.speedKmh, 0.0)
+        assertEquals(TravelMode.WALK, route.trip?.legs?.single()?.mode)
+
+        val routine = parsed.routines.single()
+        assertEquals(AtEnd.STAY, routine.atEnd)
+        assertEquals(Travel.TELEPORT, routine.steps.single().by)
+        assertEquals(Step.MAX_STAY_MINUTES, routine.steps.single().minutes)
+
+        val settings = requireNotNull(parsed.settings)
+        assertEquals(ThemeMode.SYSTEM, settings.theme)
+        assertNull(settings.layer)
+        assertEquals(Units.METRIC, settings.units)
+        assertEquals(LingerMode.BUILDING, settings.linger.mode)
+        assertEquals(LingerPace.NATURAL, settings.linger.pace)
+        assertEquals(150.0, settings.linger.radiusM, 0.0)
+
+        // Slow 0.5 km/h crawl and 300 km/h rail round-trip faithfully without truncation.
+        val slowRoute = sampleRoute(id = "slow", name = "Crawl").copy(speedKmh = 0.5)
+        val encoded = PinpointBackup.encode(BackupDocument(PinpointBackup.FORMAT, 1, routes = listOf(slowRoute)))
+        assertEquals(0.5, PinpointBackup.parse(encoded).routes.single().speedKmh, 0.0)
+    }
+
+    @Test fun `backup normalizes negative-zero coordinates so merge deduplicates identically`() {
+        val negZeroJson = """
+            {
+              "format": "pinpoint-backup",
+              "version": 1,
+              "favorites": [
+                {"id": "f0", "name": "Null Island", "at": {"lat": -0.0, "lng": -0.0}}
+              ],
+              "routes": [
+                {
+                  "id": "r0",
+                  "name": "Equator",
+                  "path": [
+                    {"lat": -0.0, "lng": -0.0, "ele": -0.0},
+                    {"lat": 0.01, "lng": 0.01, "ele": 10.0}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = PinpointBackup.parse(negZeroJson)
+        val fav = parsed.favorites.single()
+        val pt0 = parsed.routes.single().path.first()
+        val posZeroBits = java.lang.Double.doubleToRawLongBits(0.0)
+        assertEquals(posZeroBits, java.lang.Double.doubleToRawLongBits(fav.at.lat))
+        assertEquals(posZeroBits, java.lang.Double.doubleToRawLongBits(fav.at.lng))
+        assertEquals(posZeroBits, java.lang.Double.doubleToRawLongBits(pt0.lat))
+        assertEquals(posZeroBits, java.lang.Double.doubleToRawLongBits(pt0.lng))
+        assertEquals(posZeroBits, java.lang.Double.doubleToRawLongBits(requireNotNull(pt0.ele)))
+
+        // Merging against an existing library with +0.0 coordinates produces zero phantom duplicates.
+        val existingLib = Library(
+            favorites = listOf(Place("existing-f", "Null Island", LatLng(0.0, 0.0))),
+            routes = listOf(
+                SavedRoute(
+                    "existing-r",
+                    "Equator",
+                    path = listOf(RoutePoint(0.0, 0.0, ele = 0.0), RoutePoint(0.01, 0.01, ele = 10.0)),
+                ),
+            ),
+        )
+        val plan = PinpointBackup.plan(existingLib, Settings(), parsed, BackupSelection(), BackupMode.MERGE)
+        assertFalse("merging normalized -0.0 backup into +0.0 library must be a no-op", plan.hasChanges)
+        assertEquals(0, plan.favoritesAdded)
+        assertEquals(0, plan.routesAdded)
+    }
+
+    @Test fun `backup merge spatial index scales to 1500 favorites and matches antimeridian and polar duplicates`() {
+        val existingFavs = ArrayList<Place>(1_500)
+        existingFavs += Place("anti-1", "Dateline East", LatLng(0.0, 179.99999), tags = listOf("East"))
+        existingFavs += Place("pole-1", "North Pole", LatLng(89.5, 10.0), tags = listOf("Arctic"))
+        for (i in 2 until 1_500) {
+            existingFavs += Place("e$i", "Existing $i", LatLng(-40.0 + (i / 50) * 0.2, -100.0 + (i % 50) * 0.2))
+        }
+
+        val incomingFavs = ArrayList<Place>(1_500)
+        // ~2.2 m across the antimeridian from Dateline East -> must match and merge tags.
+        incomingFavs += Place("anti-2", "Dateline West", LatLng(0.0, -179.99999), tags = listOf("West"))
+        // ~0.1 m near North Pole -> must match via polar bucket and merge tags.
+        incomingFavs += Place("pole-2", "North Pole 2", LatLng(89.5, 10.0001), tags = listOf("Ice"))
+        for (i in 2 until 1_500) {
+            incomingFavs += Place("n$i", "New $i", LatLng(10.0 + (i / 50) * 0.2, 20.0 + (i % 50) * 0.2))
+        }
+
+        val t0 = System.nanoTime()
+        val plan = PinpointBackup.plan(
+            currentLibrary = Library(favorites = existingFavs),
+            currentSettings = Settings(),
+            backup = BackupDocument(PinpointBackup.FORMAT, 1, favorites = incomingFavs),
+            selection = BackupSelection(favorites = true, routes = false, routines = false, settings = false),
+            mode = BackupMode.MERGE,
+        )
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertTrue("1500x1500 backup merge should stay fast O(N), took ${elapsedMs}ms", elapsedMs < 2_000L)
+        assertEquals(2, plan.favoritesUpdated)
+        assertEquals(1_498, plan.favoritesAdded)
+        assertEquals(2_998, plan.library.favorites.size)
+        assertEquals(listOf("East", "West"), plan.library.favorites[0].tags)
+        assertEquals(listOf("Arctic", "Ice"), plan.library.favorites[1].tags)
     }
 }

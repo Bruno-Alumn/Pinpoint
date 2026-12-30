@@ -3,10 +3,12 @@ package io.github.brunoalumn.pinpoint.ui
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.layout.FoldingFeature
@@ -49,15 +52,18 @@ import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.map.isDark
 import kotlinx.coroutines.flow.receiveAsFlow
 
-/** Shared top-bar heights so MapScreen insets, DirectionsBar and SnackbarHost stay in lockstep. */
+/** Shared top-bar height so MapScreen insets, DirectionsBar and SnackbarHost stay in lockstep. */
 internal val TopBarHeight = 52.dp
-internal val DirectionsBarHeight = 128.dp
 
 /** Estimated height of [DirectionsBar] for a given waypoint count (rows capped at 4 before scrolling). */
 internal fun directionsBarHeight(stopCount: Int): Dp {
     val rows = stopCount.coerceIn(2, 4)
     return (rows * 44 + (rows - 1) + 39).dp
 }
+
+/** Maximum scrollable height of the [DirectionsBar] waypoints list so short landscape viewports keep map room. */
+internal fun directionsWaypointsMaxHeight(viewportHeight: Dp): Dp =
+    if (viewportHeight < 480.dp) 116.dp else 176.dp
 
 /** Resolves the active map layer when the user chooses Auto (null). */
 internal fun activeMapLayer(preferred: MapLayer?, appDark: Boolean): MapLayer =
@@ -136,11 +142,13 @@ fun PinpointUi(
         val wide = isWideLayout(maxWidth)
         val fold = rememberFoldPosture()
         val bookSplit = fold.hasBookSplit(maxWidth)
-        val paneWidth = sidePaneWidth(maxWidth, fold.verticalLeft)
-        val startInset = WindowInsets.safeDrawing.asPaddingValues().calculateLeftPadding(LocalLayoutDirection.current)
+        val direction = LocalLayoutDirection.current
+        val rtl = direction == LayoutDirection.Rtl
+        val paneWidth = sidePaneWidth(maxWidth, fold.startHingeEdge(maxWidth, rtl))
+        val startInset = WindowInsets.safeDrawing.asPaddingValues().calculateStartPadding(direction)
         // Matches the search bar and panel on the map, which keep clear of the inset themselves.
         val railWidth = (if (bookSplit) paneWidth else paneWidth + startInset) + 24.dp
-        val mapStart = rightPaneStart(maxWidth, startInset, fold)
+        val mapStart = rightPaneStart(maxWidth, startInset, fold, rtl)
         val activeLayer = activeMapLayer(settings.layer, dark)
         val statusBarDark = isStatusBarDark(dark, activeLayer, vm.screen, wide)
         val navBarDark = isNavBarDark(dark, activeLayer, vm.screen, wide)
@@ -170,14 +178,22 @@ fun PinpointUi(
                         Panel(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Left))
+                                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
                                 .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
                             shape = MaterialTheme.shapes.extraLarge,
                             useGlass = false,
                             content = content,
                         )
                     } else {
-                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)),
+                            ) {
+                                content()
+                            }
+                        }
                     }
                 }
             }
@@ -233,6 +249,11 @@ private fun BackupRestoreHost(vm: MainViewModel, settings: Settings) {
 private fun FavoriteEditorHost(vm: MainViewModel) {
     val library by vm.store.library.collectAsStateWithLifecycle()
     val editingFavorite = vm.editingFavoriteId?.let { id -> library.favorites.firstOrNull { it.id == id } }
+    LaunchedEffect(vm.editingFavoriteId, editingFavorite) {
+        if (vm.editingFavoriteId != null && editingFavorite == null) {
+            vm.editingFavoriteId = null
+        }
+    }
     if (editingFavorite != null) {
         val suggested = remember(library.favorites) { LibraryFilter.suggestedTags(library.favorites) }
         FavoriteDialog(

@@ -35,11 +35,44 @@ class PinpointWidgetProvider : AppWidgetProvider() {
         PinpointWidget.setActive(false)
     }
 
-    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        if (appWidgetIds.isNotEmpty()) PinpointWidget.setActive(true)
-        for (id in appWidgetIds) {
-            PinpointWidget.updateWidget(context, appWidgetManager, id, appWidgetManager.getAppWidgetOptions(id))
+    override fun onDeleted(context: Context, appWidgetIds: IntArray) {
+        val pending = goAsync()
+        val work: () -> Unit = {
+            try {
+                PinpointWidget.activeCount(context)
+            } finally {
+                pending?.finish()
+            }
         }
+        if (pending != null) context.app.runInBackground(work) else work()
+    }
+
+    override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
+        if (newWidgetIds.isEmpty()) return
+        PinpointWidget.setActive(true)
+        context.app.requestWidgetRefresh(force = true)
+    }
+
+    override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        if (appWidgetIds.isEmpty()) return
+        PinpointWidget.setActive(true)
+        val pending = goAsync()
+        val ids = appWidgetIds.copyOf()
+        val work = {
+            try {
+                for (id in ids) {
+                    val options = try {
+                        appWidgetManager.getAppWidgetOptions(id)
+                    } catch (_: RuntimeException) {
+                        Bundle.EMPTY
+                    }
+                    PinpointWidget.updateWidget(context, appWidgetManager, id, options)
+                }
+            } finally {
+                pending?.finish()
+            }
+        }
+        if (pending != null) context.app.runInBackground(work) else work()
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -49,7 +82,16 @@ class PinpointWidgetProvider : AppWidgetProvider() {
         newOptions: Bundle,
     ) {
         PinpointWidget.setActive(true)
-        PinpointWidget.updateWidget(context, appWidgetManager, appWidgetId, newOptions)
+        val pending = goAsync()
+        val optionsCopy = Bundle(newOptions)
+        val work = {
+            try {
+                PinpointWidget.updateWidget(context, appWidgetManager, appWidgetId, optionsCopy)
+            } finally {
+                pending?.finish()
+            }
+        }
+        if (pending != null) context.app.runInBackground(work) else work()
     }
 }
 
@@ -59,35 +101,37 @@ class PinpointWidgetProvider : AppWidgetProvider() {
  */
 class PinpointWidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        val favId = intent.getStringExtra(PinpointWidget.EXTRA_FAVORITE_ID)
         val app = context.app
-        when (intent.action) {
-            PinpointWidget.ACTION_TELEPORT_LAST -> {
-                val started = app.controller.startLast() ||
-                    app.store.library.value.favorites.firstOrNull()?.let { app.controller.teleport(it.name, it.at) } == true
-                if (!started) openApp(context)
-            }
-            PinpointWidget.ACTION_TELEPORT_FAVORITE -> {
-                val favId = intent.getStringExtra(PinpointWidget.EXTRA_FAVORITE_ID)
-                val place = favId?.let { id -> app.store.library.value.favorites.firstOrNull { it.id == id } }
-                val started = place != null && app.controller.teleport(place.name, place.at)
-                if (!started) openApp(context)
-            }
-            PinpointWidget.ACTION_PAUSE -> {
-                app.session.pause()
-            }
-            PinpointWidget.ACTION_RESUME -> {
-                if (app.session.state.value.active) {
-                    app.session.resume()
-                } else if (!app.controller.startLast()) {
+        val pending = goAsync()
+        val work = {
+            try {
+                val outcome = WidgetState.executeAction(
+                    action = action,
+                    favoriteId = favId,
+                    sessionActive = app.session.state.value.active,
+                    hasMockAccess = { app.access.refresh() },
+                    startLast = { app.controller.startLast() },
+                    firstFavorite = { app.store.library.value.favorites.firstOrNull() },
+                    findFavorite = { id -> app.store.library.value.favorites.firstOrNull { it.id == id } },
+                    teleportPlace = { place -> app.controller.teleport(place.name, place.at) },
+                    pauseSession = { app.session.pause() },
+                    resumeSession = { app.session.resume() },
+                    stopSession = { app.controller.stop() },
+                )
+                if (outcome == WidgetActionOutcome.OPEN_APP) {
                     openApp(context)
                 }
+                if (outcome != WidgetActionOutcome.IGNORED) {
+                    // Force refresh on explicit widget taps so a dropped prior launcher update self-heals.
+                    app.requestWidgetRefresh(force = true)
+                }
+            } finally {
+                pending?.finish()
             }
-            PinpointWidget.ACTION_STOP -> {
-                app.session.stop()
-            }
-            else -> return
         }
-        PinpointWidget.updateAll(context)
+        if (pending != null) app.runInBackground(work) else work()
     }
 
     private fun openApp(context: Context) {
@@ -125,10 +169,13 @@ object PinpointWidget {
 
     private val activeWidgetsFlow = MutableStateFlow(false)
     private val activeInitialized = AtomicBoolean(false)
+    private val updateLock = Any()
+    @Volatile private var lastPushedKey: WidgetSyncKey? = null
 
     internal fun setActive(active: Boolean) {
         activeInitialized.set(true)
         activeWidgetsFlow.value = active
+        if (!active) lastPushedKey = null
     }
 
     fun activeWidgets(context: Context): StateFlow<Boolean> {
@@ -165,30 +212,42 @@ object PinpointWidget {
         false
     }
 
-    fun updateAll(context: Context) {
-        val manager = try {
-            AppWidgetManager.getInstance(context)
-        } catch (_: RuntimeException) {
-            null
-        } ?: return
-        val ids = try {
-            manager.getAppWidgetIds(component(context))
-        } catch (_: RuntimeException) {
-            return
-        }
-        if (ids.isEmpty()) {
-            setActive(false)
-            return
-        }
-        setActive(true)
-        val snapshot = currentSnapshot(context)
-        for (id in ids) {
-            val options = try {
-                manager.getAppWidgetOptions(id)
+    fun updateAll(context: Context, force: Boolean = true) {
+        synchronized(updateLock) {
+            val manager = try {
+                AppWidgetManager.getInstance(context)
             } catch (_: RuntimeException) {
-                Bundle.EMPTY
+                null
+            } ?: return@synchronized
+            val ids = try {
+                manager.getAppWidgetIds(component(context))
+            } catch (_: RuntimeException) {
+                return@synchronized
             }
-            push(context, manager, id, snapshot, options)
+            if (ids.isEmpty()) {
+                setActive(false)
+                return@synchronized
+            }
+            setActive(true)
+            val app = context.app
+            val state = app.session.state.value
+            val prefs = app.store.prefs.value
+            val favorites = app.store.library.value.favorites
+            val routineStatus = app.runner.status.value?.text
+            val fontScale = context.resources.configuration.fontScale
+            val key = WidgetState.syncKey(state, prefs, favorites, routineStatus, fontScale)
+            if (!force && key == lastPushedKey) return@synchronized
+            val snapshot = WidgetState.snapshot(state, prefs, favorites, routineStatus)
+            var allUpdated = true
+            for (id in ids) {
+                val options = try {
+                    manager.getAppWidgetOptions(id)
+                } catch (_: RuntimeException) {
+                    Bundle.EMPTY
+                }
+                if (!push(context, manager, id, snapshot, options)) allUpdated = false
+            }
+            if (allUpdated) lastPushedKey = key
         }
     }
 
@@ -198,17 +257,21 @@ object PinpointWidget {
         appWidgetId: Int,
         options: Bundle?,
     ) {
-        push(context, manager, appWidgetId, currentSnapshot(context), options ?: Bundle.EMPTY)
-    }
-
-    private fun currentSnapshot(context: Context): WidgetSnapshot {
-        val app = context.app
-        return WidgetState.snapshot(
-            state = app.session.state.value,
-            prefs = app.store.prefs.value,
-            favorites = app.store.library.value.favorites,
-            routineStatus = app.runner.status.value?.text,
-        )
+        synchronized(updateLock) {
+            val app = context.app
+            val state = app.session.state.value
+            val prefs = app.store.prefs.value
+            val favorites = app.store.library.value.favorites
+            val routineStatus = app.runner.status.value?.text
+            // Never overwrite lastPushedKey here so sibling widgets of different sizes still refresh on updateAll().
+            push(
+                context,
+                manager,
+                appWidgetId,
+                WidgetState.snapshot(state, prefs, favorites, routineStatus),
+                options ?: Bundle.EMPTY,
+            )
+        }
     }
 
     private fun push(
@@ -217,8 +280,9 @@ object PinpointWidget {
         appWidgetId: Int,
         snapshot: WidgetSnapshot,
         options: Bundle,
-    ) {
-        val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    ): Boolean {
+        val config = context.resources.configuration
+        val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         val (widthDp, heightDp) = WidgetState.resolveSizeDp(
             minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0),
             minHeightDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0),
@@ -228,11 +292,13 @@ object PinpointWidget {
             defaultWidthDp = DEFAULT_WIDTH_DP,
             defaultHeightDp = DEFAULT_HEIGHT_DP,
         )
-        val views = buildRemoteViews(context, snapshot, widthDp, heightDp)
-        try {
+        val views = buildRemoteViews(context, snapshot, widthDp, heightDp, config.fontScale)
+        return try {
             manager.updateAppWidget(appWidgetId, views)
+            true
         } catch (_: RuntimeException) {
             // Launcher or widget host may be transiently unavailable.
+            false
         }
     }
 
@@ -241,6 +307,7 @@ object PinpointWidget {
         snapshot: WidgetSnapshot,
         minWidthDp: Int,
         minHeightDp: Int,
+        fontScale: Float = 1f,
     ): RemoteViews {
         val mode = WidgetState.layoutMode(minWidthDp, minHeightDp)
         val layoutRes = when (mode) {
@@ -252,6 +319,7 @@ object PinpointWidget {
         val openPending = openAppIntent(context)
 
         views.setContentDescription(android.R.id.background, snapshot.contentDescription)
+        views.setContentDescription(R.id.widget_header, WidgetState.headerContentDescription(snapshot))
         views.setOnClickPendingIntent(R.id.widget_header, openPending)
 
         // Status badge + pin icon colors follow Pinpoint's semantic palette.
@@ -278,12 +346,19 @@ object PinpointWidget {
             )
         }
 
+        val chrome = WidgetState.headerChrome(minWidthDp, fontScale)
+        views.setViewVisibility(R.id.widget_pin_icon, if (chrome.showPinIcon) View.VISIBLE else View.GONE)
         views.applyIconTint(context, R.id.widget_pin_icon, pinTint)
+        views.setViewVisibility(R.id.widget_badge, if (chrome.showBadge) View.VISIBLE else View.GONE)
         views.setTextViewText(R.id.widget_badge, snapshot.badgeLabel)
         views.setInt(R.id.widget_badge, "setBackgroundResource", badgeBg)
         views.applyTextColor(context, R.id.widget_badge, badgeTextColor)
         views.setTextViewText(R.id.widget_title, snapshot.title)
-        views.setTextViewText(R.id.widget_subtitle, snapshot.subtitle)
+        views.setTextViewText(R.id.widget_subtitle, WidgetState.subtitleForWidth(snapshot, minWidthDp, fontScale))
+        views.setViewVisibility(
+            R.id.widget_primary_pill_label,
+            if (chrome.showPrimaryPillLabel) View.VISIBLE else View.GONE,
+        )
 
         // Primary action controls
         when (val action = snapshot.primaryAction) {
@@ -345,7 +420,7 @@ object PinpointWidget {
 
         if (mode != WidgetLayoutMode.COMPACT) {
             bindRouteProgress(views, snapshot)
-            bindFavorites(context, views, snapshot, mode, minWidthDp, minHeightDp, openPending)
+            bindFavorites(context, views, snapshot, mode, minWidthDp, minHeightDp, chrome.showFavoriteTags, openPending)
         }
 
         return views
@@ -372,6 +447,7 @@ object PinpointWidget {
         mode: WidgetLayoutMode,
         minWidthDp: Int,
         minHeightDp: Int,
+        showFavoriteTags: Boolean,
         openPending: PendingIntent,
     ) {
         val slots = WidgetState.visibleFavoriteCount(minWidthDp, minHeightDp)
@@ -423,11 +499,11 @@ object PinpointWidget {
             views.applyIconTint(context, FAV_ICONS[i], iconTint)
             views.setTextViewText(FAV_NAMES[i], fav.name)
             views.applyTextColor(context, FAV_NAMES[i], nameColor)
-            views.setContentDescription(containerId, "Teleport to favorite ${fav.name}")
+            views.setContentDescription(containerId, WidgetState.favoriteContentDescription(fav))
             views.setOnClickPendingIntent(containerId, favoriteIntent(context, fav.id, REQ_FAV_BASE + i))
 
             if (mode == WidgetLayoutMode.TALL) {
-                val tag = fav.tag
+                val tag = if (showFavoriteTags) fav.tag else null
                 if (tag != null) {
                     views.setViewVisibility(FAV_TAGS[i], View.VISIBLE)
                     views.setTextViewText(FAV_TAGS[i], tag)

@@ -2,6 +2,8 @@ package io.github.brunoalumn.pinpoint.map
 
 import android.graphics.Paint
 import android.graphics.Rect
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -48,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.Mercator
 import io.github.brunoalumn.pinpoint.core.RoutePoint
@@ -88,6 +91,12 @@ data class WanderZone(
     val radiusM: Double,
     val label: String? = null,
     val preview: Boolean = false,
+    /** Dashed target radius shown live while dragging the wander-radius slider. */
+    val previewRadiusM: Double? = null,
+    /** Label displayed on the preview ring while dragging (defaults to [label] otherwise). */
+    val previewLabel: String? = null,
+    /** True while the simulated walker is returning inside a shrunk wander zone. */
+    val returning: Boolean = false,
 )
 
 /** What to draw on top of the tiles. */
@@ -166,6 +175,8 @@ private val PinScalePivot = Offset(36f, 56f)
 private class MarkerScratch(density: Float, style: MapStyle) {
     val linePath = Path()
     val buildingPath = Path()
+    val clippedSegment = FloatArray(4)
+    val wrappedSegmentX = DoubleArray(2)
     val liveConeReach = 50f * density
     val liveConePath = Path().apply {
         moveTo(0f, 0f)
@@ -193,7 +204,21 @@ private class MarkerScratch(density: Float, style: MapStyle) {
         2.25f * density,
         pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * density, 6f * density)),
     )
+    val returnVectorStroke = Stroke(
+        2f * density,
+        cap = StrokeCap.Round,
+        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f * density, 5f * density)),
+    )
     val wanderCasing = Stroke(4.5f * density)
+    val wanderLabelStyle = TextStyle(color = style.pillInk, fontSize = 11.sp, fontWeight = FontWeight.SemiBold).tabular
+    val intermediateStopStyle = TextStyle(color = style.stopInk, fontSize = 11.sp, fontWeight = FontWeight.Bold).tabular
+    val stopStyle = TextStyle(color = style.stopInk, fontSize = 12.sp, fontWeight = FontWeight.Bold).tabular
+    val stopCompactStyle = TextStyle(color = style.stopInk, fontSize = 9.sp, fontWeight = FontWeight.Bold).tabular
+    val selectedStopStyle = TextStyle(color = style.selectedStopInk, fontSize = 12.sp, fontWeight = FontWeight.Bold).tabular
+    val selectedStopCompactStyle = TextStyle(color = style.selectedStopInk, fontSize = 9.sp, fontWeight = FontWeight.Bold).tabular
+    val realLocationStyle = TextStyle(style.pillInk, 11.5.sp, FontWeight.Medium)
+    val favoriteLabelStyle = TextStyle(style.pillInk, 11.sp, FontWeight.Medium)
+    val favoriteClusterStyle = TextStyle(color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold).tabular
     val thinStroke = Stroke(1f * density)
     val crosshairHaloRing = Stroke(3.2f * density)
     val crosshairInkRing = Stroke(1.2f * density)
@@ -243,6 +268,14 @@ fun MapView(
             for (stop in markers.stops) add(stop.latLng)
         }
     }
+    val favoriteLayoutCache = remember { FavoriteLayoutCache() }
+    val animatedWanderRadius = markers.wanderZone?.let { zone ->
+        animateFloatAsState(
+            targetValue = zone.radiusM.toFloat(),
+            animationSpec = tween(durationMillis = 220),
+            label = "wanderRadius",
+        )
+    }
     val text = rememberTextMeasurer(cacheSize = 64)
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
     val srcRect = remember { Rect() }
@@ -266,14 +299,26 @@ fun MapView(
             Triple(tiles, view, floor(state.zoom * 2) / 2)
         }.distinctUntilChanged().collectLatest { (tiles, view, zoom) ->
             if (tiles.isEmpty()) return@collectLatest
-            // During fast flings/zoom animations, briefly wait so intermediate off-screen frames skip label layout.
-            if (state.animating) delay(50)
+            // During fast flings/zoom animations or active finger drags, briefly wait so intermediate frames skip label layout.
+            if (state.animating || state.gesturing) delay(50)
             val fresh = withContext(Dispatchers.Default) { layout.place(tiles, view, zoom) }
             val known = labels.associateBy { it.id }
-            fresh.forEach { l -> known[l.id]?.let { l.shownAt = it.shownAt } }
+            val now = System.nanoTime()
+            var needsFade = false
+            fresh.forEach { l ->
+                val prev = known[l.id]
+                if (prev != null && prev.shownAt > 0L) {
+                    l.shownAt = prev.shownAt
+                    if (now - prev.shownAt < 260_000_000L) needsFade = true
+                } else {
+                    needsFade = true
+                }
+            }
             labels = fresh
-            val until = System.nanoTime() + 260_000_000
-            while (System.nanoTime() < until) withFrameNanos { labelFrame = it }
+            if (needsFade) {
+                val until = System.nanoTime() + 260_000_000
+                while (System.nanoTime() < until) withFrameNanos { labelFrame = it }
+            }
         }
     }
 
@@ -296,13 +341,22 @@ fun MapView(
             val currentLive = live()
             drawBuilding(state, markers.building, style, paused = currentLive?.paused == true, scratch = scratch)
             markers.wanderZone?.let {
-                drawWanderZone(state, it, style, paused = currentLive?.paused == true, text = text, scratch = scratch)
+                drawWanderZone(
+                    state = state,
+                    zone = it,
+                    displayRadiusM = animatedWanderRadius?.value?.toDouble()?.takeIf { r -> r > 0.0 } ?: it.radiusM,
+                    live = currentLive,
+                    style = style,
+                    paused = currentLive?.paused == true,
+                    text = text,
+                    scratch = scratch,
+                )
             }
             for (line in lines) drawLine(state, line, style, scratch)
             if (projectedFavorites.isNotEmpty()) {
                 val vp = FavoriteClusters.viewportOf(state, density)
                 if (vp != null) {
-                    val items = FavoriteClusters.layout(
+                    val items = favoriteLayoutCache.getOrCompute(
                         projected = projectedFavorites,
                         viewport = vp,
                         excluded = excludedFavoriteCoords,
@@ -312,8 +366,8 @@ fun MapView(
                 }
             }
             markers.you?.let { drawYou(state, it, style, text, scratch) }
-            drawEnds(state, markers.ends, style, text)
-            drawStops(state, markers, style, text)
+            drawEnds(state, markers.ends, style, text, scratch)
+            drawStops(state, markers, style, text, scratch)
             currentLive?.let { drawLive(state, it, style, scratch) }
             scrubPreview()?.let {
                 drawScrubPreview(
@@ -433,6 +487,92 @@ private fun DrawScope.drawTiles(
 private class WorldLine(points: List<RoutePoint>, val color: Color, val dotted: Boolean = false) {
     val xs = DoubleArray(points.size) { Mercator.x(points[it].lng) }
     val ys = DoubleArray(points.size) { Mercator.y(points[it].lat) }
+    val minY: Double
+    val maxY: Double
+
+    init {
+        var lo = Double.POSITIVE_INFINITY
+        var hi = Double.NEGATIVE_INFINITY
+        for (y in ys) {
+            if (y < lo) lo = y
+            if (y > hi) hi = y
+        }
+        minY = lo
+        maxY = hi
+    }
+}
+
+/**
+ * Shifts horizontal segment endpoints `(x0, x1)` by an integer multiple of [worldPx] so the
+ * segment midpoint sits within half a world of [anchorX]. Keeps long (> 180°) and trans-Pacific
+ * routes visible in whichever world copy the camera pans to without tearing across ±180°.
+ */
+internal fun wrapSegmentNearAnchor(
+    x0: Double,
+    x1: Double,
+    anchorX: Double,
+    worldPx: Double,
+    outX: DoubleArray,
+) {
+    if (worldPx.isFinite() && worldPx > 0.0 && x0.isFinite() && x1.isFinite() && anchorX.isFinite()) {
+        val midOffset = ((x0 + x1) * 0.5 - anchorX) / worldPx
+        val wraps = floor(midOffset + 0.5)
+        if (wraps != 0.0) {
+            val shift = -wraps * worldPx
+            outX[0] = x0 + shift
+            outX[1] = x1 + shift
+            return
+        }
+    }
+    outX[0] = x0
+    outX[1] = x1
+}
+
+/**
+ * Clips the segment `(x0, y0) -> (x1, y1)` against `[left, right] x [top, bottom]` in Double
+ * precision (Liang–Barsky), writing `[cx0, cy0, cx1, cy1]` into [out] without heap allocations.
+ * Returns false if the segment misses the rectangle or contains non-finite coordinates.
+ */
+internal fun clipSegmentToRect(
+    x0: Double,
+    y0: Double,
+    x1: Double,
+    y1: Double,
+    left: Double,
+    top: Double,
+    right: Double,
+    bottom: Double,
+    out: FloatArray,
+): Boolean {
+    if (!x0.isFinite() || !y0.isFinite() || !x1.isFinite() || !y1.isFinite()) return false
+    val dx = x1 - x0
+    val dy = y1 - y0
+    var t0 = 0.0
+    var t1 = 1.0
+
+    fun clip(p: Double, q: Double): Boolean {
+        if (p == 0.0) return q >= 0.0
+        val r = q / p
+        if (p < 0.0) {
+            if (r > t1) return false
+            if (r > t0) t0 = r
+        } else {
+            if (r < t0) return false
+            if (r < t1) t1 = r
+        }
+        return true
+    }
+
+    if (!clip(-dx, x0 - left)) return false
+    if (!clip(dx, right - x0)) return false
+    if (!clip(-dy, y0 - top)) return false
+    if (!clip(dy, bottom - y0)) return false
+
+    out[0] = (x0 + t0 * dx).toFloat()
+    out[1] = (y0 + t0 * dy).toFloat()
+    out[2] = (x0 + t1 * dx).toFloat()
+    out[3] = (y0 + t1 * dy).toFloat()
+    return true
 }
 
 private fun strokes(m: MapMarkers, style: MapStyle): List<WorldLine> {
@@ -455,32 +595,68 @@ private fun DrawScope.drawLine(state: MapState, line: WorldLine, style: MapStyle
     if (line.xs.size < 2) return
     val world = state.worldPx
     val anchor = state.anchor
-    val margin = 24f
+    val margin = 24.dp.toPx().toDouble()
+    val left = -margin
+    val top = -margin
+    val right = size.width + margin
+    val bottom = size.height + margin
+    // O(1) vertical fast-reject skips scanning 1k–10k vertex routes when panned off-screen.
+    val screenMinY = (line.minY - state.cy) * world + anchor.y
+    val screenMaxY = (line.maxY - state.cy) * world + anchor.y
+    if (screenMaxY < top || screenMinY > bottom) return
+
     val path = scratch.linePath
+    val seg = scratch.clippedSegment
+    val wx = scratch.wrappedSegmentX
     path.rewind()
     var last = 0
     var lastX = MapState.wrap(line.xs[0] - state.cx) * world + anchor.x
     var lastY = (line.ys[0] - state.cy) * world + anchor.y
-    var penDown = false
+    var penX = Float.NaN
+    var penY = Float.NaN
+    var drew = false
     for (i in 1 until line.xs.size) {
         val x = lastX + MapState.wrap(line.xs[i] - line.xs[last]) * world
         val y = (line.ys[i] - state.cy) * world + anchor.y
         // Dense tracks have many points per pixel when zoomed out.
-        if (abs(x - lastX) + abs(y - lastY) < 1.5f && i < line.xs.size - 1) continue
-        val visible = max(x, lastX) > -margin && min(x, lastX) < size.width + margin &&
-            max(y, lastY) > -margin && min(y, lastY) < size.height + margin
-        if (visible) {
-            if (!penDown) path.moveTo(lastX.toFloat(), lastY.toFloat())
-            path.lineTo(x.toFloat(), y.toFloat())
+        if (abs(x - lastX) + abs(y - lastY) < 1.5 && i < line.xs.size - 1) continue
+        wrapSegmentNearAnchor(lastX, x, anchor.x.toDouble(), world, wx)
+        if (clipSegmentToRect(wx[0], lastY, wx[1], y, left, top, right, bottom, seg)) {
+            val cx0 = seg[0]
+            val cy0 = seg[1]
+            val cx1 = seg[2]
+            val cy1 = seg[3]
+            if (!drew || cx0 != penX || cy0 != penY) {
+                path.moveTo(cx0, cy0)
+            }
+            path.lineTo(cx1, cy1)
+            penX = cx1
+            penY = cy1
+            drew = true
+        } else {
+            penX = Float.NaN
+            penY = Float.NaN
         }
-        penDown = visible
         last = i
         lastX = x
         lastY = y
     }
+    if (!drew) return
     drawPath(path, style.routeCasing, style = if (line.dotted) scratch.dottedCasing else scratch.solidCasing)
     drawPath(path, line.color, style = if (line.dotted) scratch.dottedLine else scratch.solidLine)
 }
+
+/** Projects [target] relative to an already-projected [anchor] so ±180° crossings never tear across the viewport. */
+internal fun relativeScreenOffset(
+    anchor: Offset,
+    anchorWorldX: Double,
+    anchorWorldY: Double,
+    target: LatLng,
+    worldPx: Double,
+): Offset = Offset(
+    (anchor.x + MapState.wrap(Mercator.x(target.lng) - anchorWorldX) * worldPx).toFloat(),
+    (anchor.y + (Mercator.y(target.lat) - anchorWorldY) * worldPx).toFloat(),
+)
 
 /** Building footprint highlighted in Signal Orange while lingering (Amber while paused). */
 private fun DrawScope.drawBuilding(
@@ -491,9 +667,22 @@ private fun DrawScope.drawBuilding(
     scratch: MarkerScratch,
 ) {
     if (outline.size < 3) return
+    val world = state.worldPx
+    val anchor = state.anchor
     val path = scratch.buildingPath
     path.rewind()
-    outline.forEachIndexed { i, p -> state.toScreen(p).let { if (i == 0) path.moveTo(it.x, it.y) else path.lineTo(it.x, it.y) } }
+    var prevWx = Mercator.x(outline[0].lng)
+    var prevX = MapState.wrap(prevWx - state.cx) * world + anchor.x
+    val firstY = (Mercator.y(outline[0].lat) - state.cy) * world + anchor.y
+    path.moveTo(prevX.toFloat(), firstY.toFloat())
+    for (i in 1 until outline.size) {
+        val wx = Mercator.x(outline[i].lng)
+        val x = prevX + MapState.wrap(wx - prevWx) * world
+        val y = (Mercator.y(outline[i].lat) - state.cy) * world + anchor.y
+        path.lineTo(x.toFloat(), y.toFloat())
+        prevWx = wx
+        prevX = x
+    }
     path.close()
     val color = if (paused) style.paused else style.simulated
     drawPath(path, color.copy(alpha = if (style.onDark) 0.22f else 0.16f))
@@ -504,6 +693,8 @@ private fun DrawScope.drawBuilding(
 private fun DrawScope.drawWanderZone(
     state: MapState,
     zone: WanderZone,
+    displayRadiusM: Double,
+    live: LiveMarker?,
     style: MapStyle,
     paused: Boolean,
     text: TextMeasurer,
@@ -511,11 +702,13 @@ private fun DrawScope.drawWanderZone(
 ) {
     val mpp = Mercator.metersPerPixel(zone.center.lat, state.worldPx)
     if (!mpp.isFinite() || mpp <= 0.0) return
-    val radiusPx = (zone.radiusM / mpp).toFloat()
-    if (!radiusPx.isFinite() || radiusPx < 2f) return
+    val radiusPx = (displayRadiusM / mpp).toFloat()
+    val previewRadiusPx = zone.previewRadiusM?.let { (it / mpp).toFloat() }?.takeIf { it.isFinite() && it >= 2f }
+    val maxRadiusPx = max(if (radiusPx.isFinite()) radiusPx else 0f, previewRadiusPx ?: 0f)
+    if (maxRadiusPx < 2f) return
     val o = state.toScreen(zone.center)
     val pad = 40f
-    if (o.x + radiusPx < -pad || o.x - radiusPx > size.width + pad || o.y + radiusPx < -pad || o.y - radiusPx > size.height + pad) {
+    if (o.x + maxRadiusPx < -pad || o.x - maxRadiusPx > size.width + pad || o.y + maxRadiusPx < -pad || o.y - maxRadiusPx > size.height + pad) {
         return
     }
     val color = when {
@@ -523,62 +716,167 @@ private fun DrawScope.drawWanderZone(
         paused -> style.paused
         else -> style.simulated
     }
-    val fillAlpha = when {
-        zone.preview -> if (style.onDark) 0.16f else 0.10f
-        else -> if (style.onDark) 0.20f else 0.13f
+    if (radiusPx.isFinite() && radiusPx >= 2f) {
+        val fillAlpha = when {
+            zone.preview -> if (style.onDark) 0.16f else 0.10f
+            previewRadiusPx != null -> if (style.onDark) 0.12f else 0.08f
+            else -> if (style.onDark) 0.20f else 0.13f
+        }
+        drawCircle(color.copy(alpha = fillAlpha), radiusPx, o)
+        if (style.satellite) {
+            drawCircle(Color(0xFF0A0D10).copy(alpha = 0.65f), radiusPx, o, style = scratch.wanderCasing)
+        }
+        drawCircle(color, radiusPx, o, style = if (zone.preview) scratch.wanderPreviewStroke else scratch.wanderStroke)
+        if (!zone.preview && radiusPx >= 18.dp.toPx()) {
+            drawCircle(Color.White.copy(alpha = 0.9f), 3.75.dp.toPx(), o)
+            drawCircle(color, 2.25.dp.toPx(), o)
+        }
     }
-    drawCircle(color.copy(alpha = fillAlpha), radiusPx, o)
-    if (style.satellite) {
-        drawCircle(Color(0xFF0A0D10).copy(alpha = 0.65f), radiusPx, o, style = scratch.wanderCasing)
+    if (previewRadiusPx != null) {
+        val previewColor = style.pin
+        drawCircle(previewColor.copy(alpha = if (style.onDark) 0.14f else 0.09f), previewRadiusPx, o)
+        if (style.satellite) {
+            drawCircle(Color(0xFF0A0D10).copy(alpha = 0.55f), previewRadiusPx, o, style = scratch.wanderCasing)
+        }
+        drawCircle(previewColor, previewRadiusPx, o, style = scratch.wanderPreviewStroke)
     }
-    drawCircle(color, radiusPx, o, style = if (zone.preview) scratch.wanderPreviewStroke else scratch.wanderStroke)
-    if (!zone.preview && radiusPx >= 18.dp.toPx()) {
-        drawCircle(Color.White.copy(alpha = 0.9f), 3.75.dp.toPx(), o)
-        drawCircle(color, 2.25.dp.toPx(), o)
-    }
-    val labelText = zone.label
-    if (labelText != null && radiusPx >= 28.dp.toPx() && radiusPx < size.maxDimension * 0.9f) {
-        val topY = o.y - radiusPx
-        if (topY in 18.dp.toPx()..(size.height - 18.dp.toPx()) && o.x in -60f..(size.width + 60f)) {
-            val measured = text.measure(
-                labelText,
-                TextStyle(color = style.pillInk, fontSize = 11.sp, fontWeight = FontWeight.SemiBold).tabular,
+
+    // Subtle dashed return-to-zone vector when the simulated dot is outside the active ring.
+    if (!zone.preview && live != null && radiusPx.isFinite() && radiusPx >= 2f) {
+        val outside = zone.returning || Geo.distance(zone.center, live.at) > zone.radiusM + 2.0
+        if (outside) {
+            val liveScreen = relativeScreenOffset(
+                anchor = o,
+                anchorWorldX = Mercator.x(zone.center.lng),
+                anchorWorldY = Mercator.y(zone.center.lat),
+                target = live.at,
+                worldPx = state.worldPx,
             )
+            val dx = liveScreen.x - o.x
+            val dy = liveScreen.y - o.y
+            val distPx = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            if (distPx > radiusPx + 4.dp.toPx() && distPx.isFinite()) {
+                val ux = dx / distPx
+                val uy = dy / distPx
+                val rim = Offset(o.x + ux * radiusPx, o.y + uy * radiusPx)
+                val vectorColor = color.copy(alpha = if (style.onDark) 0.85f else 0.78f)
+                drawLine(
+                    color = vectorColor,
+                    start = liveScreen,
+                    end = rim,
+                    strokeWidth = scratch.returnVectorStroke.width,
+                    cap = StrokeCap.Round,
+                    pathEffect = scratch.returnVectorStroke.pathEffect,
+                )
+                drawCircle(Color.White.copy(alpha = 0.92f), 4.dp.toPx(), rim)
+                drawCircle(vectorColor, 2.5.dp.toPx(), rim)
+            }
+        }
+    }
+
+    val pillRadiusPx = previewRadiusPx ?: radiusPx
+    val labelText = if (previewRadiusPx != null) zone.previewLabel ?: zone.label else zone.label
+    val pillBorderColor = if (previewRadiusPx != null) style.pin else color
+    if (labelText != null && pillRadiusPx.isFinite() && pillRadiusPx >= 28.dp.toPx() && pillRadiusPx < size.maxDimension * 0.9f) {
+        val marginY = 16.dp.toPx()
+        val minY = max(marginY, state.topInsetPx + marginY)
+        val maxY = max(minY, size.height - state.bottomInsetPx - marginY)
+        val topEdge = o.y - pillRadiusPx
+        val bottomEdge = o.y + pillRadiusPx
+        val pillY = when {
+            topEdge in minY..maxY -> topEdge
+            bottomEdge in minY..maxY -> bottomEdge
+            topEdge < minY && bottomEdge > maxY -> minY
+            else -> null
+        }
+        if (pillY != null && o.x in -60f..(size.width + 60f)) {
+            val measured = text.measure(labelText, scratch.wanderLabelStyle)
             val padX = 7.dp.toPx()
             val padY = 2.5.dp.toPx()
             val boxW = measured.size.width + padX * 2
             val boxH = measured.size.height + padY * 2
-            val corner = Offset(o.x - boxW / 2f, topY - boxH / 2f)
+            val corner = Offset(
+                (o.x - boxW / 2f).coerceIn(8.dp.toPx(), (size.width - boxW - 8.dp.toPx()).coerceAtLeast(8.dp.toPx())),
+                pillY - boxH / 2f,
+            )
             val radius = CornerRadius(boxH / 2f)
             drawRoundRect(style.pillFill, corner, Size(boxW, boxH), radius)
-            drawRoundRect(color.copy(alpha = 0.72f), corner, Size(boxW, boxH), radius, style = scratch.thinStroke)
+            drawRoundRect(pillBorderColor.copy(alpha = 0.72f), corner, Size(boxW, boxH), radius, style = scratch.thinStroke)
             drawText(measured, topLeft = corner + Offset(padX, padY))
         }
     }
 }
 
+/** Memoizes [FavoriteClusters.layout] across 60–120 Hz canvas redraws when camera & inputs are unchanged. */
+private class FavoriteLayoutCache {
+    private var lastProjected: List<ProjectedFavorite>? = null
+    private var lastViewport: FavoriteViewport? = null
+    private var lastExcluded: List<LatLng>? = null
+    private var lastSuppressedAt: LatLng? = null
+    private var lastResult: List<FavoriteMapItem> = emptyList()
+
+    fun getOrCompute(
+        projected: List<ProjectedFavorite>,
+        viewport: FavoriteViewport,
+        excluded: List<LatLng>,
+        labelSuppressedAt: LatLng?,
+    ): List<FavoriteMapItem> {
+        val sameSuppress = viewport.zoom < FavoriteClusters.LABEL_MIN_ZOOM ||
+            sameSpot(labelSuppressedAt, lastSuppressedAt)
+        if (projected === lastProjected &&
+            excluded === lastExcluded &&
+            viewport == lastViewport &&
+            sameSuppress
+        ) {
+            return lastResult
+        }
+        val computed = FavoriteClusters.layout(projected, viewport, excluded, labelSuppressedAt)
+        lastProjected = projected
+        lastViewport = viewport
+        lastExcluded = excluded
+        lastSuppressedAt = labelSuppressedAt
+        lastResult = computed
+        return computed
+    }
+
+    private fun sameSpot(a: LatLng?, b: LatLng?): Boolean {
+        if (a == null && b == null) return true
+        if (a == null || b == null) return false
+        return abs(a.lat - b.lat) < 1e-5 && abs(a.lng - b.lng) < 1e-5
+    }
+}
+
 /** Distinct origin (hollow Teal ring), numbered intermediate stops, and destination (solid Teal badge). */
-private fun DrawScope.drawEnds(state: MapState, ends: List<DirectionMarker>, style: MapStyle, text: TextMeasurer) {
+private fun DrawScope.drawEnds(
+    state: MapState,
+    ends: List<DirectionMarker>,
+    style: MapStyle,
+    text: TextMeasurer,
+    scratch: MarkerScratch,
+) {
     for (marker in ends) {
         val o = state.toScreen(marker.at)
         if (o.x < -60 || o.y < -60 || o.x > size.width + 60 || o.y > size.height + 60) continue
         when (marker.kind) {
             DirectionMarkerKind.ORIGIN -> drawOriginEnd(o, style)
-            DirectionMarkerKind.STOP -> drawIntermediateEnd(o, marker.stopNumber, style, text)
+            DirectionMarkerKind.STOP -> drawIntermediateEnd(o, marker.stopNumber, style, text, scratch)
             DirectionMarkerKind.DESTINATION -> drawDestinationEnd(o, style)
         }
     }
 }
 
-private fun DrawScope.drawIntermediateEnd(o: Offset, number: Int, style: MapStyle, text: TextMeasurer) {
+private fun DrawScope.drawIntermediateEnd(
+    o: Offset,
+    number: Int,
+    style: MapStyle,
+    text: TextMeasurer,
+    scratch: MarkerScratch,
+) {
     val r = 11.dp.toPx()
     drawCircle(Color.Black.copy(alpha = 0.24f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
     drawCircle(Color.White, r, o)
     drawCircle(style.stopFill, r - 2.dp.toPx(), o)
-    val label = text.measure(
-        number.toString(),
-        TextStyle(color = style.stopInk, fontSize = 11.sp, fontWeight = FontWeight.Bold).tabular,
-    )
+    val label = text.measure(number.toString(), scratch.intermediateStopStyle)
     drawText(label, topLeft = o - Offset(label.size.width / 2f, label.size.height / 2f))
 }
 
@@ -597,7 +895,13 @@ private fun DrawScope.drawDestinationEnd(o: Offset, style: MapStyle) {
     drawCircle(Color.White, 2.dp.toPx(), o)
 }
 
-private fun DrawScope.drawStops(state: MapState, markers: MapMarkers, style: MapStyle, text: TextMeasurer) {
+private fun DrawScope.drawStops(
+    state: MapState,
+    markers: MapMarkers,
+    style: MapStyle,
+    text: TextMeasurer,
+    scratch: MarkerScratch,
+) {
     markers.stops.forEachIndexed { i, stop ->
         val o = state.toScreen(stop.latLng)
         if (o.x < -60 || o.y < -60 || o.x > size.width + 60 || o.y > size.height + 60) return@forEachIndexed
@@ -609,14 +913,13 @@ private fun DrawScope.drawStops(state: MapState, markers: MapMarkers, style: Map
         drawCircle(Color.Black.copy(alpha = 0.26f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
         drawCircle(Color.White, r, o)
         drawCircle(if (selected) style.selectedStopFill else style.stopFill, r - 2.25.dp.toPx(), o)
-        val label = text.measure(
-            (i + 1).toString(),
-            TextStyle(
-                color = if (selected) style.selectedStopInk else style.stopInk,
-                fontSize = if (i > 98) 9.sp else 12.sp,
-                fontWeight = FontWeight.Bold,
-            ).tabular,
-        )
+        val labelStyle = when {
+            selected && i > 98 -> scratch.selectedStopCompactStyle
+            selected -> scratch.selectedStopStyle
+            i > 98 -> scratch.stopCompactStyle
+            else -> scratch.stopStyle
+        }
+        val label = text.measure((i + 1).toString(), labelStyle)
         drawText(label, topLeft = o - Offset(label.size.width / 2f, label.size.height / 2f))
     }
 }
@@ -637,7 +940,7 @@ private fun DrawScope.drawYou(state: MapState, you: RealMarker, style: MapStyle,
     drawCircle(style.real, 6.75.dp.toPx(), o)
     if (!you.live) {
         drawCircle(Color.White, 3.75.dp.toPx(), o)
-        val label = text.measure("Real location", TextStyle(style.pillInk, 11.5.sp, FontWeight.Medium))
+        val label = text.measure("Real location", scratch.realLocationStyle)
         val pad = Offset(9.dp.toPx(), 4.dp.toPx())
         val corner = o + Offset(-label.size.width / 2f - pad.x, 14.dp.toPx())
         val box = Size(label.size.width + pad.x * 2, label.size.height + pad.y * 2)
@@ -710,7 +1013,7 @@ private fun DrawScope.drawFavorites(
     for (item in items) {
         when (item) {
             is FavoriteMapItem.Single -> drawFavoriteSingle(item, style, text, scratch)
-            is FavoriteMapItem.Cluster -> drawFavoriteCluster(item, style, text)
+            is FavoriteMapItem.Cluster -> drawFavoriteCluster(item, style, text, scratch)
         }
     }
 }
@@ -732,7 +1035,7 @@ private fun DrawScope.drawFavoriteSingle(
         }
     }
     if (item.showLabel) {
-        val label = text.measure(item.label, TextStyle(style.pillInk, 11.sp, FontWeight.Medium))
+        val label = text.measure(item.label, scratch.favoriteLabelStyle)
         val padX = 7.dp.toPx()
         val padY = 2.5.dp.toPx()
         val boxW = label.size.width + padX * 2
@@ -749,13 +1052,11 @@ private fun DrawScope.drawFavoriteCluster(
     item: FavoriteMapItem.Cluster,
     style: MapStyle,
     text: TextMeasurer,
+    scratch: MarkerScratch,
 ) {
     val o = Offset(item.x, item.y)
     val countText = if (item.places.size > 99) "99+" else item.places.size.toString()
-    val measured = text.measure(
-        countText,
-        TextStyle(color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold).tabular,
-    )
+    val measured = text.measure(countText, scratch.favoriteClusterStyle)
     val h = 23.dp.toPx()
     val starR = 4.6.dp.toPx()
     val padX = 8.dp.toPx()

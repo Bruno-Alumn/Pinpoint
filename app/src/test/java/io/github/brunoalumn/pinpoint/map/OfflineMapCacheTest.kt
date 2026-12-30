@@ -344,4 +344,82 @@ class OfflineMapCacheTest {
         assertEquals(2, result.downloaded)
         assertTrue("should abort early after streak instead of exhausting all ${plan.tiles.size} tiles", seen.get() < plan.tiles.size * 2)
     }
+
+    @Test
+    fun plannerHandlesNonFiniteBoundsAndDownloaderHandlesEmptyPlanCleanly() = runTest {
+        val badBounds = OfflineBounds(
+            leftX = Double.NaN,
+            topY = 0.2,
+            rightX = Double.POSITIVE_INFINITY,
+            bottomY = 0.5,
+            center = madrid,
+            zoom = Double.NaN,
+        )
+        val plan = OfflineRegionPlanner.plan(badBounds, MapLayer.STANDARD, OfflineDetail.STREETS, maxAllowedTiles = 0)
+        assertFalse(plan.exceedsLimit)
+        assertEquals(0, plan.totalTiles)
+        assertEquals(0, plan.toDownload)
+        assertTrue(plan.tiles.isEmpty())
+        assertEquals(1, plan.maxAllowedTiles)
+
+        val cache = DiskTileCache(folder.newFolder("empty"), maxBytes = 1024L * 1024L)
+        val downloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.Unconfined,
+            fetch = { error("Should not fetch for empty plan") },
+        )
+        val emitted = ArrayList<OfflineDownloadProgress>()
+        val result = downloader.download(plan, "Empty") { emitted += it }
+        assertFalse(result.active)
+        assertEquals(0, result.total)
+        assertEquals(1f, result.fraction, 0.001f)
+        assertEquals(1, emitted.size)
+    }
+
+    @Test
+    fun downloaderFailsFastOn403Skips410AndRetries429PolitelyWithoutOfflineAbort() = runTest {
+        val cache = DiskTileCache(folder.newFolder("http-codes"), maxBytes = 10L * 1024 * 1024)
+        val bounds = boundsAround(madrid, zoom = 12.0, halfSpan = 0.0004)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertTrue(plan.tiles.size >= 8)
+
+        val goneTile = plan.tiles[0].path
+        val rateLimitedTile = plan.tiles[1].path
+        val rateAttempts = AtomicInteger(0)
+        val forbiddenAttempts = AtomicInteger(0)
+        val sleeps = ArrayList<Long>()
+
+        val downloader = OfflineTileDownloader(
+            disk = cache,
+            dispatcher = Dispatchers.Unconfined,
+            concurrency = 1,
+            fetch = { key ->
+                when (key.path) {
+                    goneTile -> throw HttpStatusException(410)
+                    rateLimitedTile -> {
+                        if (rateAttempts.getAndIncrement() == 0) {
+                            throw HttpStatusException(429, retryAfterMs = 2_500L)
+                        }
+                        pngHeaderBytes(96)
+                    }
+                    else -> {
+                        forbiddenAttempts.incrementAndGet()
+                        throw HttpStatusException(403)
+                    }
+                }
+            },
+            sleep = { ms -> sleeps += ms },
+        )
+
+        val result = downloader.download(plan, "HttpCodes") {}
+        // Even with >= 6 permanent 403 tiles, downloader must fail fast (1 attempt each) and NEVER flag offlineAbort.
+        assertFalse(result.offlineAbort)
+        assertEquals(plan.tiles.size, result.completed)
+        assertEquals(1, result.skipped)
+        assertEquals(1, result.downloaded)
+        assertEquals(plan.tiles.size - 2, result.failed)
+        assertEquals(plan.tiles.size - 2, forbiddenAttempts.get())
+        assertEquals(2, rateAttempts.get())
+        assertEquals(listOf(2_500L), sleeps)
+    }
 }

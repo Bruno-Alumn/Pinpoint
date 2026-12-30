@@ -271,4 +271,45 @@ class RouteSimulatorTest {
         assertEquals(0.0, sim.seek(-2.0, 10.0).travelled, 1e-9)
         assertTrue(sim.seek(2.0, 10.0).finished)
     }
+
+    @Test fun `mid-route loop, realistic-steady, speed-change and pause-resume preserve position and parity`() {
+        val trip = Trip(
+            legs = listOf(TripLeg(TravelMode.DRIVE, 0, 2)),
+            limits = listOf(15.0, 15.0),
+        )
+        val line = Timeline(corner, trip)
+        val sim = RouteSimulator(corner, LoopMode.ONCE, line)
+
+        // Advance along realistic timeline, then switch ONCE -> PING_PONG without position jump.
+        val beforeLoop = sim.step(line.seconds * 0.4, null)
+        sim.loop = LoopMode.PING_PONG
+        val afterLoop = sim.step(0.0, null)
+        assertEquals(0.0, Geo.distance(beforeLoop.position, afterLoop.position), 0.1)
+
+        // Advance onto the return leg of PING_PONG.
+        val returning = sim.step(line.seconds * 0.85, null)
+        assertEquals(180.0, returning.bearing, 1.0)
+        assertTrue(returning.remainingSeconds > 0.0 && returning.remainingSeconds < line.seconds)
+        assertTrue(returning.elevation != null && returning.elevation.isFinite())
+
+        // Toggle realistic -> steady speed -> different steady speed -> pause -> resume -> back to realistic.
+        val steady = sim.step(0.0, 12.0)
+        assertEquals(0.0, Geo.distance(returning.position, steady.position), 0.1)
+        assertEquals(180.0, steady.bearing, 1.0)
+        val faster = sim.step(0.0, 24.0)
+        assertEquals(steady.remainingSeconds / 2.0, faster.remainingSeconds, 1e-6)
+
+        sim.pause()
+        val paused = sim.step(30.0, 24.0)
+        assertEquals(0.0, paused.speedMps, 0.0)
+        assertEquals(faster.position, paused.position)
+        sim.resume()
+        val backRealistic = sim.step(0.0, null)
+        assertEquals(0.0, Geo.distance(paused.position, backRealistic.position), 0.5)
+
+        // Switch PING_PONG return leg -> LOOP preserves exact position on the path.
+        sim.loop = LoopMode.LOOP
+        val looped = sim.step(0.0, null)
+        assertEquals(0.0, Geo.distance(backRealistic.position, looped.position), 0.5)
+    }
 }

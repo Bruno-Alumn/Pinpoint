@@ -1,11 +1,14 @@
 package io.github.brunoalumn.pinpoint.mock
 
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.provider.Settings
 import androidx.core.net.toUri
@@ -53,6 +56,15 @@ class MockAccess(private val context: Context, private val onGranted: () -> Unit
 
     fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(context)
 
+    fun canPostNotifications(): Boolean =
+        context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() != false
+
+    fun canScheduleExactAlarms(): Boolean =
+        Build.VERSION.SDK_INT < 31 || context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+
+    fun isBatteryUnrestricted(): Boolean =
+        context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
+
     companion object {
         fun openDeveloperOptions(from: Context) = open(from, Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
 
@@ -64,23 +76,45 @@ class MockAccess(private val context: Context, private val onGranted: () -> Unit
         fun openAppSettings(from: Context) =
             open(from, Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${from.packageName}")
 
+        fun openNotificationSettings(from: Context) {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, from.packageName)
+                if (from !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (!tryStart(from, intent)) openAppSettings(from)
+        }
+
+        fun openExactAlarmSettings(from: Context) {
+            if (Build.VERSION.SDK_INT >= 31) {
+                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = "package:${from.packageName}".toUri()
+                    if (from !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (tryStart(from, intent)) return
+            }
+            openAppSettings(from)
+        }
+
         private fun open(from: Context, action: String, data: String? = null) {
             val intent = Intent(action).apply {
                 if (data != null) this.data = data.toUri()
                 if (from !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            try {
-                from.startActivity(intent)
-            } catch (_: ActivityNotFoundException) {
+            if (!tryStart(from, intent)) {
                 val fallback = Intent(Settings.ACTION_SETTINGS).apply {
                     if (from !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                try {
-                    from.startActivity(fallback)
-                } catch (_: ActivityNotFoundException) {
-                    // Device has no Settings activity (e.g. restricted kiosk profile).
-                }
+                tryStart(from, fallback)
             }
+        }
+
+        private fun tryStart(from: Context, intent: Intent): Boolean = try {
+            from.startActivity(intent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
     }
 }

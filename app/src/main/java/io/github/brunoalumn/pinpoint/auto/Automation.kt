@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import io.github.brunoalumn.pinpoint.MainActivity
@@ -19,6 +20,7 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.mock.PinpointTileService
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.Suggestion
 import io.github.brunoalumn.pinpoint.ui.theme.Accent
@@ -39,6 +41,7 @@ class Automation(private val app: PinpointApp) : Stage {
     private val alarms = app.getSystemService(AlarmManager::class.java)
     private val wakeLock = app.getSystemService(PowerManager::class.java)
         .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pinpoint:routine").apply { setReferenceCounted(false) }
+    private val wakeLockGate = WakeLockGate()
 
     override val state: StateFlow<MockState> get() = app.session.state
     override val zone: ZoneId get() = ZoneId.systemDefault()
@@ -56,7 +59,9 @@ class Automation(private val app: PinpointApp) : Stage {
         val text = if (app.access.refresh()) "Android would not let it start. Open Pinpoint to run it." else "Choose Pinpoint as the mock location app first."
         val manager = app.getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Routine problems", NotificationManager.IMPORTANCE_DEFAULT))
-        val open = PendingIntent.getActivity(app, 2, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(
+            app, 2, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         manager.notify(
             NOTIFICATION_ID,
             NotificationCompat.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_pin).setColor(Accent.toArgb())
@@ -67,55 +72,87 @@ class Automation(private val app: PinpointApp) : Stage {
 
     /** Picks a routine up again after Android restarted the app. */
     fun resume(run: RoutineRun) {
-        if (run.step !in run.routine.steps.indices) {
+        if (run.step !in run.routine.steps.indices || !run.routine.isReady) {
             remember(null)
             return
         }
-        if (run.until == null) app.store.prefs.value.lastPlace?.let { app.session.teleport(it.name, it.at) }
+        val prefs = app.store.prefs.value
+        if (run.until == null) {
+            prefs.lastPlace?.let { app.session.teleport(it.name, it.at, lingerConfig = prefs.settings.linger) }
+        }
         app.runner.start(run.routine, run.step, run.until)
     }
 
-    /** Sets the alarm for whichever routine is due next. */
-    fun schedule(routines: List<Routine>) = schedule(routines, ZonedDateTime.now())
+    /** Reconciles any active routine against [routines] and sets the alarm for whichever routine is due next. */
+    fun schedule(routines: List<Routine>) {
+        app.runner.syncLibrary(routines)
+        schedule(routines, ZonedDateTime.now())
+    }
 
     /** Sets the alarm for whichever routine is due next after [from]. */
     fun schedule(routines: List<Routine>, from: ZonedDateTime) {
-        val next = routines.asSequence()
-            .filter { it.isReady }
-            .mapNotNull { it.schedule?.next(from) }
-            .minOrNull()
+        val next = nextScheduledTime(routines, from)
         alarm(ACTION_START, next?.toInstant()?.toEpochMilli())
     }
 
-    /** Runs whatever was due at [time]. */
+    /** Runs whatever was due at [time] unless the alarm arrived outside the valid due window. */
     fun startDue(time: Long) {
         val routines = app.store.library.value.routines
-        if (time > 0L) {
-            val before = ZonedDateTime.ofInstant(Instant.ofEpochMilli(time - 1), zone)
-            routines.firstOrNull { it.isReady && it.schedule?.next(before)?.toInstant()?.toEpochMilli() == time }
-                ?.let(app.runner::start)
-        }
-        val now = ZonedDateTime.now()
-        val afterDue = if (time > 0L) {
+        val nowMs = now()
+        pickDueRoutine(routines, time, nowMs, zone)?.let(app.runner::start)
+        val nowZoned = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
+        val afterDue = if (time > 0L && time - nowMs <= MAX_EARLY_ALARM_MS) {
             val due = ZonedDateTime.ofInstant(Instant.ofEpochMilli(time), zone)
-            if (due.isAfter(now)) due else now
+            if (due.isAfter(nowZoned)) due else nowZoned
         } else {
-            now
+            nowZoned
         }
         schedule(routines, from = afterDue)
     }
 
-    /** Keeps the phone awake long enough to get going. */
+    /** Keeps the phone awake long enough to get going. Safe across overlapping broadcasts. */
     fun stayAwake(timeoutMs: Long = 30_000) {
         synchronized(wakeLock) {
-            wakeLock.acquire(timeoutMs)
+            val acquireMs = wakeLockGate.acquire(SystemClock.elapsedRealtime(), timeoutMs)
+            wakeLock.acquire(acquireMs)
         }
     }
 
-    /** Releases the short handoff wake lock once the service or routine step is under way. */
+    /** Releases the short handoff wake lock once all active overlapping holders finish. */
     fun releaseWakeLock() {
         synchronized(wakeLock) {
-            if (wakeLock.isHeld) wakeLock.release()
+            if (wakeLockGate.release() && wakeLock.isHeld) {
+                try {
+                    wakeLock.release()
+                } catch (_: RuntimeException) {
+                    // Already timed out by PowerManager.
+                }
+            }
+        }
+    }
+
+    internal class WakeLockGate(private val maxTimeoutMs: Long = 60_000L) {
+        private var holders = 0
+        private var untilMs = 0L
+
+        val activeHolders: Int get() = holders
+
+        fun acquire(nowMs: Long, timeoutMs: Long): Long {
+            val bounded = timeoutMs.coerceIn(1L, maxTimeoutMs)
+            holders++
+            val candidateUntil = nowMs + bounded
+            if (candidateUntil > untilMs) untilMs = candidateUntil
+            return (untilMs - nowMs).coerceIn(bounded, maxTimeoutMs)
+        }
+
+        fun release(): Boolean {
+            if (holders <= 0) return false
+            holders--
+            if (holders == 0) {
+                untilMs = 0L
+                return true
+            }
+            return false
         }
     }
 
@@ -146,8 +183,36 @@ class Automation(private val app: PinpointApp) : Stage {
         const val ACTION_WAKE = "io.github.brunoalumn.pinpoint.WAKE"
         const val ACTION_START = "io.github.brunoalumn.pinpoint.START_DUE"
         const val EXTRA_TIME = "time"
+        internal const val MAX_STALE_ALARM_MS = 30 * 60_000L
+        internal const val MAX_EARLY_ALARM_MS = 5 * 60_000L
         private const val CHANNEL = "routines"
         private const val NOTIFICATION_ID = 2
+
+        internal fun nextScheduledTime(routines: List<Routine>, from: ZonedDateTime): ZonedDateTime? =
+            routines.asSequence()
+                .filter { it.isReady }
+                .mapNotNull { it.schedule?.next(from) }
+                .minOrNull()
+
+        /**
+         * Returns the first ready routine due at [scheduledTimeMs], or null if the alarm arrived
+         * more than [MAX_STALE_ALARM_MS] late or more than [MAX_EARLY_ALARM_MS] early (e.g., after
+         * power-off or a manual/NTP clock jump).
+         */
+        internal fun pickDueRoutine(
+            routines: List<Routine>,
+            scheduledTimeMs: Long,
+            nowMs: Long,
+            zone: ZoneId,
+        ): Routine? {
+            if (scheduledTimeMs <= 0L) return null
+            if (nowMs - scheduledTimeMs > MAX_STALE_ALARM_MS) return null
+            if (scheduledTimeMs - nowMs > MAX_EARLY_ALARM_MS) return null
+            val before = ZonedDateTime.ofInstant(Instant.ofEpochMilli(scheduledTimeMs - 1L), zone)
+            return routines.firstOrNull {
+                it.isReady && it.schedule?.next(before)?.toInstant()?.toEpochMilli() == scheduledTimeMs
+            }
+        }
     }
 }
 
@@ -165,25 +230,67 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
             }
             Automation.ACTION_START -> {
+                val scheduledTime = intent.getLongExtra(Automation.EXTRA_TIME, 0)
+                // Acquire WakeLock synchronously before onReceive() returns so Doze cannot sleep before IO starts.
                 app.automation.stayAwake(20_000)
-                app.automation.startDue(intent.getLongExtra(Automation.EXTRA_TIME, 0))
-                if (app.session.state.value.active || app.runner.status.value == null) {
-                    app.automation.releaseWakeLock()
-                } else {
-                    holdBriefly(app, 8_000) {
-                        app.session.state.first { it.active }
+                val pending = goAsync()
+                if (pending == null) {
+                    try {
+                        app.automation.startDue(scheduledTime)
+                    } finally {
+                        app.automation.releaseWakeLock()
+                    }
+                    return
+                }
+                receiverScope.launch {
+                    try {
+                        app.automation.startDue(scheduledTime)
+                        if (!app.session.state.value.active && app.runner.status.value != null) {
+                            withTimeoutOrNull(8_000) {
+                                app.session.state.first { it.active }
+                            }
+                        }
+                    } finally {
+                        app.automation.releaseWakeLock()
+                        pending.finish()
                     }
                 }
             }
             else -> {
-                app.automation.schedule(app.store.library.value.routines)
-                PinpointWidget.updateAll(context)
+                val event = classifySystemAction(intent.action)
+                if (event == SystemEvent.IGNORE) return
+                // Acquire WakeLock synchronously before returning from onReceive() so Doze cannot sleep mid-reschedule.
+                app.automation.stayAwake(10_000)
+                val pending = goAsync()
+                val work: () -> Unit = {
+                    try {
+                        if (event == SystemEvent.RESET_AND_RESCHEDULE) {
+                            // Clear any stale pre-reboot/pre-upgrade run so a future sticky restart cannot resurrect it.
+                            app.store.updatePrefs { it.copy(run = null) }
+                        }
+                        if (event == SystemEvent.WAKE_AND_RESCHEDULE) {
+                            // Wake any staying routine so its deadline and alarm re-sync to the new wall clock.
+                            app.runner.wake()
+                        }
+                        app.automation.schedule(app.store.library.value.routines)
+                        PinpointWidget.updateAll(context)
+                        PinpointTileService.requestSync(context)
+                    } finally {
+                        app.automation.releaseWakeLock()
+                        pending?.finish()
+                    }
+                }
+                if (pending != null) app.runInBackground(work) else work()
             }
         }
     }
 
     private fun holdBriefly(app: PinpointApp, maxMs: Long, waitUntilReady: suspend () -> Unit) {
-        val pending = goAsync() ?: return
+        val pending = goAsync()
+        if (pending == null) {
+            app.automation.releaseWakeLock()
+            return
+        }
         receiverScope.launch {
             try {
                 withTimeoutOrNull(maxMs) { waitUntilReady() }
@@ -194,25 +301,110 @@ class AlarmReceiver : BroadcastReceiver() {
         }
     }
 
-    private companion object {
-        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    internal enum class SystemEvent {
+        RESET_AND_RESCHEDULE,
+        WAKE_AND_RESCHEDULE,
+        RESCHEDULE_ONLY,
+        IGNORE,
+    }
+
+    internal companion object {
+        const val ACTION_EXACT_ALARM_CHANGED = "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        internal fun classifySystemAction(action: String?): SystemEvent = when (action) {
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            -> SystemEvent.RESET_AND_RESCHEDULE
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            -> SystemEvent.WAKE_AND_RESCHEDULE
+            ACTION_EXACT_ALARM_CHANGED -> SystemEvent.RESCHEDULE_ONLY
+            else -> SystemEvent.IGNORE
+        }
     }
 }
 
 /** Commands from other apps. Ignored until the user turns them on in Settings. */
 class CommandReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action
         val app = context.app
-        val answer = if (!app.store.prefs.value.settings.commands) {
-            "Turn on \"Commands from other apps\" in Pinpoint's settings first"
-        } else {
-            run(app, intent)
+        val ordered = isOrderedBroadcast
+        val pending = goAsync()
+        if (pending == null) {
+            val answer = runSync(app, intent)
+            if (ordered) resultData = answer
+            return
         }
-        if (isOrderedBroadcast) resultData = answer
+        val shouldHoldWakeLock = action != null && action.startsWith(Command.PREFIX)
+        if (shouldHoldWakeLock) app.automation.stayAwake(20_000)
+        receiverScope.launch {
+            try {
+                val answer = if (!app.store.prefs.value.settings.commands) {
+                    "Turn on \"Commands from other apps\" in Pinpoint's settings first"
+                } else {
+                    runAsync(app, intent)
+                }
+                if (ordered) pending.resultData = answer
+            } finally {
+                if (shouldHoldWakeLock) app.automation.releaseWakeLock()
+                pending.finish()
+            }
+        }
     }
 
-    private fun run(app: PinpointApp, intent: Intent): String {
-        val command = Command.parse(intent.action, app.store.library.value) { key ->
+    private fun runSync(app: PinpointApp, intent: Intent): String {
+        if (!app.store.prefs.value.settings.commands) {
+            return "Turn on \"Commands from other apps\" in Pinpoint's settings first"
+        }
+        val command = parseCommand(app, intent)
+        dispatchSimpleCommand(
+            command = command,
+            sessionActive = app.session.state.value.active,
+            hasMockAccess = { app.access.refresh() },
+            pauseSession = { app.session.pause() },
+            resumeSession = { app.session.resume() },
+            stopSession = { app.controller.stop() },
+        )?.let { return it }
+        val run = command as Command.Run
+        if (!app.access.refresh()) return "Choose Pinpoint as the mock location app first"
+        app.automation.stayAwake(20_000)
+        try {
+            app.runner.start(run.routine)
+            val started = app.session.state.value.active
+            val pending = app.runner.status.value != null
+            return if (!started && !pending) "Android would not let Pinpoint start from the background" else "OK"
+        } finally {
+            app.automation.releaseWakeLock()
+        }
+    }
+
+    private suspend fun runAsync(app: PinpointApp, intent: Intent): String {
+        val command = parseCommand(app, intent)
+        dispatchSimpleCommand(
+            command = command,
+            sessionActive = app.session.state.value.active,
+            hasMockAccess = { app.access.refresh() },
+            pauseSession = { app.session.pause() },
+            resumeSession = { app.session.resume() },
+            stopSession = { app.controller.stop() },
+        )?.let { return it }
+        val run = command as Command.Run
+        if (!app.access.refresh()) return "Choose Pinpoint as the mock location app first"
+        app.runner.start(run.routine)
+        if (!app.session.state.value.active && app.runner.status.value != null) {
+            withTimeoutOrNull(8_000) {
+                app.session.state.first { it.active }
+            }
+        }
+        val started = app.session.state.value.active
+        val pending = app.runner.status.value != null
+        return if (!started && !pending) "Android would not let Pinpoint start from the background" else "OK"
+    }
+
+    private fun parseCommand(app: PinpointApp, intent: Intent): Command =
+        Command.parse(intent.action, app.store.library.value) { key ->
             @Suppress("DEPRECATION")
             try {
                 intent.extras?.get(key)?.toString()
@@ -221,21 +413,39 @@ class CommandReceiver : BroadcastReceiver() {
                 null
             }
         }
-        when (command) {
-            is Command.Invalid -> return command.reason
-            Command.Pause -> app.session.pause()
-            Command.Resume -> app.session.resume()
-            Command.Stop -> app.session.stop()
-            is Command.Run -> {
-                if (!app.access.refresh()) return "Choose Pinpoint as the mock location app first"
-                app.automation.stayAwake(20_000)
-                app.runner.start(command.routine)
-                val started = app.session.state.value.active
-                val pending = app.runner.status.value != null
-                if (started || !pending) app.automation.releaseWakeLock()
-                if (!started && !pending) return "Android would not let Pinpoint start from the background"
+
+    internal companion object {
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        internal fun dispatchSimpleCommand(
+            command: Command,
+            sessionActive: Boolean,
+            hasMockAccess: () -> Boolean,
+            pauseSession: () -> Unit,
+            resumeSession: () -> Unit,
+            stopSession: () -> Unit,
+        ): String? = when (command) {
+            is Command.Invalid -> command.reason
+            Command.Pause -> {
+                if (sessionActive) pauseSession()
+                "OK"
             }
+            Command.Resume -> when {
+                !hasMockAccess() -> {
+                    if (sessionActive) stopSession()
+                    "Choose Pinpoint as the mock location app first"
+                }
+                !sessionActive -> "No active mock location to resume"
+                else -> {
+                    resumeSession()
+                    "OK"
+                }
+            }
+            Command.Stop -> {
+                stopSession()
+                "OK"
+            }
+            is Command.Run -> null
         }
-        return "OK"
     }
 }

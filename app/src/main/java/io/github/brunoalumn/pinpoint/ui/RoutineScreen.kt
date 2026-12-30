@@ -7,20 +7,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,6 +48,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -62,7 +65,13 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -201,19 +210,24 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.extra.paused,
-                        )
-                        Text(
-                            if (missingCount == 1) "Choose a place for 1 step to save"
-                            else "Choose a place for $missingCount steps to save",
-                            Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Row(
+                            Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.extra.paused,
+                            )
+                            Text(
+                                if (missingCount == 1) "Choose a place for 1 step to save"
+                                else "Choose a place for $missingCount steps to save",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (firstMissing >= 0) {
                             AccentTextButton("Pick next", {
                                 expandedIndex = firstMissing
@@ -262,6 +276,13 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
             }
         }
     }
+}
+
+/** Wraps expanded step place chip above reorder/delete buttons at large fonts or compact widths. */
+internal fun shouldWrapStepActions(availableWidthDp: Float, fontScale: Float): Boolean {
+    val safeWidth = if (availableWidthDp.isFinite()) availableWidthDp else 320f
+    val safeScale = if (fontScale.isFinite()) fontScale else 1f
+    return safeScale >= 1.35f || safeWidth < 280f
 }
 
 @Composable
@@ -313,6 +334,7 @@ private fun TimelineStepRow(
             Modifier
                 .padding(top = 14.dp, end = 10.dp)
                 .size(26.dp)
+                .clearAndSetSemantics {}
                 .clip(CircleShape)
                 .background(
                     when {
@@ -346,6 +368,7 @@ private fun TimelineStepRow(
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .semantics { stateDescription = "Step ${index + 1}, ${if (expanded) "Expanded" else "Collapsed"}" }
                     .clickable(role = Role.Button, onClickLabel = if (expanded) "Collapse step" else "Expand step", onClick = onToggleExpand)
                     .heightIn(min = 54.dp)
                     .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
@@ -363,7 +386,7 @@ private fun TimelineStepRow(
                         stepSummary(index, step, showStay),
                         style = MaterialTheme.typography.bodySmall.tabular,
                         color = if (missing) MaterialTheme.extra.paused else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -377,10 +400,8 @@ private fun TimelineStepRow(
             AnimatedVisibility(expanded, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
                 Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 12.dp)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    val fontScale = LocalDensity.current.fontScale
+                    val stepLead: @Composable () -> Unit = {
                         if (step.route == null) {
                             PinpointChip(
                                 label = if (missing) "Choose place" else "Change place",
@@ -395,25 +416,44 @@ private fun TimelineStepRow(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Spacer(Modifier.weight(1f))
-                        PlainIconButton(
-                            Icons.Rounded.ArrowUpward,
-                            "Move ${step.name} up",
-                            { onUp?.invoke() },
-                            enabled = onUp != null,
-                        )
-                        PlainIconButton(
-                            Icons.Rounded.ArrowDownward,
-                            "Move ${step.name} down",
-                            { onDown?.invoke() },
-                            enabled = onDown != null,
-                        )
-                        PlainIconButton(
-                            Icons.Rounded.DeleteOutline,
-                            "Remove ${step.name}",
-                            onRemove,
-                            tint = MaterialTheme.colorScheme.error,
-                        )
+                    }
+                    val stepControls: @Composable () -> Unit = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PlainIconButton(
+                                Icons.Rounded.ArrowUpward,
+                                "Move ${step.name} up",
+                                { onUp?.invoke() },
+                                enabled = onUp != null,
+                            )
+                            PlainIconButton(
+                                Icons.Rounded.ArrowDownward,
+                                "Move ${step.name} down",
+                                { onDown?.invoke() },
+                                enabled = onDown != null,
+                            )
+                            PlainIconButton(
+                                Icons.Rounded.DeleteOutline,
+                                "Remove ${step.name}",
+                                onRemove,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        if (shouldWrapStepActions(maxWidth.value, fontScale)) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                stepLead()
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    stepControls()
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                stepLead()
+                                Spacer(Modifier.weight(1f))
+                                stepControls()
+                            }
+                        }
                     }
                     if (index > 0 && step.route == null) {
                         Text(
@@ -423,7 +463,7 @@ private fun TimelineStepRow(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         FlowRow(
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth().selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -444,7 +484,7 @@ private fun TimelineStepRow(
                         checked = step.linger,
                         onCheckedChange = { on -> vm.changeStep(index) { it.copy(linger = on) } },
                         modifier = Modifier.padding(top = 4.dp),
-                        detail = "Wander around the building there",
+                        detail = "Wander around this spot (building or area)",
                         horizontalPadding = 0.dp,
                     )
                 }
@@ -472,21 +512,35 @@ private fun stepSummary(index: Int, step: Step, showStay: Boolean): String = lis
 private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
     val until = step.until
     var picking by remember { mutableStateOf(false) }
-    Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Segmented(
-            listOf(false to "Stay for", true to "Stay until"), until != null,
-            { fixed -> onChange { it.copy(until = if (fixed) it.until ?: (17 * 60) else null) } }, Modifier.weight(1f),
+    Segmented(
+        listOf(false to "Stay for", true to "Stay until"),
+        until != null,
+        { fixed -> onChange { it.copy(until = if (fixed) it.until ?: (17 * 60) else null) } },
+        Modifier.fillMaxWidth().padding(top = 12.dp),
+    )
+    if (until != null) {
+        SecondaryButton(
+            "Stay until ${Format.minuteOfDay(until)}",
+            { picking = true },
+            Modifier.fillMaxWidth().padding(top = 8.dp),
         )
-        if (until != null) {
-            SecondaryButton(Format.minuteOfDay(until), { picking = true }, Modifier.padding(start = 8.dp))
-        } else {
+    } else {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 8.dp).semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                Format.duration(step.minutes * 60.0), Modifier.padding(start = 12.dp, end = 4.dp),
-                style = MaterialTheme.typography.titleSmall.tabular, textAlign = TextAlign.End,
+                "Duration",
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                Format.duration(step.minutes * 60.0),
+                style = MaterialTheme.typography.titleSmall.tabular,
+                textAlign = TextAlign.End,
             )
         }
-    }
-    if (until == null) {
         val at = STAYS.indices.minBy { abs(STAYS[it] - step.minutes) }
         ThinSlider(at.toFloat(), { v -> onChange { it.copy(minutes = STAYS[v.roundToInt()]) } }, "Length of stay", range = 0f..STAYS.lastIndex.toFloat())
     }
@@ -497,6 +551,7 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
 private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = SectionCard(contentPadding = PaddingValues(14.dp)) {
     var picking by remember { mutableStateOf(false) }
     val on = schedule?.on == true
+    val wrapDays = LocalDensity.current.fontScale >= 1.35f
     PinpointSwitchRow(
         title = "Run on a schedule",
         checked = on,
@@ -509,31 +564,38 @@ private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = S
         horizontalPadding = 0.dp,
     )
     if (schedule != null && on) {
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Format.DAYS.forEachIndexed { i, day ->
-                val picked = i + 1 in schedule.days
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .border(
-                            1.dp,
-                            if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            MaterialTheme.shapes.small,
-                        )
-                        .toggleable(picked, role = Role.Checkbox) {
-                            onChange(schedule.copy(days = if (it) schedule.days + (i + 1) else schedule.days - (i + 1)))
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        day,
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        color = if (picked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        if (wrapDays) {
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Format.DAYS.forEachIndexed { i, day ->
+                    val picked = i + 1 in schedule.days
+                    ScheduleDayChip(
+                        label = day,
+                        fullDay = Format.FULL_DAYS[i],
+                        picked = picked,
+                        modifier = Modifier.widthIn(min = 52.dp).heightIn(min = 40.dp),
+                        horizontalPadding = 10.dp,
+                    ) { checked ->
+                        onChange(schedule.copy(days = if (checked) schedule.days + (i + 1) else schedule.days - (i + 1)))
+                    }
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Format.DAYS.forEachIndexed { i, day ->
+                    val picked = i + 1 in schedule.days
+                    ScheduleDayChip(
+                        label = day,
+                        fullDay = Format.FULL_DAYS[i],
+                        picked = picked,
+                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
+                        horizontalPadding = 2.dp,
+                    ) { checked ->
+                        onChange(schedule.copy(days = if (checked) schedule.days + (i + 1) else schedule.days - (i + 1)))
+                    }
                 }
             }
         }
@@ -542,16 +604,57 @@ private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = S
     }
 }
 
+@Composable
+private fun ScheduleDayChip(
+    label: String,
+    fullDay: String,
+    picked: Boolean,
+    modifier: Modifier,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    onToggle: (Boolean) -> Unit,
+) {
+    Box(
+        modifier
+            .clip(MaterialTheme.shapes.small)
+            .background(if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+            .border(
+                1.dp,
+                if (picked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                MaterialTheme.shapes.small,
+            )
+            .semantics { contentDescription = fullDay }
+            .toggleable(picked, role = Role.Checkbox, onValueChange = onToggle)
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            softWrap = false,
+            color = if (picked) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val state = rememberTimePickerState(minute / 60 % 24, minute % 60, is24Hour = true)
+    val compactHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         title = { Text(title, style = MaterialTheme.typography.titleLarge) },
-        text = { TimePicker(state) },
+        text = {
+            Box(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (compactHeight) TimeInput(state) else TimePicker(state)
+            }
+        },
         confirmButton = {
             AccentTextButton("Set", {
                 onPick(state.hour * 60 + state.minute)

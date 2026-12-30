@@ -3,6 +3,10 @@ package io.github.brunoalumn.pinpoint.net
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.TravelProfile
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -12,19 +16,25 @@ import java.io.IOException
 data class PlannedPath(val points: List<RoutePoint>, val snapped: Boolean)
 
 /** Road routing on public OSRM servers, with straight lines when they cannot be reached. */
-class RoutePlanner(private val fetch: suspend (String) -> String = { Http.get(it).decodeToString() }) {
+class RoutePlanner(
+    private val fetch: suspend (String) -> String = {
+        Http.get(it, timeoutMs = 15_000, maxBytes = MAX_RESPONSE_BYTES).decodeToString()
+    },
+) {
     // Undo, reverse and speed changes ask for routes that were just answered.
     private val answers = object : LinkedHashMap<String, List<RoutePoint>>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<String, List<RoutePoint>>) = size > 24
     }
 
     suspend fun plan(stops: List<RoutePoint>, profile: TravelProfile, snap: Boolean): PlannedPath {
-        if (stops.size < 2) return PlannedPath(stops, false)
-        if (!snap || stops.size > MAX_STOPS) return PlannedPath(straight(stops), false)
+        val valid = stops.filter { Geo.isValid(it.lat, it.lng) }
+        if (valid.size < 2) return PlannedPath(valid, false)
+        if (!snap || valid.size > MAX_STOPS) return PlannedPath(straight(valid), false)
         return try {
-            PlannedPath(snap(stops, profile), true)
+            PlannedPath(snap(valid, profile), true)
         } catch (_: IOException) {
-            PlannedPath(straight(stops), false)
+            currentCoroutineContext().ensureActive()
+            PlannedPath(straight(valid), false)
         }
     }
 
@@ -33,13 +43,17 @@ class RoutePlanner(private val fetch: suspend (String) -> String = { Http.get(it
         val url = "${server(profile)}/$coordinates?overview=full&geometries=geojson"
         synchronized(answers) { answers[url] }?.let { return it }
         val body = fetch(url)
-        val answer = try {
-            JSON.decodeFromString<Answer>(body)
-        } catch (e: SerializationException) {
-            throw IOException("Unexpected answer", e)
+        val line = withContext(Dispatchers.Default) {
+            val answer = try {
+                JSON.decodeFromString<Answer>(body)
+            } catch (e: SerializationException) {
+                throw IOException("Unexpected answer", e)
+            } catch (e: IllegalArgumentException) {
+                throw IOException("Unexpected answer", e)
+            }
+            answer.routes.firstOrNull()?.geometry?.coordinates.orEmpty()
+                .mapNotNull { c -> if (c.size >= 2 && Geo.isValid(c[1], c[0])) RoutePoint(c[1], c[0]) else null }
         }
-        val line = answer.routes.firstOrNull()?.geometry?.coordinates.orEmpty()
-            .mapNotNull { c -> if (c.size >= 2 && Geo.isValid(c[1], c[0])) RoutePoint(c[1], c[0]) else null }
         if (line.size < 2) throw IOException("No route")
         synchronized(answers) { answers[url] = line }
         return line
@@ -47,6 +61,7 @@ class RoutePlanner(private val fetch: suspend (String) -> String = { Http.get(it
 
     companion object {
         private const val MAX_STOPS = 100
+        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         private val JSON = Json { ignoreUnknownKeys = true }
 
         // The project-osrm.org demo server only knows car routes: it accepts foot and bike in
@@ -69,7 +84,7 @@ class RoutePlanner(private val fetch: suspend (String) -> String = { Http.get(it
     private class Answer(val routes: List<Route> = emptyList())
 
     @Serializable
-    private class Route(val geometry: Line)
+    private class Route(val geometry: Line? = null)
 
     @Serializable
     private class Line(val coordinates: List<List<Double>> = emptyList())

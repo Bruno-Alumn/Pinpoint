@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -58,6 +59,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
@@ -71,6 +76,13 @@ import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+private fun initialMockAvailable(vm: MainViewModel): Boolean =
+    vm.session.state.value.let { it.injecting && it.position != null }
+
+private fun currentMockPosition(vm: MainViewModel): LatLng? = vm.session.state.value.position
 
 @Composable
 fun SearchScreen(vm: MainViewModel) {
@@ -87,16 +99,28 @@ fun SearchScreen(vm: MainViewModel) {
         if (vm.query != field.text) field = TextFieldValue(vm.query, TextRange(vm.query.length))
     }
 
-    val mock by vm.session.state.collectAsStateWithLifecycle()
+    val mockAvailable by remember(vm) {
+        vm.session.state.map { it.injecting && it.position != null }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialMockAvailable(vm) })
     val picking = vm.picking
     // The screen may be closed, or choosing something else, by the time there is a fix.
     val pickReal = rememberWithReal(vm) { if (picking != null && vm.picking === picking) vm.show(null, it) }
 
     val typed = vm.typedLocation
     val link = CoordinateParser.firstUrl(vm.query)
+    val swapped = remember(vm.query, typed, link) {
+        if (typed == null && link == null) CoordinateParser.detectSwapped(vm.query) else null
+    }
     val matchingFavorites = remember(library.favorites, vm.query, typed, link) {
         if (vm.query.isNotBlank() && typed == null && link == null) {
             LibraryFilter.filterFavorites(library.favorites, vm.query)
+        } else {
+            emptyList()
+        }
+    }
+    val matchingRecent = remember(library.history, vm.query, matchingFavorites, typed, link, picking) {
+        if (vm.query.isNotBlank() && typed == null && link == null) {
+            filterSearchRecent(library.history, vm.query, matchingFavorites, picking != null)
         } else {
             emptyList()
         }
@@ -106,8 +130,10 @@ fun SearchScreen(vm: MainViewModel) {
         val state = vm.search
         when {
             typed != null -> vm.show(typed.label, typed.latLng)
+            swapped != null -> vm.show(null, swapped)
             link != null -> vm.openText(vm.query)
             matchingFavorites.isNotEmpty() -> matchingFavorites.first().let { vm.show(it.name, it.at) }
+            matchingRecent.isNotEmpty() -> vm.openHistory(matchingRecent.first())
             state is SearchState.Found && state.results.isNotEmpty() -> state.results.first().let { vm.show(it.name, it.at) }
             else -> keyboard.clearFocus()
         }
@@ -142,9 +168,10 @@ fun SearchScreen(vm: MainViewModel) {
         ) {
             Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", vm::closeScreen)
+                val searchHint = vm.picking?.hint ?: "Place, coordinates or map link"
                 Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
                     if (field.text.isEmpty()) Text(
-                        vm.picking?.hint ?: "Place, coordinates or map link",
+                        searchHint,
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -157,7 +184,7 @@ fun SearchScreen(vm: MainViewModel) {
                             field = it
                             if (changed) vm.onQuery(it.text)
                         },
-                        Modifier.fillMaxWidth().focusRequester(focus),
+                        Modifier.fillMaxWidth().focusRequester(focus).semantics { contentDescription = searchHint },
                         textStyle = MaterialTheme.typography.bodyLarge.tabular.copy(color = MaterialTheme.colorScheme.onSurface),
                         singleLine = true,
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
@@ -178,6 +205,7 @@ fun SearchScreen(vm: MainViewModel) {
                         onClick = pasteFromClipboard,
                         modifier = Modifier.padding(end = 4.dp),
                         icon = Icons.Rounded.ContentPaste,
+                        horizontalPadding = 10.dp,
                     )
                 }
             }
@@ -210,18 +238,17 @@ fun SearchScreen(vm: MainViewModel) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             PinpointChip(
-                                label = if (vm.locating) "Finding…" else if (mock.injecting) "Real" else "Current",
+                                label = if (vm.locating) "Finding…" else if (mockAvailable) "Real" else "Current",
                                 selected = vm.locating,
                                 onClick = pickReal,
                                 icon = Icons.Rounded.MyLocation,
                                 accent = MaterialTheme.extra.real,
                             )
-                            val at = mock.position
-                            if (mock.injecting && at != null) {
+                            if (mockAvailable) {
                                 PinpointChip(
                                     label = "Mock",
                                     selected = false,
-                                    onClick = { vm.show(null, at) },
+                                    onClick = { currentMockPosition(vm)?.let { vm.show(null, it) } },
                                     icon = Icons.Rounded.NearMe,
                                     accent = MaterialTheme.extra.simulated,
                                 )
@@ -269,20 +296,51 @@ fun SearchScreen(vm: MainViewModel) {
                     }
                 }
                 else -> {
+                    if (swapped != null) item {
+                        ListRow(
+                            icon = Icons.Rounded.SwapHoriz,
+                            title = "Swap to ${Format.coordinates(swapped)}?",
+                            detail = "Latitude and longitude looked reversed",
+                            onClick = { vm.show(null, swapped) },
+                            tint = MaterialTheme.colorScheme.primary,
+                            clickLabel = "Show swapped coordinates on map",
+                        )
+                    }
                     if (matchingFavorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
                         items(matchingFavorites, key = { "mf" + it.id }) {
                             PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true, tags = it.tags)
                         }
                     }
+                    if (matchingRecent.isNotEmpty()) {
+                        item { SectionLabel("Recent") }
+                        items(matchingRecent, key = { "mr" + it.id }) { entry ->
+                            val route = entry.route
+                            ListRow(
+                                if (route == null) Icons.Rounded.History else Icons.Rounded.Route,
+                                entry.name,
+                                if (route == null) Format.coordinates(entry.at) else "Route",
+                                { vm.openHistory(entry) },
+                            ) {
+                                if (vm.picking == null) PlainIconButton(
+                                    if (route == null) Icons.Rounded.NearMe else Icons.Rounded.PlayArrow,
+                                    if (route == null) "Teleport to ${entry.name}" else "Play ${entry.name}",
+                                    { vm.replay(entry) }, tint = MaterialTheme.colorScheme.secondary,
+                                )
+                            }
+                        }
+                    }
+                    val hasLocalMatches = matchingFavorites.isNotEmpty() || matchingRecent.isNotEmpty() || swapped != null
                     when (val state = vm.search) {
-                        SearchState.Loading -> if (matchingFavorites.isEmpty()) item {
+                        SearchState.Loading -> if (!hasLocalMatches) item {
                             LoadingRowsSkeleton(count = 3, modifier = Modifier.padding(top = 4.dp))
                         }
                         is SearchState.Found -> {
-                            if (state.results.isEmpty() && matchingFavorites.isEmpty()) item {
-                                EmptyState(Icons.Rounded.SearchOff, "No places found", "Check the spelling, or try the city name on its own.")
-                            } else if (state.results.isNotEmpty() && matchingFavorites.isNotEmpty()) {
+                            if (state.results.isEmpty() && !hasLocalMatches) item {
+                                Box(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+                                    EmptyState(Icons.Rounded.SearchOff, "No places found", "Check the spelling, or try the city name on its own.")
+                                }
+                            } else if (state.results.isNotEmpty() && hasLocalMatches) {
                                 item { SectionLabel("Places") }
                             }
                             itemsIndexed(
@@ -291,16 +349,18 @@ fun SearchScreen(vm: MainViewModel) {
                             ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm) }
                         }
                         SearchState.Offline -> item {
-                            if (matchingFavorites.isEmpty()) {
-                                EmptyState(
-                                    Icons.Rounded.CloudOff,
-                                    "Search needs a connection",
-                                    "Coordinates, favorites and history work offline.",
-                                    action = { SecondaryButton("Try again", vm::retrySearch) },
-                                )
-                            } else {
-                                SectionLabel("Online search unavailable")
-                                SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                            Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+                                if (!hasLocalMatches) {
+                                    EmptyState(
+                                        Icons.Rounded.CloudOff,
+                                        "Search needs a connection",
+                                        "Coordinates, favorites and history work offline.",
+                                        action = { SecondaryButton("Try again", vm::retrySearch) },
+                                    )
+                                } else {
+                                    SectionLabel("Online search unavailable")
+                                    SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
+                                }
                             }
                         }
                         else -> Unit

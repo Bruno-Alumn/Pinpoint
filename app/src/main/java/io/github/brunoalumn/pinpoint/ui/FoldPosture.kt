@@ -30,21 +30,40 @@ data class FoldPosture(
         return top >= 220.dp && maxHeight - bottom >= 200.dp
     }
 
+    /** Width of the start-side page up to the vertical hinge (respecting RTL layout direction), or null when flat. */
+    fun startHingeEdge(maxWidth: Dp, rtl: Boolean = false): Dp? {
+        if (!rtl) return verticalLeft
+        val right = verticalRight ?: return null
+        return (maxWidth - right).coerceAtLeast(0.dp)
+    }
+
+    /** Distance from the start edge of the window to the far side of the vertical hinge crease. */
+    fun startPaneClearance(maxWidth: Dp, rtl: Boolean = false): Dp? {
+        if (!rtl) return verticalRight ?: verticalLeft
+        val left = verticalLeft ?: return null
+        return (maxWidth - left).coerceAtLeast(0.dp)
+    }
+
     companion object {
         val Flat = FoldPosture()
     }
 }
 
 /**
- * Start X coordinate of the unobstructed right-hand map viewport on wide layouts.
- * In book mode, clears the entire hinge crease (using [FoldPosture.verticalRight]); on flat
- * unfolded foldables and tablets, clears the docked left rail and its outer margins.
+ * Start-side inset clearing the docked rail (and vertical hinge crease in book mode) so the
+ * unobstructed map viewport and snackbars stay clear of panels in both LTR and RTL.
  */
-internal fun rightPaneStart(maxWidth: Dp, startInset: Dp, fold: FoldPosture = FoldPosture.Flat): Dp {
+internal fun rightPaneStart(
+    maxWidth: Dp,
+    startInset: Dp,
+    fold: FoldPosture = FoldPosture.Flat,
+    rtl: Boolean = false,
+): Dp {
     if (fold.hasBookSplit(maxWidth)) {
-        return fold.verticalRight ?: fold.verticalLeft ?: (sidePaneWidth(maxWidth) + startInset + 24.dp)
+        return fold.startPaneClearance(maxWidth, rtl)
+            ?: (sidePaneWidth(maxWidth) + startInset + 24.dp)
     }
-    return sidePaneWidth(maxWidth, fold.verticalLeft) + startInset + 24.dp
+    return sidePaneWidth(maxWidth, fold.startHingeEdge(maxWidth, rtl)) + startInset + 24.dp
 }
 
 /**
@@ -86,4 +105,34 @@ internal fun mapBottomInset(
         return maxOf(maxHeight - upperBottom, panelHeight + bottomInset + 12.dp)
     }
     return panelHeight + bottomInset + 12.dp
+}
+
+/**
+ * Bottom padding for the right-edge map controls capsule so it clears the bottom dock on flat
+ * phones and stays inside the upper screen above the horizontal crease in tabletop posture.
+ */
+internal fun mapControlsBottomPadding(
+    maxWidth: Dp,
+    maxHeight: Dp,
+    bottomInset: Dp,
+    panelHeight: Dp,
+    fold: FoldPosture = FoldPosture.Flat,
+): Dp {
+    if (isWideLayout(maxWidth)) return bottomInset + 16.dp
+    return mapBottomInset(maxWidth, maxHeight, bottomInset, panelHeight, fold) + 8.dp
+}
+
+/**
+ * Bottom padding for map attribution credits so they remain visible above the bottom dock on
+ * flat phones and clear of the horizontal crease in tabletop posture.
+ */
+internal fun mapCreditsBottomPadding(
+    maxWidth: Dp,
+    maxHeight: Dp,
+    bottomInset: Dp,
+    panelHeight: Dp,
+    fold: FoldPosture = FoldPosture.Flat,
+): Dp {
+    if (isWideLayout(maxWidth)) return bottomInset + 8.dp
+    return mapBottomInset(maxWidth, maxHeight, bottomInset, panelHeight, fold) + 4.dp
 }

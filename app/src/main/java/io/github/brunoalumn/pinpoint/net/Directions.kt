@@ -11,6 +11,8 @@ import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.TravelProfile
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
@@ -52,7 +54,11 @@ class Suggestion(
  * Suggested routes between two or more places. Streets come from the same OSRM servers as road snapping,
  * public transport from Transitous, which gathers the open timetables of agencies worldwide.
  */
-class Directions(private val fetch: suspend (String) -> String = { Http.get(it, timeoutMs = 20_000).decodeToString() }) {
+class Directions(
+    private val fetch: suspend (String) -> String = {
+        Http.get(it, timeoutMs = 20_000, maxBytes = MAX_RESPONSE_BYTES).decodeToString()
+    },
+) {
 
     /** Best first, or empty when there is no way. Throws [IOException] when offline. */
     suspend fun suggest(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long? = null): List<Suggestion> =
@@ -60,14 +66,15 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
 
     /** Best first across an ordered list of stops (origin, optional intermediate stops, destination). */
     suspend fun suggest(waypoints: List<LatLng>, mode: DirectionsMode, departAt: Long? = null): List<Suggestion> {
-        if (waypoints.size < 2) return emptyList()
-        val stops = if (waypoints.size == 2) {
-            waypoints
+        val valid = waypoints.filter { Geo.isValid(it.lat, it.lng) }
+        if (valid.size < 2) return emptyList()
+        val stops = if (valid.size == 2) {
+            valid
         } else {
             val deduped = buildList {
-                for (p in waypoints) if (isEmpty() || Geo.distance(last(), p) >= 1.0) add(p)
+                for (p in valid) if (isEmpty() || Geo.distance(last(), p) >= 1.0) add(p)
             }
-            if (deduped.size >= 2) deduped else listOf(waypoints.first(), waypoints.last())
+            if (deduped.size >= 2) deduped else listOf(valid.first(), valid.last())
         }
         if (mode == DirectionsMode.TRANSIT) {
             return if (stops.size == 2) {
@@ -93,6 +100,8 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
                 throw IOException("Unexpected answer", e)
             } catch (e: DateTimeException) {
                 throw IOException("Unexpected answer", e)
+            } catch (e: IllegalArgumentException) {
+                throw IOException("Unexpected answer", e)
             }
         }
     }
@@ -102,7 +111,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         val body = try {
             fetch(url)
         } catch (e: HttpStatusException) {
-            if (e.code == 400) return emptyList() else throw e
+            if (e.code == 400 || e.code == 422) return emptyList() else throw e
         }
         return withContext(Dispatchers.Default) {
             try {
@@ -110,6 +119,8 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
             } catch (e: SerializationException) {
                 throw IOException("Unexpected answer", e)
             } catch (e: DateTimeException) {
+                throw IOException("Unexpected answer", e)
+            } catch (e: IllegalArgumentException) {
                 throw IOException("Unexpected answer", e)
             }
         }
@@ -128,10 +139,11 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         var nextDepartMs = departAt
         var minStartEpochSec: Long? = null
         for ((from, to) in pairs) {
+            currentCoroutineContext().ensureActive()
             val body = try {
                 fetch(transitUrl(from, to, nextDepartMs))
             } catch (e: HttpStatusException) {
-                if (e.code == 400) return emptyList() else throw e
+                if (e.code == 400 || e.code == 422) return emptyList() else throw e
             }
             val best = withContext(Dispatchers.Default) {
                 try {
@@ -139,6 +151,8 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
                 } catch (e: SerializationException) {
                     throw IOException("Unexpected answer", e)
                 } catch (e: DateTimeException) {
+                    throw IOException("Unexpected answer", e)
+                } catch (e: IllegalArgumentException) {
                     throw IOException("Unexpected answer", e)
                 }
             } ?: return emptyList()
@@ -153,13 +167,22 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
                 listOfNotNull(stitchTransit(chosen))
             } catch (e: DateTimeException) {
                 throw IOException("Unexpected answer", e)
+            } catch (e: IllegalArgumentException) {
+                throw IOException("Unexpected answer", e)
             }
         }
     }
 
-    private fun transitUrl(from: LatLng, to: LatLng, departAt: Long?): String =
-        "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}" +
-            departAt?.let { "&time=${Instant.ofEpochSecond(it / 1000)}" }.orEmpty()
+    private fun transitUrl(from: LatLng, to: LatLng, departAt: Long?): String {
+        val timePart = departAt?.let {
+            try {
+                "&time=${Instant.ofEpochSecond(it / 1000)}"
+            } catch (_: DateTimeException) {
+                ""
+            }
+        }.orEmpty()
+        return "$TRANSIT?fromPlace=${from.lat},${from.lng}&toPlace=${to.lat},${to.lng}$timePart"
+    }
 
     private fun pickEarliestLeg(body: String, minStartEpochSec: Long?): Itinerary? {
         val candidates = JSON.decodeFromString<TransitAnswer>(body).itineraries.mapNotNull { itinerary ->
@@ -174,6 +197,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
             } catch (_: DateTimeException) {
                 return@mapNotNull null
             }
+            if (endSec < startSec) return@mapNotNull null
             if (minStartEpochSec != null && startSec < minStartEpochSec - 60) return@mapNotNull null
             val hasRide = itinerary.legs.any { MODES[it.mode]?.isRide == true }
             Triple(itinerary, endSec, hasRide)
@@ -196,11 +220,13 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
             else -> TravelMode.DRIVE
         }
         return JSON.decodeFromString<RoadAnswer>(body).routes.mapNotNull { route ->
-            val points = route.geometry.coordinates.mapNotNull(::point)
+            val points = route.geometry?.coordinates.orEmpty().mapNotNull(::point)
+            if (points.size < 2) return@mapNotNull null
             val junctions = route.legs.flatMap { it.steps }.flatMap { it.intersections }
                 .filter { it.bearings.size >= 4 }.mapNotNullTo(HashSet()) { point(it.location) }
+            val speeds = route.legs.flatMap { it.annotation.speed }.map { sanitizeRoadSpeed(it, travel.cruise) }
             val planned = TripBuilder().apply {
-                road(travel, points, route.legs.flatMap { it.annotation.speed }, junctions)
+                road(travel, points, speeds, junctions)
             }.build() ?: return@mapNotNull null
             val summary = route.legs.map { it.summary }.filter { it.isNotBlank() }.distinct().take(2).joinToString(" · ")
             Suggestion(mode, planned, summary)
@@ -210,7 +236,15 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
     private fun point(c: List<Double>) = if (c.size >= 2 && Geo.isValid(c[1], c[0])) RoutePoint(c[1], c[0]) else null
 
     private fun transit(body: String): List<Suggestion> = JSON.decodeFromString<TransitAnswer>(body).itineraries
-        .mapNotNull(::journey)
+        .mapNotNull { itinerary ->
+            try {
+                journey(itinerary)
+            } catch (_: DateTimeException) {
+                null
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
         .distinctBy { s -> s.departs to s.planned.trip.legs.map { it.vehicle } }
         .take(4)
 
@@ -223,31 +257,52 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         val start = Instant.parse(firstItinerary.startTime)
         fun seconds(time: String) = (Instant.parse(time).epochSecond - start.epochSecond).toDouble()
         val builder = TripBuilder()
+        var lastLegEnd = 0.0
         for (itinerary in itineraries) {
             for (leg in itinerary.legs) {
                 // A journey with a leg Pinpoint cannot travel, such as a flight, is left out.
                 val mode = MODES[leg.mode] ?: return null
-                val line = decode(leg.legGeometry.points, leg.legGeometry.precision).ifEmpty {
+                val geom = leg.legGeometry
+                val decodedLine = if (geom != null) decode(geom.points, geom.precision) else emptyList()
+                val line = decodedLine.ifEmpty {
                     listOfNotNull(
                         leg.from.point.takeIf { Geo.isValid(it.lat, it.lng) },
                         leg.to.point.takeIf { Geo.isValid(it.lat, it.lng) },
                     )
                 }
                 if (line.size < 2) continue
-                val departs = seconds(leg.startTime)
-                val arrives = seconds(leg.endTime)
+                val rawDeparts = seconds(leg.startTime)
+                val rawArrives = seconds(leg.endTime)
+                val departs = maxOf(rawDeparts, lastLegEnd)
+                val arrives = maxOf(rawArrives, departs)
+                lastLegEnd = arrives
                 if (mode == TravelMode.WALK) {
                     builder.walk(line, departs, arrives)
                     continue
                 }
-                val calls = leg.intermediateStops.orEmpty().map {
-                    val arrival = seconds(it.arrival ?: it.departure ?: return null)
-                    Call(it.point.latLng, arrival, it.departure?.let(::seconds) ?: arrival)
+                val calls = leg.intermediateStops.orEmpty().mapNotNull { stop ->
+                    if (!Geo.isValid(stop.lat, stop.lon)) return@mapNotNull null
+                    val arrivalTime = stop.arrival ?: stop.departure ?: return@mapNotNull null
+                    val rawArrival = try {
+                        seconds(arrivalTime)
+                    } catch (_: DateTimeException) {
+                        return@mapNotNull null
+                    }
+                    val arrival = rawArrival.coerceIn(departs, arrives)
+                    val rawDeparture = stop.departure?.let {
+                        try {
+                            seconds(it)
+                        } catch (_: DateTimeException) {
+                            null
+                        }
+                    } ?: arrival
+                    val departure = rawDeparture.coerceIn(arrival, arrives)
+                    Call(stop.point.latLng, arrival, departure)
                 }
                 val template = TripLeg(
                     mode, 0, 0,
                     line = leg.displayName ?: leg.routeShortName, towards = leg.headsign, board = leg.from.name, alight = leg.to.name,
-                    stops = calls.size + 1, color = leg.routeColor?.toIntOrNull(16), departs = clock(leg.startTime, leg.from.tz),
+                    stops = calls.size + 1, color = parseRgbHex(leg.routeColor), departs = clock(leg.startTime, leg.from.tz),
                 )
                 builder.ride(template, line, departs, arrives, calls)
             }
@@ -271,8 +326,21 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
 
     companion object {
         private const val TRANSIT = "https://api.transitous.org/api/v5/plan"
+        internal const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        internal const val MAX_POLYLINE_POINTS = 100_000
+        internal const val MIN_ROAD_SPEED_MPS = 0.2
+        internal const val MAX_ROAD_SPEED_MPS = 80.0
         private val CLOCK = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         private val JSON = Json { ignoreUnknownKeys = true; coerceInputValues = true }
+
+        internal fun sanitizeRoadSpeed(rawMps: Double, fallbackMps: Double): Double =
+            if (rawMps.isFinite() && rawMps in MIN_ROAD_SPEED_MPS..MAX_ROAD_SPEED_MPS) rawMps else fallbackMps
+
+        internal fun parseRgbHex(raw: String?): Int? {
+            val hex = raw?.trim()?.removePrefix("#") ?: return null
+            if (hex.length != 6 || hex.any { it !in '0'..'9' && it !in 'a'..'f' && it !in 'A'..'F' }) return null
+            return hex.toIntOrNull(16)?.takeIf { it in 0..0xFFFFFF }
+        }
 
         private val MODES = mapOf(
             "WALK" to TravelMode.WALK, "BUS" to TravelMode.BUS, "COACH" to TravelMode.BUS, "TRAM" to TravelMode.TRAM,
@@ -303,7 +371,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
             }
             var lat = 0L
             var lng = 0L
-            while (i < text.length) {
+            while (i < text.length && out.size < MAX_POLYLINE_POINTS) {
                 val dLat = next() ?: break
                 val dLng = next() ?: break
                 lat += dLat
@@ -317,7 +385,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
     }
 
     @Serializable private class RoadAnswer(val routes: List<Road> = emptyList())
-    @Serializable private class Road(val geometry: Line, val legs: List<RoadLeg> = emptyList())
+    @Serializable private class Road(val geometry: Line? = null, val legs: List<RoadLeg> = emptyList())
     @Serializable private class Line(val coordinates: List<List<Double>> = emptyList())
     @Serializable private class RoadLeg(val summary: String = "", val steps: List<Step> = emptyList(), val annotation: Annotation = Annotation())
     @Serializable private class Annotation(val speed: List<Double> = emptyList())
@@ -337,7 +405,7 @@ class Directions(private val fetch: suspend (String) -> String = { Http.get(it, 
         val routeShortName: String? = null,
         val displayName: String? = null,
         val intermediateStops: List<Stop>? = null,
-        val legGeometry: Encoded,
+        val legGeometry: Encoded? = null,
     )
     @Serializable private class Stop(
         val name: String = "", val lat: Double, val lon: Double, val tz: String? = null,

@@ -2,8 +2,11 @@ package io.github.brunoalumn.pinpoint.auto
 
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.TravelMode
+import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.TripBuilder
+import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.Place
@@ -268,5 +271,27 @@ class RoutineTemplatesAndPreviewTest {
         assertTrue(transitMeters > 5_000.0)
         val rawMovingSeconds = transitMeters / (22.0 / 3.6)
         assertTrue(transitSeconds >= rawMovingSeconds + 299.0)
+    }
+
+    @Test
+    fun dryRunPreviewSurvivesNaNRouteCoordinatesAndDstFallbackOverlap() {
+        val corruptPath = listOf(RoutePoint(Double.NaN, -1.98), RoutePoint(43.3183, -1.9812))
+        val corruptTrip = Trip(listOf(TripLeg(TravelMode.WALK, 0, 1)), listOf(1.35))
+        val corruptRoute = SavedRoute("bad", "Corrupt", path = corruptPath, trip = corruptTrip, realistic = true)
+        val startMs = ZonedDateTime.of(2026, 10, 25, 2, 15, 0, 0, zone).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
+        val routine = Routine(
+            name = "DST + Corrupt",
+            steps = listOf(
+                Step(route = corruptRoute, until = 2 * 60 + 45),
+                Step(place = work, by = Travel.TELEPORT),
+            ),
+            atEnd = AtEnd.STAY,
+        )
+
+        val timeline = RoutinePreview.simulate(routine, startMs, zone)
+        assertEquals(2, timeline.steps.size)
+        assertEquals(0.0, timeline.steps[0].travelSeconds, 0.0)
+        assertFalse(timeline.steps[0].lateForUntil)
+        assertEquals(30.0 * 60.0, timeline.steps[0].staySeconds, 1e-6)
     }
 }
