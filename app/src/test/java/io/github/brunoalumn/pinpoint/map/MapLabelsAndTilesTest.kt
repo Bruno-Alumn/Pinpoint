@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.map
 
+import android.graphics.Bitmap
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
@@ -262,6 +263,50 @@ class MapLabelsAndTilesTest {
             runCurrent()
             assertEquals(2, attempts404.get())
             assertEquals(2, attemptsOffline.get())
+        } finally {
+            loader.clearCache()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun onlyPartsOfTheMapThatCannotBeShownCountAsOffline() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var now = 1_000L
+        val cache = DiskTileCache(tempFolder.newFolder("tiles-stale"), maxBytes = 4L * 1024 * 1024, clock = { now })
+        val old = TileKey(TileSource.IMAGERY, 14, 10, 20)
+        val absent = TileKey(TileSource.IMAGERY, 14, 11, 20)
+        cache.put(old.path, byteArrayOf(1))
+        now += TileLoader.FRESH_MS + 1
+        var failure: () -> Exception = { IOException("offline") }
+        var fetches = 0
+        // The Android stubs of unit tests have no way to make one.
+        val picture = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }
+            .get(null).let { it.javaClass.getMethod("allocateInstance", Class::class.java).invoke(it, Bitmap::class.java) as Bitmap }
+        val loader = TileLoader(
+            disk = cache,
+            mainDispatcher = dispatcher,
+            diskWork = dispatcher,
+            netWork = dispatcher,
+            fetchBytes = { fetches++; throw failure() },
+            decodeBitmap = { picture },
+        )
+        try {
+            for (kind in listOf<() -> Exception>({ IOException("offline") }, { HttpStatusException(503) })) {
+                failure = kind
+                fetches = 0
+                val before = loader.arrivals
+                loader.want(listOf(old))
+                runCurrent()
+                assertEquals("the old one is shown", before + 1, loader.arrivals)
+                assertEquals("and a newer one asked for", 1, fetches)
+                assertFalse("nothing is missing", loader.offline)
+                loader.want(listOf(old, absent))
+                runCurrent()
+                assertTrue("a part is missing", loader.offline)
+                loader.want(emptyList())
+                assertFalse(loader.offline)
+            }
         } finally {
             loader.clearCache()
         }
@@ -729,5 +774,13 @@ class MapLabelsAndTilesTest {
         withContext(clock) { framesFor(192, { now }) {} }
         assertEquals(listOf(16L, 32L, 548L), drawn)
         assertTrue("one frame shows the end of the fade", drawn.last() >= 192)
+    }
+
+    @Test
+    fun theTilesOnScreenAlwaysFitInMemory() {
+        // A phone that gives apps 48 MB, with satellite pictures and names filling the screen.
+        assertEquals(64 * 257, TileLoader.memoryKb(budgetKb = 9_830, wantedKb = 64L * 257))
+        assertEquals(51_200, TileLoader.memoryKb(budgetKb = 51_200, wantedKb = 64L * 257))
+        assertEquals("bounded all the same", 160 * 1024, TileLoader.memoryKb(budgetKb = 9_830, wantedKb = 5_000L * 1_025))
     }
 }

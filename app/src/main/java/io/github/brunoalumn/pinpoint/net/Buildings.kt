@@ -25,10 +25,18 @@ class Buildings(
     /** The building at [p], or the closest one a few steps away. Null if there is none. Throws [IOException] when no server answers. */
     suspend fun at(p: LatLng): Building? {
         if (!Geo.isValid(p.lat, p.lng)) return null
-        val near = "around:$REACH_M,${p.lat},${p.lng}"
-        val query = "[out:json][timeout:10];(way($near)[building];relation($near)[building];);out tags geom 60;"
-        val found = ask("data=${Http.encode(query)}")
-        return withContext(Dispatchers.Default) {
+        // The servers measure to the walls, so in the middle of a large hall nothing seems to be near.
+        return closest(around(p, REACH_M, 60), p) ?: closest(around(p, WIDE_REACH_M, 400), p)
+    }
+
+    private suspend fun around(p: LatLng, meters: Int, limit: Int): List<Element> {
+        val near = "around:$meters,${p.lat},${p.lng}"
+        val query = "[out:json][timeout:10];(way($near)[building];relation($near)[building];);out tags geom $limit;"
+        return ask("data=${Http.encode(query)}")
+    }
+
+    private suspend fun closest(found: List<Element>, p: LatLng): Building? =
+        withContext(Dispatchers.Default) {
             found.filter { it.tags["building"] !in listOf("roof", "no") }
                 .flatMap { e -> e.outlines().map { Building(it, e.tags["name"], lively(e.tags)) } }
                 .filter { b -> Linger.area(b.outline).let { it.isFinite() && it >= 15 } }
@@ -37,18 +45,26 @@ class Buildings(
                 // Where several cover the spot, such as a shop inside a mall, the smallest fits best.
                 .minWithOrNull(compareBy({ it.second }, { Linger.area(it.first.outline) }))?.first
         }
-    }
+
+    /** The server that answered last, to be asked first the next time. */
+    @Volatile private var answering = 0
 
     /** These servers are run by volunteers and often busy, so a second one stands by. */
     private suspend fun ask(query: String): List<Element> {
         var problem: IOException? = null
-        for (server in SERVERS) {
+        val from = answering
+        for (i in SERVERS.indices) {
+            val at = (from + i) % SERVERS.size
+            val server = SERVERS[at]
             currentCoroutineContext().ensureActive()
             try {
                 val raw = fetch("$server?$query")
                 val answer = withContext(Dispatchers.Default) { JSON.decodeFromString<Answer>(raw) }
                 // Out of time or memory still counts as a success to the web server.
-                if (!answer.remark.contains("error", ignoreCase = true)) return answer.elements
+                if (!answer.remark.contains("error", ignoreCase = true)) {
+                    answering = at
+                    return answer.elements
+                }
                 problem = IOException(answer.remark)
             } catch (e: UnknownHostException) {
                 // No DNS / offline: fail fast instead of stalling across every mirror.
@@ -84,6 +100,8 @@ class Buildings(
         // overpass-api.de is two machines behind one name. Asked one by one, either may be down.
         val SERVERS = listOf("z.overpass-api.de", "lz4.overpass-api.de", "overpass.private.coffee").map { "https://$it/api/interpreter" }
         const val REACH_M = 30
+        /** Enough for the middle of airport terminals and exhibition halls. */
+        const val WIDE_REACH_M = 200
         const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         val JSON = Json { ignoreUnknownKeys = true }
     }

@@ -138,8 +138,8 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     val mock by remember(vm) {
         vm.session.state.map(LibraryMockState::from).distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = remember(vm) { initialLibraryMock(vm) })
-    var renaming by remember { mutableStateOf<SavedRoute?>(null) }
-    var previewingRoutine by remember { mutableStateOf<Routine?>(null) }
+    var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var previewingId by rememberSaveable { mutableStateOf<String?>(null) }
     var filterQuery by rememberSaveable { mutableStateOf("") }
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var untaggedOnly by rememberSaveable { mutableStateOf(false) }
@@ -374,7 +374,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             }
                             PlainIconButton(Icons.Rounded.PlayArrow, "Play ${route.name}", { vm.openRoute(route, play = true) }, tint = MaterialTheme.colorScheme.secondary)
                             RowMenu(route.name) { close ->
-                                MenuItem("Rename", Icons.Rounded.Edit) { close(); renaming = route }
+                                MenuItem("Rename", Icons.Rounded.Edit) { close(); renamingId = route.id }
                                 MenuItem("Export GPX", Icons.Rounded.SaveAlt) { close(); export(route) }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeRoute(route.id) }
                             }
@@ -416,7 +416,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             }
                             RowMenu(r.name) { close ->
                                 MenuItem("Edit", Icons.Rounded.Edit) { close(); vm.editRoutine(r) }
-                                MenuItem("Preview timeline", Icons.Rounded.Schedule) { close(); previewingRoutine = r }
+                                MenuItem("Preview timeline", Icons.Rounded.Schedule) { close(); previewingId = r.id }
                                 MenuItem("Duplicate", Icons.Rounded.ContentCopy) { close(); vm.duplicateRoutine(r.id) }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeRoutine(r.id) }
                             }
@@ -473,20 +473,20 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
         }
     }
 
-    renaming?.let { route ->
-        NameDialog("Rename route", route.name, { renaming = null }) { name, _ -> vm.store.renameRoute(route.id, name) }
+    library.routes.firstOrNull { it.id == renamingId }?.let { route ->
+        NameDialog("Rename route", route.name, { renamingId = null }) { name, _ -> vm.store.renameRoute(route.id, name) }
     }
-    previewingRoutine?.let { r ->
+    library.routines.firstOrNull { it.id == previewingId }?.let { r ->
         RoutinePreviewSheet(
             routine = r,
             units = units,
-            onDismiss = { previewingRoutine = null },
+            onDismiss = { previewingId = null },
             onEdit = {
-                previewingRoutine = null
+                previewingId = null
                 vm.editRoutine(r)
             },
             onRun = {
-                previewingRoutine = null
+                previewingId = null
                 vm.startRoutine(r)
             },
         )
@@ -565,8 +565,8 @@ private fun RowMenu(name: String, items: @Composable (close: () -> Unit) -> Unit
 private const val FILTER_FROM = 8
 
 private fun describe(r: Routine, is24Hour: Boolean): String {
-    val schedule = r.schedule?.takeIf { it.on }?.let { Format.schedule(it, is24Hour) }
-    return listOfNotNull(schedule, if (r.steps.size == 1) "1 step" else "${r.steps.size} steps").joinToString("  ·  ")
+    r.schedule?.takeIf { it.on }?.let { return Format.schedule(it, is24Hour) }
+    return if (r.steps.size == 1) "1 step" else "${r.steps.size} steps"
 }
 
 /** Memoizes [Geo.length] per saved route ID & path identity so LazyColumn scrolling skips repeated O(N) scans. */

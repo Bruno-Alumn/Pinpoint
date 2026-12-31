@@ -235,6 +235,7 @@ class UiStateBundleTest {
             SavedUiState(
                 screen = Screen.ROUTINE,
                 routine = routineDraft,
+                routineEdited = true,
                 editingFavoriteId = "fav-99",
                 layersSheetOpen = true,
                 offlineDetail = OfflineDetail.MAX,
@@ -246,6 +247,7 @@ class UiStateBundleTest {
         assertTrue("Expected compact routine JSON (< 2 KB), got ${rawJson.length} chars", rawJson.length < 2_048)
 
         val restored = requireNotNull(UiStateBundle.restore(handle))
+        assertTrue(restored.routineEdited)
         assertEquals(Screen.ROUTINE, restored.screen)
         assertEquals("fav-99", restored.editingFavoriteId)
         assertTrue(restored.layersSheetOpen)

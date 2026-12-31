@@ -289,6 +289,11 @@ object OfflineRegionPlanner {
         )
     }
 
+    /** The disk cache keys of all [regions] together. */
+    fun tilePaths(regions: List<OfflineRegion>): Set<String> = regions.flatMapTo(HashSet()) { region ->
+        plan(region.bounds, region.layer, region.detail, cache = null).tiles.map { it.path }
+    }
+
     /** Returns the disk cache keys belonging exclusively to [region] and not covered by [remaining]. */
     fun uniqueTilePaths(region: OfflineRegion, remaining: List<OfflineRegion>): Set<String> {
         val target = plan(region.bounds, region.layer, region.detail, cache = null).tiles.mapTo(HashSet()) { it.path }
@@ -447,111 +452,113 @@ class OfflineTileDownloader(
         }
 
         return try {
-            withContext(dispatcher) {
-                val workerCount = min(concurrency.coerceAtLeast(1), tiles.size)
-                val cursor = AtomicInteger(0)
-                try {
-                    coroutineScope {
-                        repeat(workerCount) {
-                            launch {
-                                while (true) {
-                                    coroutineContext.ensureActive()
-                                    if (abortedOffline.get()) break
-                                    val index = cursor.getAndIncrement()
-                                    if (index >= tiles.size) break
-                                    val tile = tiles[index]
-                                    // Used now, or the new tiles would push out the rest of the same area.
-                                    val age = disk.touch(tile.path)
-                                    if (age != null && age < OfflineMapCache.FRESH_MS) {
-                                        kept += tile.path
-                                        skipped.incrementAndGet()
-                                        completed.incrementAndGet()
-                                        maybeEmit()
-                                        continue
-                                    }
-                                    var stored = false
-                                    var notFound = false
-                                    var networkError = false
-                                    for (attempt in 0..2) {
+            disk.keepingArriving(tiles.mapTo(HashSet(total)) { it.path }) {
+                withContext(dispatcher) {
+                    val workerCount = min(concurrency.coerceAtLeast(1), tiles.size)
+                    val cursor = AtomicInteger(0)
+                    try {
+                        coroutineScope {
+                            repeat(workerCount) {
+                                launch {
+                                    while (true) {
                                         coroutineContext.ensureActive()
                                         if (abortedOffline.get()) break
-                                        try {
-                                            val bytes = fetch(tile)
-                                            if (validate(tile.source, bytes)) {
-                                                disk.put(tile.path, bytes)
-                                                if (disk.ageMs(tile.path) != null) {
-                                                    kept += tile.path
-                                                    bytesDownloaded.addAndGet(bytes.size.toLong())
-                                                    downloaded.incrementAndGet()
-                                                    consecutiveNetFailures.set(0)
-                                                    stored = true
-                                                }
-                                            }
-                                            break
-                                        } catch (e: CancellationException) {
-                                            throw e
-                                        } catch (e: HttpStatusException) {
-                                            when {
-                                                e.code == 404 || e.code == 410 -> {
-                                                    notFound = true
-                                                    consecutiveNetFailures.set(0)
-                                                    break
-                                                }
-                                                e.code == 429 -> {
-                                                    // Rate-limited: back off politely without flagging the device offline.
-                                                    networkError = false
-                                                    if (attempt < 2) {
-                                                        val waitMs = (e.retryAfterMs?.takeIf { it > 0L } ?: RATE_LIMIT_DELAY_MS)
-                                                            .coerceAtMost(MAX_RATE_LIMIT_DELAY_MS)
-                                                        sleep(waitMs)
-                                                        continue
-                                                    }
-                                                    break
-                                                }
-                                                e.code in 400..499 && e.code != 408 -> {
-                                                    // Permanent 4xx client error: fail fast without tripping offline abort.
-                                                    networkError = false
-                                                    break
-                                                }
-                                                else -> {
-                                                    networkError = true
-                                                    if (attempt == 0) {
-                                                        sleep(RETRY_DELAY_MS)
-                                                        continue
-                                                    }
-                                                    break
-                                                }
-                                            }
-                                        } catch (_: IOException) {
-                                            networkError = true
-                                            if (attempt == 0) {
-                                                sleep(RETRY_DELAY_MS)
-                                                continue
-                                            }
-                                            break
-                                        }
-                                    }
-                                    if (abortedOffline.get()) break
-                                    if (notFound) {
-                                        skipped.incrementAndGet()
-                                    } else if (!stored) {
-                                        failed.incrementAndGet()
-                                        if (networkError && consecutiveNetFailures.incrementAndGet() >= OFFLINE_ABORT_STREAK) {
-                                            abortedOffline.set(true)
+                                        val index = cursor.getAndIncrement()
+                                        if (index >= tiles.size) break
+                                        val tile = tiles[index]
+                                        // Used now, or the new tiles would push out the rest of the same area.
+                                        val age = disk.touch(tile.path)
+                                        if (age != null && age < OfflineMapCache.FRESH_MS) {
+                                            kept += tile.path
+                                            skipped.incrementAndGet()
                                             completed.incrementAndGet()
-                                            throw OfflineAbortSignal()
+                                            maybeEmit()
+                                            continue
                                         }
+                                        var stored = false
+                                        var notFound = false
+                                        var networkError = false
+                                        for (attempt in 0..2) {
+                                            coroutineContext.ensureActive()
+                                            if (abortedOffline.get()) break
+                                            try {
+                                                val bytes = fetch(tile)
+                                                if (validate(tile.source, bytes)) {
+                                                    disk.put(tile.path, bytes)
+                                                    if (disk.ageMs(tile.path) != null) {
+                                                        kept += tile.path
+                                                        bytesDownloaded.addAndGet(bytes.size.toLong())
+                                                        downloaded.incrementAndGet()
+                                                        consecutiveNetFailures.set(0)
+                                                        stored = true
+                                                    }
+                                                }
+                                                break
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: HttpStatusException) {
+                                                when {
+                                                    e.code == 404 || e.code == 410 -> {
+                                                        notFound = true
+                                                        consecutiveNetFailures.set(0)
+                                                        break
+                                                    }
+                                                    e.code == 429 -> {
+                                                        // Rate-limited: back off politely without flagging the device offline.
+                                                        networkError = false
+                                                        if (attempt < 2) {
+                                                            val waitMs = (e.retryAfterMs?.takeIf { it > 0L } ?: RATE_LIMIT_DELAY_MS)
+                                                                .coerceAtMost(MAX_RATE_LIMIT_DELAY_MS)
+                                                            sleep(waitMs)
+                                                            continue
+                                                        }
+                                                        break
+                                                    }
+                                                    e.code in 400..499 && e.code != 408 -> {
+                                                        // Permanent 4xx client error: fail fast without tripping offline abort.
+                                                        networkError = false
+                                                        break
+                                                    }
+                                                    else -> {
+                                                        networkError = true
+                                                        if (attempt == 0) {
+                                                            sleep(RETRY_DELAY_MS)
+                                                            continue
+                                                        }
+                                                        break
+                                                    }
+                                                }
+                                            } catch (_: IOException) {
+                                                networkError = true
+                                                if (attempt == 0) {
+                                                    sleep(RETRY_DELAY_MS)
+                                                    continue
+                                                }
+                                                break
+                                            }
+                                        }
+                                        if (abortedOffline.get()) break
+                                        if (notFound) {
+                                            skipped.incrementAndGet()
+                                        } else if (!stored) {
+                                            failed.incrementAndGet()
+                                            if (networkError && consecutiveNetFailures.incrementAndGet() >= OFFLINE_ABORT_STREAK) {
+                                                abortedOffline.set(true)
+                                                completed.incrementAndGet()
+                                                throw OfflineAbortSignal()
+                                            }
+                                        }
+                                        completed.incrementAndGet()
+                                        maybeEmit()
                                     }
-                                    completed.incrementAndGet()
-                                    maybeEmit()
                                 }
                             }
                         }
+                    } catch (_: OfflineAbortSignal) {
+                        // Sibling workers were cancelled promptly after consecutive network failures;
+                        // still propagate external caller cancellation if the parent scope was cancelled.
+                        coroutineContext.ensureActive()
                     }
-                } catch (_: OfflineAbortSignal) {
-                    // Sibling workers were cancelled promptly after consecutive network failures;
-                    // still propagate external caller cancellation if the parent scope was cancelled.
-                    coroutineContext.ensureActive()
                 }
             }
             // An area larger than the space for maps pushes out its own first tiles.

@@ -2,6 +2,29 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.6
+
+Routes set off from where they should, routine edits are no longer lost, and saved map areas stay on the phone.
+
+### Reliability
+- **Routes after a stay**: when the phone had slept through a stay, the next route could begin far along its way, or already at its end. It now begins at the start.
+- **Offline areas**: looking around the map no longer pushes out the areas you saved. Other parts of the map go first.
+- **Holes in the map**: on phones that give apps little memory, parts of the map stayed blank or blurred, most of all on satellite and terrain. Coming back to Pinpoint after a while could leave the whole map blank until you moved it.
+- **Large buildings**: lingering works in the middle of airport terminals, malls and exhibition halls, where no building used to be found.
+- **Altitude below sea level**: places such as the Dead Sea, Death Valley and Baku report their real height instead of 0 m.
+- **Repeat mode changed on the way**: a route played with a different repeat mode gets its way along the roads once you stop it.
+- **Scheduled routines on Android 12**: a routine still starts, though possibly late, after the permission for exact alarms was taken away.
+- **Battery**: the dot beside the active location pulses a few times and then rests, so the screen is not redrawn for as long as you stay.
+
+### Design
+- **Routine edits**: leaving the editor without saving says so, and offers to continue. Changes are also kept when a shared link opens in between.
+- **Choosing a place with a link**: if the link cannot be opened, you are still choosing that place.
+- **Names of dropped pins**: a routine saved before the address was found gets the name as well.
+- **End of a routine**: shorter choices, with a line that says what each one does.
+- **Theme changes**: open dialogs, and what was typed into them, stay when the phone switches between light and dark.
+- **Route profile**: a drag along the chart is no longer cut off when the heights arrive.
+- **Screen readers**: the joystick can be steered north, east, south and west, and stopped.
+
 ## 1.15.5
 
 Routines carry on where they were cut off, and the map no longer stays blurred after opening.

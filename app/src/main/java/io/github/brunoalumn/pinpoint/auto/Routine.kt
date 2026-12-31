@@ -54,7 +54,11 @@ data class Step(
 }
 
 @Serializable
-enum class AtEnd(val label: String) { STAY("Stay there"), STOP("Real location"), REPEAT("Start over") }
+enum class AtEnd(val label: String, val detail: String) {
+    STAY("Stay", "Keeps you at the last place until you stop it"),
+    STOP("Stop", "Goes back to your real location"),
+    REPEAT("Repeat", "Starts again with the first step"),
+}
 
 /** Start at [minute] of the day on [days], where 1 is Monday. */
 @Immutable

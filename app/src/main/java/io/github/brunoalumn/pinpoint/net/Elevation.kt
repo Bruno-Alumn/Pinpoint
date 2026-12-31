@@ -116,7 +116,7 @@ class Elevation internal constructor(
         if (!Geo.isValid(p.lat, p.lng)) return@withContext null
         val coord = tileCoord(p)
         val tile = getOrLoadTile(coord.key, coord.tx, coord.ty) ?: return@withContext null
-        sample(tile, coord.fx, coord.fy).takeIf { it.isFinite() }
+        sample(tile, coord.fx, coord.fy).takeIf { it.isFinite() }?.let { surface(it, p) }
     }
 
     /**
@@ -161,7 +161,7 @@ class Elevation internal constructor(
                         val tile = getOrLoadTile(key, xy.first, xy.second, offline) ?: continue
                         for ((idx, coord) in points) {
                             val ele = sample(tile, coord.fx, coord.fy)
-                            if (ele.isFinite()) sampledMap[idx] = ele
+                            if (ele.isFinite()) sampledMap[idx] = surface(ele, path[idx].latLng)
                         }
                     }
                 }
@@ -243,12 +243,38 @@ class Elevation internal constructor(
         val ty = py - y0
         val top = tile.heightAt(x0, y0) * (1 - tx) + tile.heightAt(x1, y0) * tx
         val bottom = tile.heightAt(x0, y1) * (1 - tx) + tile.heightAt(x1, y1) * tx
-        val meters = top * (1 - ty) + bottom * ty
-        // The data includes the sea floor; anyone out at sea is on the surface.
-        return if (meters < -12) 0.0 else meters
+        return top * (1 - ty) + bottom * ty
     }
 
     internal companion object {
+        /** Land far below sea level, and the level of the lake in it, if there is one. */
+        private class Basin(val south: Double, val north: Double, val west: Double, val east: Double, val lowest: Double) {
+            operator fun contains(p: LatLng) = p.lat in south..north && p.lng in west..east
+        }
+
+        private val BASINS = listOf(
+            Basin(30.4, 33.1, 35.3, 35.75, -440.0), // Dead Sea, Jordan valley and Sea of Galilee
+            Basin(35.0, 37.0, -117.6, -116.0, -90.0), // Death Valley
+            Basin(32.4, 34.0, -116.5, -115.0, -90.0), // Salton Sea and Imperial Valley
+            Basin(43.2, 43.8, 51.5, 52.3, -135.0), // Karagiye, beside the Caspian Sea
+            Basin(36.3, 49.0, 46.0, 55.5, -29.0), // Caspian Sea and its shores
+            Basin(28.4, 30.6, 26.0, 29.4, -135.0), // Qattara and Siwa
+            Basin(42.2, 43.4, 87.8, 90.6, -156.0), // Turpan
+            Basin(11.59, 11.8, 42.2, 42.5, -157.0), // Lake Assal
+            Basin(13.1, 14.7, 39.9, 40.7, -130.0), // Danakil
+            Basin(13.1, 13.5, 40.7, 41.05, -115.0), // Lake Afrera
+            Basin(-29.6, -27.7, 136.5, 138.2, -16.0), // Lake Eyre
+            Basin(33.4, 34.8, 5.7, 7.9, -42.0), // Chott Melrhir
+            Basin(-49.8, -49.2, -68.8, -68.0, -107.0), // Laguna del Carbón
+        )
+
+        /** The data includes the sea floor; anyone out at sea is on the surface. */
+        internal fun surface(meters: Double, p: LatLng): Double {
+            if (meters >= -12) return meters
+            val basin = BASINS.firstOrNull { p in it } ?: return 0.0
+            return meters.coerceAtLeast(basin.lowest)
+        }
+
         const val ZOOM = 12
         const val MAX_DECODED_TILES = 8
         const val LOCK_STRIPES = 64

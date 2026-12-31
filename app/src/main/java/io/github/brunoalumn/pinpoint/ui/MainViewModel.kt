@@ -351,13 +351,27 @@ class MainViewModel(
         }
     val runner = graph.runner
 
-    /** The routine being put together. */
+    /** The route waiting for a file to be picked. */
+    var exporting: SavedRoute? = null
+
+    /** Whether [routine] has changes that were not saved. */
+    private var routineEdited = false
+
+    /** Opens [value] in the editor as it is. */
+    private fun loadRoutine(value: Routine, edited: Boolean = false) {
+        _routine = value
+        routineEdited = edited
+        persistSavedState()
+    }
+
+    /** The routine being put together. Setting it is an edit. */
     private var _routine by mutableStateOf<Routine?>(null)
     var routine: Routine?
         get() = _routine
         set(value) {
             if (_routine == value) return
             _routine = value
+            routineEdited = true
             persistSavedState()
         }
 
@@ -483,7 +497,11 @@ class MainViewModel(
             directionsOpen = restored.directionsOpen
             directionsMode = restored.directionsMode
             waypoints = restored.waypoints
-            _routine = restored.routine?.let { UiStateBundle.rehydrateRoutine(it, store.library.value.routes) }
+            routineEdited = restored.routineEdited
+            _routine = restored.routine?.let { left ->
+                store.library.value.routines.firstOrNull { it.id == left.id && !routineEdited }
+                    ?: UiStateBundle.rehydrateRoutine(left, store.library.value.routes)
+            }
             if (_screen == Screen.ROUTINE && _routine == null) _screen = Screen.MAP
             _editingFavoriteId = restored.editingFavoriteId?.takeIf { id ->
                 store.library.value.favorites.any { it.id == id }
@@ -570,6 +588,7 @@ class MainViewModel(
         directionsMode = directionsMode,
         waypoints = waypoints,
         routine = _routine,
+        routineEdited = routineEdited,
         editingFavoriteId = _editingFavoriteId,
         layersSheetOpen = _layersSheetOpen,
         offlineDetail = _offlineDetail,
@@ -600,7 +619,7 @@ class MainViewModel(
     fun onResume() {
         access.refresh()
         real.start()
-        if (tiles.offline) tiles.retryNow()
+        tiles.refill()
         if (joystickWaiting) {
             joystickWaiting = false
             if (access.canDrawOverlays()) toggleJoystick()
@@ -708,11 +727,21 @@ class MainViewModel(
             try {
                 val found = graph.shares.resolve(safeText)
                 if (openGen != gen) return@launch
-                if (found != null) show(found.label, found.latLng, zoom = requestedZoom) else say("No location found in that text")
+                if (found != null) show(found.label, found.latLng, zoom = requestedZoom) else {
+                    // Otherwise the next place would be dropped on the map instead of where it was meant to go.
+                    if (picking != null) screen = Screen.SEARCH
+                    say("No location found in that text")
+                }
             } catch (_: SearchBusyException) {
-                if (openGen == gen) say("Search is busy. Try again in a minute.", "Retry") { openText(safeText) }
+                if (openGen == gen) {
+                    if (picking != null) screen = Screen.SEARCH
+                    say("Search is busy. Try again in a minute.", "Retry") { openText(safeText) }
+                }
             } catch (_: IOException) {
-                if (openGen == gen) say("Opening this link needs a connection", "Retry") { openText(safeText) }
+                if (openGen == gen) {
+                    if (picking != null) screen = Screen.SEARCH
+                    say("Opening this link needs a connection", "Retry") { openText(safeText) }
+                }
             } finally {
                 if (openGen == gen) {
                     opening = false
@@ -1144,19 +1173,39 @@ class MainViewModel(
 
     fun setLoop(loop: LoopMode) {
         if (routeActive) session.setLoop(loop)
-        val needsPlan = (loop == LoopMode.LOOP) != (draft.loop == LoopMode.LOOP)
+        val before = draft
+        val needsPlan = (loop == LoopMode.LOOP) != (before.loop == LoopMode.LOOP)
         draft = draft.copy(loop = loop)
         persistSavedState()
-        if (needsPlan && !routeActive) replan()
+        if (needsPlan) replanOnceIdle(before)
     }
 
     fun setSpeed(kmh: Double) {
         if (routeActive) session.setRouteSpeed(kmh)
-        val before = draft.profile
-        draft = draft.copy(speedKmh = kmh)
+        val before = draft
+        draft = before.copy(speedKmh = kmh)
         persistSavedState()
-        if (!routeActive && draft.snap && draft.profile != before) replan()
+        if (draft.snap && draft.profile != before.profile) replanOnceIdle(before)
     }
+
+    /** The way back to the start, or along other roads, is looked up once the route is no longer being played. */
+    private fun replanOnceIdle(before: RouteDraft) {
+        if (!routeActive) return replan()
+        // Several changes in a row still start from the way that was planned.
+        val planned = plannedAs?.takeIf { replanJob?.isActive == true && sameRoute(it, before) } ?: before
+        plannedAs = planned
+        replanJob?.cancel()
+        replanJob = viewModelScope.launch {
+            session.state.first { it.route == null }
+            val now = draft
+            val changed = (now.loop == LoopMode.LOOP) != (planned.loop == LoopMode.LOOP) || now.snap && now.profile != planned.profile
+            if (changed && sameRoute(now, planned)) replan()
+        }
+    }
+    private var plannedAs: RouteDraft? = null
+    private var replanJob: Job? = null
+
+    private fun sameRoute(a: RouteDraft, b: RouteDraft) = a.stops === b.stops && a.track === b.track
 
     fun previewDraftPoint(at: LatLng?) {
         scrubPreview = at
@@ -1407,6 +1456,7 @@ class MainViewModel(
     fun closeScreen() {
         val back = picking?.back
         picking = null
+        if (back == null && screen == Screen.ROUTINE) offerToContinue("Changes not saved")
         screen = back ?: if (screen == Screen.ROUTINE) Screen.LIBRARY else Screen.MAP
     }
 
@@ -1545,15 +1595,41 @@ class MainViewModel(
     // Routines
 
     fun editRoutine(existing: Routine?) {
-        routine = existing ?: Routine()
+        val left = routine
+        val fresh = existing ?: Routine()
+        // Something shared with Pinpoint can open the map in the middle of an edit.
+        if (left != null && routineEdited && left.id == fresh.id && left != fresh) {
+            say("Your unsaved changes are back", "Discard") { if (routine?.id == fresh.id) loadRoutine(fresh) }
+        } else {
+            offerToContinue("Earlier changes not saved")
+            loadRoutine(fresh)
+        }
         screen = Screen.ROUTINE
+    }
+
+    /** Lets go of the changes in the editor, but not for good. False if there are none. */
+    private fun offerToContinue(notice: String): Boolean {
+        val left = routine ?: return false
+        val saved = store.library.value.routines.firstOrNull { it.id == left.id } ?: Routine()
+        if (!routineEdited || left == saved) return false
+        routineEdited = false
+        persistSavedState()
+        say(notice, "Continue editing") {
+            offerToContinue(notice)
+            picking = null
+            loadRoutine(left, edited = true)
+            screen = Screen.ROUTINE
+        }
+        return true
     }
 
     fun applyRoutineTemplate(template: RoutineTemplate) {
         val draft = RoutineTemplates.instantiate(template, store.library.value.favorites)
-        routine = draft.routine
+        val offered = offerToContinue("Earlier changes not saved")
+        loadRoutine(draft.routine, edited = true)
         screen = Screen.ROUTINE
-        if (draft.matchedPlaces.isNotEmpty()) {
+        // The offer would be replaced before anyone could read it.
+        if (!offered && draft.matchedPlaces.isNotEmpty()) {
             val matched = draft.matchedPlaces.joinToString(", ")
             if (draft.missingCount > 0) {
                 say("Matched $matched · pick ${draft.missingCount} more")
@@ -1608,14 +1684,19 @@ class MainViewModel(
         }
         if (end.name == null) viewModelScope.launch {
             val found = graph.geocoder.nameOf(end.at) ?: return@launch
-            routine = routine?.let { r -> r.copy(steps = r.steps.map { if (it.place == place) it.copy(place = place.copy(name = found)) else it }) }
+            // It may have been saved in the meantime.
+            store.nameSteps(place, found)
+            val open = routine ?: return@launch
+            val saved = store.library.value.routines.firstOrNull { it.id == open.id && !routineEdited }
+            val named = open.copy(steps = open.steps.map { if (it.place == place) it.copy(place = place.copy(name = found)) else it })
+            loadRoutine(saved ?: named, routineEdited)
         }
     }
 
     fun saveRoutine() {
         val r = routine ?: return
         if (!r.isReady) return
-        store.saveRoutine(r.copy(name = r.name.ifBlank { r.steps.joinToString(", ") { it.name } }))
+        loadRoutine(store.saveRoutine(r.copy(name = r.name.ifBlank { r.steps.joinToString(", ") { it.name } })))
         shelf = Shelf.ROUTINES
         screen = Screen.LIBRARY
     }
@@ -2064,6 +2145,7 @@ class MainViewModel(
                     graph.tileCache.stats()
                 }
                 tiles.clearCache()
+                tiles.refill()
                 if (cacheStatsGen == statsGen) cacheStats = stats
             }
             say("Removed ${target.name}")
@@ -2087,6 +2169,7 @@ class MainViewModel(
                 }
             }
             tiles.clearCache()
+            tiles.refill()
             if (cacheStatsGen == statsGen) cacheStats = stats
         }
         say("${bucket.label} cache cleared")
@@ -2100,6 +2183,7 @@ class MainViewModel(
             graph.elevation.clearMemory()
             store.updatePrefs { it.copy(offlineRegions = emptyList()) }
             tiles.clearCache()
+            tiles.refill()
             cacheStats = CacheStats.EMPTY
         }
         say("Map cache cleared")
@@ -2156,6 +2240,7 @@ internal data class SavedUiState(
     val directionsMode: DirectionsMode = DirectionsMode.WALK,
     val waypoints: List<Endpoint?> = DirectionsStops.default(),
     val routine: Routine? = null,
+    val routineEdited: Boolean = false,
     val editingFavoriteId: String? = null,
     val layersSheetOpen: Boolean = false,
     val offlineDetail: OfflineDetail = OfflineDetail.STREETS,
@@ -2206,6 +2291,7 @@ internal object UiStateBundle {
     private const val KEY_DIR_LNG = "ui_dir_lng"
     private const val KEY_DIR_NAMES = "ui_dir_names"
     private const val KEY_ROUTINE_JSON = "ui_routine_json"
+    private const val KEY_ROUTINE_EDITED = "ui_routine_edited"
     private const val KEY_EDIT_FAV_ID = "ui_edit_fav_id"
     private const val KEY_LAYERS_OPEN = "ui_layers_open"
     private const val KEY_OFFLINE_DETAIL = "ui_offline_detail"
@@ -2226,6 +2312,7 @@ internal object UiStateBundle {
         handle[KEY_FAV_TAG] = state.mapFavoriteTag?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
         handle[KEY_QUERY] = state.query.take(MAX_SAVED_QUERY_CHARS)
         handle[KEY_ROUTINE_JSON] = encodedRoutine
+        handle[KEY_ROUTINE_EDITED] = state.routineEdited
         handle[KEY_EDIT_FAV_ID] = state.editingFavoriteId?.trim()?.take(MAX_TAG_CHARS)?.ifEmpty { null }
         handle[KEY_LAYERS_OPEN] = state.layersSheetOpen
         handle[KEY_OFFLINE_DETAIL] = state.offlineDetail.name
@@ -2375,6 +2462,7 @@ internal object UiStateBundle {
             directionsMode = dirMode,
             waypoints = waypoints,
             routine = routine,
+            routineEdited = handle.get<Boolean>(KEY_ROUTINE_EDITED) == true,
             editingFavoriteId = editingFavoriteId,
             layersSheetOpen = layersSheetOpen,
             offlineDetail = offlineDetail,

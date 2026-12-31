@@ -57,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,8 +104,8 @@ private val Travel.icon: ImageVector
 fun RoutineScreen(vm: MainViewModel, units: Units) {
     val routine = vm.routine ?: return
     val library by vm.store.library.collectAsStateWithLifecycle()
-    var routesOpen by remember { mutableStateOf(false) }
-    var expandedIndex by remember(routine.id) {
+    var routesOpen by rememberSaveable { mutableStateOf(false) }
+    var expandedIndex by rememberSaveable(routine.id) {
         mutableStateOf(
             when {
                 routine.steps.isEmpty() -> null
@@ -257,7 +258,12 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
             }
             if (routine.steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                    Text("At the end", style = MaterialTheme.typography.titleSmall)
+                    Text("At the end", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        routine.atEnd.detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Segmented(
                         AtEnd.entries.map { it to it.label },
                         routine.atEnd,
@@ -485,7 +491,7 @@ private fun TimelineStepRow(
                         checked = step.linger,
                         onCheckedChange = { on -> vm.changeStep(index) { it.copy(linger = on) } },
                         modifier = Modifier.padding(top = 4.dp),
-                        detail = "Wander around this spot (building or area)",
+                        detail = "Moves around there instead of standing still",
                         horizontalPadding = 0.dp,
                     )
                 }
@@ -512,7 +518,7 @@ private fun stepSummary(index: Int, step: Step, showStay: Boolean, is24Hour: Boo
 @Composable
 private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
     val until = step.until
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) }
     Segmented(
         listOf(false to "Stay for", true to "Stay until"),
         until != null,
@@ -555,7 +561,7 @@ private fun ScheduleCard(
     clash: String?,
     onChange: (Schedule?) -> Unit,
 ) = Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-    var picking by remember { mutableStateOf(false) }
+    var picking by rememberSaveable { mutableStateOf(false) }
     val on = schedule?.on == true
     val is24Hour = is24HourClock()
     val wrapDays = LocalDensity.current.fontScale >= 1.35f

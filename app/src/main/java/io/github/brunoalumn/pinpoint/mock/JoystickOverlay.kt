@@ -79,8 +79,10 @@ import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -878,7 +880,24 @@ class JoystickOverlay(
         Box(
             modifier
                 .size(STICK_DP.dp)
-                .semantics { contentDescription = "Joystick" }
+                .semantics {
+                    contentDescription = "Joystick"
+                    fun go(label: String, x: Double, y: Double) = CustomAccessibilityAction(label) {
+                        session.stick(x, y, held = true)
+                        true
+                    }
+                    customActions = listOf(
+                        go("Go north", 0.0, 1.0),
+                        go("Go east", 1.0, 0.0),
+                        go("Go south", 0.0, -1.0),
+                        go("Go west", -1.0, 0.0),
+                        CustomAccessibilityAction("Stop moving") {
+                            session.setCruise(false)
+                            session.stick(0.0, 0.0, held = false)
+                            true
+                        },
+                    )
+                }
                 .pointerInput(Unit) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val reach = size.width / 2f - KNOB_DP.dp.toPx() / 2f

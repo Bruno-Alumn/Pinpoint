@@ -13,6 +13,7 @@ import io.github.brunoalumn.pinpoint.data.DraftTrackFile
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.RealLocation
 import io.github.brunoalumn.pinpoint.map.OfflineMapCache
+import io.github.brunoalumn.pinpoint.map.OfflineRegionPlanner
 import io.github.brunoalumn.pinpoint.map.OfflineTileDownloader
 import io.github.brunoalumn.pinpoint.map.TileLoader
 import io.github.brunoalumn.pinpoint.mock.MockAccess
@@ -60,7 +61,11 @@ class PinpointApp : Application() {
     val automation by lazy { Automation(this) }
     val runner by lazy { RoutineRunner(automation, scope) }
     val tileCache by lazy {
-        DiskTileCache(File(cacheDir, "tiles"), maxBytes = OfflineMapCache.limitBytes(store.prefs.value.settings.mapCacheLimitMb))
+        DiskTileCache(
+            File(cacheDir, "tiles"),
+            maxBytes = OfflineMapCache.limitBytes(store.prefs.value.settings.mapCacheLimitMb),
+            initiallySaved = { OfflineRegionPlanner.tilePaths(store.prefs.value.offlineRegions) },
+        )
     }
     private val tilesDelegate = lazy { TileLoader(tileCache) }
     val tiles by tilesDelegate
@@ -97,6 +102,11 @@ class PinpointApp : Application() {
             // tileCache already initializes with the current limit; only react to subsequent changes so cold start stays lazy.
             store.prefs.map { it.settings.mapCacheLimitMb }.distinctUntilChanged().drop(1).collect { limitMb ->
                 tileCache.setMaxBytes(OfflineMapCache.limitBytes(limitMb))
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            store.prefs.map { it.offlineRegions }.distinctUntilChanged().drop(1).collect { regions ->
+                tileCache.keepSaved(OfflineRegionPlanner.tilePaths(regions))
             }
         }
         scope.launch(Dispatchers.Default) {

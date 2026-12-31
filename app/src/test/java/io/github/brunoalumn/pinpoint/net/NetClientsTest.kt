@@ -71,7 +71,7 @@ class NetClientsTest {
             else """{"elements":[]}"""
         }
         assertNull(fallback.at(LatLng(40.0, -3.0)))
-        assertEquals(2, calls)
+        assertEquals("the second server, then the same one for a wider look", 3, calls)
 
         var dnsCalls = 0
         val offline = Buildings {
@@ -626,8 +626,8 @@ class NetClientsTest {
             }
         }
         assertNull(buildings.at(LatLng(43.3183, -1.9812)))
-        assertEquals(3, hosts.size)
-        assertEquals(3, hosts.distinct().size)
+        assertEquals(3, hosts.take(3).distinct().size)
+        assertEquals("the wider look goes straight to the one that answered", listOf(hosts[2]), hosts.drop(3))
     }
 
     @Test
@@ -898,7 +898,7 @@ class NetClientsTest {
             RoutePlanner { url -> urls += url; """{"routes":[]}""" }
                 .plan(listOf(RoutePoint(p1.lat, p1.lng), RoutePoint(p2.lat, p2.lng)), TravelProfile.CAR, snap = true)
 
-            assertEquals(5, urls.size)
+            assertEquals(6, urls.size)
             for (url in urls) {
                 assertTrue("Expected dot-formatted latitude in $url", "43.3183" in url || "43.3183" in url.replace("%2C", ","))
                 assertFalse("Unexpected German comma-decimal in $url", "43,3183" in url || "43%2C3183" in url)

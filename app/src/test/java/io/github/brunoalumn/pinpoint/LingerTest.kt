@@ -332,4 +332,17 @@ class LingerTest {
         assertTrue("sets off", l.speedMps > 0.0)
         assertTrue("without a jump", Geo.distance(here, l.position) <= 3.0)
     }
+
+    @Test fun `finds a hall whose walls are far away`() = runBlocking {
+        val terminal = Building(listOf(at(-150.0, -100.0), at(150.0, -100.0), at(150.0, 100.0), at(-150.0, 100.0)), "Terminal")
+        val asked = mutableListOf<String>()
+        val buildings = Buildings {
+            asked += it
+            if ("around%3A30%2C" in it || "around:30," in it) """{"elements":[]}"""
+            else """{"elements":[${way(terminal, "\"building\":\"yes\",\"name\":\"Terminal\"")}]}"""
+        }
+        assertEquals("Terminal", buildings.at(o)!!.name)
+        assertEquals(2, asked.size)
+        assertNull("too far from it", buildings.at(at(300.0, 0.0)))
+    }
 }

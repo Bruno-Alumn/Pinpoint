@@ -23,10 +23,14 @@ data class CacheStats(
     }
 }
 
-/** Map tiles on disk, bounded by size. The least recently used tiles go first. */
+/**
+ * Map tiles on disk, bounded by size. The least recently used tiles go first, and those of areas
+ * saved for offline use only once nothing else is left. [initiallySaved] is asked on first use.
+ */
 class DiskTileCache(
     private val dir: File,
     maxBytes: Long = DEFAULT_MAX_BYTES,
+    private val initiallySaved: () -> Set<String> = { emptySet() },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     class Entry(val bytes: ByteArray, val ageMs: Long)
@@ -40,6 +44,9 @@ class DiskTileCache(
     private var limitBytes: Long = maxBytes.coerceAtLeast(1L)
     private var total = 0L
     private var loaded = false
+    private var saved: Set<String>? = null
+    /** An area on its way in, which is not among the saved ones yet. */
+    private var arriving: Set<String> = emptySet()
     private var generation = 0L
 
     val maxBytes: Long
@@ -55,6 +62,22 @@ class DiskTileCache(
             if (toDelete.isNotEmpty()) deleteFiles(toDelete)
             return size
         }
+
+    /** The keys of all areas saved for offline use, which are the last to go. */
+    @Synchronized
+    fun keepSaved(keys: Set<String>) {
+        saved = keys
+    }
+
+    /** Like [keepSaved], for an area while [download] fetches it. */
+    suspend fun <T> keepingArriving(keys: Set<String>, download: suspend () -> T): T {
+        synchronized(this) { arriving = keys }
+        try {
+            return download()
+        } finally {
+            synchronized(this) { if (arriving === keys) arriving = emptySet() }
+        }
+    }
 
     /** Updates the disk budget and immediately evicts least-recently-used tiles if over limit. */
     fun setMaxBytes(newMaxBytes: Long) {
@@ -290,10 +313,17 @@ class DiskTileCache(
     }
 
     private fun evictToLimit(keepKey: String?, out: MutableList<File>) {
+        if (total <= limitBytes) return
+        val savedKeys = saved ?: initiallySaved().also { saved = it }
+        evictToLimit(out) { it == keepKey || it in savedKeys || it in arriving }
+        evictToLimit(out) { it == keepKey }
+    }
+
+    private inline fun evictToLimit(out: MutableList<File>, spare: (String) -> Boolean) {
         val oldest = lru.entries.iterator()
         while (total > limitBytes && oldest.hasNext()) {
             val staleKey = oldest.next().key
-            if (staleKey == keepKey) continue
+            if (spare(staleKey)) continue
             val meta = metaByKey.remove(staleKey)
             oldest.remove()
             if (meta != null) {

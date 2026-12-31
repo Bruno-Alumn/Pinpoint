@@ -3,6 +3,7 @@ package io.github.brunoalumn.pinpoint.ui
 import android.os.Build
 import android.text.format.DateFormat
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -65,8 +66,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -215,7 +218,7 @@ fun SectionCard(
 
 /**
  * Semantic status beacon used in LiveSessionBar, Route Player, and Library rows.
- * Gently pulses its outer halo while actively broadcasting, and stays still when paused.
+ * Its halo pulses a few times when broadcasting begins, and is gone while paused.
  */
 @Composable
 fun LiveBeaconDot(
@@ -233,33 +236,22 @@ fun LiveBeaconDot(
     }
     Box(boxMod, contentAlignment = Alignment.Center) {
         if (active) {
-            val pulse = rememberInfiniteTransition(label = "liveBeacon")
-            val scaleState = pulse.animateFloat(
-                initialValue = 0.78f,
-                targetValue = 1.18f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "beaconScale",
-            )
-            val alphaState = pulse.animateFloat(
-                initialValue = 0.30f,
-                targetValue = 0.12f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
-                    repeatMode = RepeatMode.Reverse,
-                ),
-                label = "beaconAlpha",
-            )
+            // A few beats to say it has begun. Going on for hours would keep the screen redrawing.
+            val beat = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                repeat(BEACON_BEATS) {
+                    beat.animateTo(1f, tween(durationMillis = 700, easing = FastOutSlowInEasing))
+                    beat.animateTo(0f, tween(durationMillis = 900, easing = FastOutSlowInEasing))
+                }
+            }
             Box(
                 Modifier
                     .size(outerSize)
                     .graphicsLayer {
-                        val s = scaleState.value
+                        val s = 1f + 0.18f * beat.value
                         scaleX = s
                         scaleY = s
-                        alpha = alphaState.value
+                        alpha = 0.26f - 0.12f * beat.value
                     }
                     .clip(CircleShape)
                     .background(color),
@@ -1041,3 +1033,5 @@ fun LoadingRowsSkeleton(modifier: Modifier = Modifier, count: Int = 3) {
         }
     }
 }
+
+private const val BEACON_BEATS = 3

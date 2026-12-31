@@ -121,6 +121,8 @@ class MockSession {
     private val physics = JoystickPhysics()
     private var simulator: RouteSimulator? = null
     private var stickHeld = false
+    /** Set when moving has just begun, so that the time spent still before it does not count towards it. */
+    private var justSetOff = false
     private var lingering: Linger? = null
     /** Monotonic counter invalidated whenever a building lookup is replaced, cancelled, or paused. */
     @Volatile private var lookupGeneration: Long = 0L
@@ -439,6 +441,7 @@ class MockSession {
         val first = if (along?.isValid == true) sim.goOn(along, pace(route)) else sim.step(0.0, pace(route))
         val validStart = first.position.takeIf { Geo.isValid(it.lat, it.lng) } ?: return
         lookupGeneration++
+        justSetOff = true
         simulator = sim
         lingering = null
         cachedBuilding = null
@@ -500,6 +503,7 @@ class MockSession {
     fun resumeRoute() {
         val sim = simulator ?: return
         lookupGeneration++
+        justSetOff = true
         if (sim.finished) sim.restart()
         sim.resume()
         stickHeld = false
@@ -791,6 +795,17 @@ class MockSession {
                 buildingLookup = BuildingLookupState.IDLE,
             )
         }
+    }
+
+    /**
+     * [tick], for a clock that kept running before the current route set off. A phone may have slept
+     * through a stay for half an hour, which is not time spent on the way.
+     */
+    @Synchronized
+    fun tickByClock(sinceLastTick: Double): MockFix? {
+        val dt = if (justSetOff) 0.0 else sinceLastTick
+        justSetOff = false
+        return tick(dt)
     }
 
     /** Moves the simulation on by [dtSeconds]. Null means nothing should be injected. */

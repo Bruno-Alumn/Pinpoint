@@ -194,4 +194,19 @@ class ElevationTest {
         assertEquals(2, enriched!!.size)
         assertTrue(enriched.all { it.ele == 420.0 })
     }
+
+    @Test
+    fun landBelowSeaLevelKeepsItsHeightWhileTheSeaIsFlat() {
+        fun at(lat: Double, lng: Double, meters: Double) = Elevation.surface(meters, LatLng(lat, lng))
+        assertEquals("Ein Gedi", -420.0, at(31.45, 35.39, -420.0), 0.0)
+        assertEquals("the Dead Sea itself", -440.0, at(31.5, 35.48, -700.0), 0.0)
+        assertEquals("Badwater", -85.0, at(36.23, -116.77, -85.0), 0.0)
+        assertEquals("Baku", -25.0, at(40.37, 49.84, -25.0), 0.0)
+        assertEquals("out on the Caspian Sea", -29.0, at(39.0, 51.0, -900.0), 0.0)
+        assertEquals("the Mediterranean", 0.0, at(32.5, 34.5, -900.0), 0.0)
+        assertEquals("the Imperial Valley", -60.0, at(33.2, -115.7, -60.0), 0.0)
+        assertEquals("off San Diego", 0.0, at(32.7, -117.35, -80.0), 0.0)
+        assertEquals("the inlet beside Lake Assal", 0.0, at(11.55, 42.5, -150.0), 0.0)
+        assertEquals("Rotterdam", -6.0, at(51.95, 4.57, -6.0), 0.0)
+    }
 }

@@ -7,6 +7,7 @@ import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.RouteProgress
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -615,5 +616,46 @@ class DataStoreAndCacheTest {
         assertEquals("Beta Park", sortedFavs[1].name)
         assertEquals(listOf("r0"), filteredRoutes.map { it.id })
         assertEquals("Élite Loop", sortedRoutes.first().name)
+    }
+
+    @Test
+    fun areasSavedForOfflineUseAreTheLastToGo() = runBlocking {
+        val dir = File.createTempFile("tiles", "saved").apply { delete(); mkdirs() }
+        try {
+            val cache = DiskTileCache(dir, maxBytes = 400, initiallySaved = { setOf("clean/1/0/0", "clean/1/0/1") })
+            val tile = ByteArray(100) { 1 }
+            for (key in listOf("clean/1/0/0", "clean/1/0/1", "clean/9/1/1", "clean/9/1/2", "clean/9/1/3", "clean/9/1/4")) cache.put(key, tile)
+            assertTrue(cache.contains("clean/1/0/0") && cache.contains("clean/1/0/1"))
+            assertFalse(cache.contains("clean/9/1/1"))
+            cache.keepingArriving(setOf("clean/5/0/0", "clean/5/0/1")) {
+                cache.put("clean/5/0/0", tile)
+                cache.put("clean/5/0/1", tile)
+                cache.put("clean/9/1/5", tile)
+            }
+            assertTrue(cache.contains("clean/5/0/0") && cache.contains("clean/5/0/1"))
+            // Once the area is deleted, its parts are like any other.
+            cache.keepSaved(emptySet())
+            cache.put("clean/9/1/6", tile)
+            cache.put("clean/9/1/7", tile)
+            assertFalse(cache.contains("clean/5/0/0") && cache.contains("clean/5/0/1"))
+            assertTrue(cache.sizeBytes <= 400)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun droppedPinsInSavedRoutinesGetTheirNameLate() {
+        val store = PinpointStore(folder.newFolder("names"), { it.run() })
+        val pin = Place("", "Dropped pin", LatLng(48.85, 2.35))
+        val other = Place("", "Dropped pin", LatLng(48.86, 2.36))
+        val auto = store.saveRoutine(Routine(name = "Dropped pin, Dropped pin", steps = listOf(Step(place = pin), Step(place = other))))
+        val own = store.saveRoutine(Routine(name = "Evenings", steps = listOf(Step(place = pin))))
+        store.nameSteps(pin, "Rue de Rivoli")
+        val routines = store.library.value.routines.associateBy { it.id }
+        assertEquals("Rue de Rivoli, Dropped pin", routines.getValue(auto.id).name)
+        assertEquals(listOf("Rue de Rivoli", "Dropped pin"), routines.getValue(auto.id).steps.map { it.name })
+        assertEquals("Evenings", routines.getValue(own.id).name)
+        assertEquals("Rue de Rivoli", routines.getValue(own.id).steps.single().name)
     }
 }

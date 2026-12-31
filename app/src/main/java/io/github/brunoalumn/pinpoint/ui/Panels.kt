@@ -966,17 +966,16 @@ internal fun sanitizeExportFileName(name: String): String {
 /** Asks where to save a route, then writes it there. */
 @Composable
 fun rememberExporter(vm: MainViewModel): (SavedRoute) -> Unit {
-    var pending by remember { mutableStateOf<SavedRoute?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
-        val route = pending
-        pending = null
+        val route = vm.exporting
+        vm.exporting = null
         if (uri != null) {
             // The route is gone if Android ended Pinpoint while the picker was open.
             if (route != null) vm.exportGpx(uri, route) else vm.abandonExport(uri)
         }
     }
     return { route ->
-        pending = route
+        vm.exporting = route
         launcher.launch("${sanitizeExportFileName(route.name)}.gpx")
     }
 }

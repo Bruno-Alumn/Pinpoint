@@ -107,8 +107,13 @@ class Automation(private val app: PinpointApp) : Stage {
         alarm(ACTION_START, next?.toInstant()?.toEpochMilli())
     }
 
+    /** Both alarms for a time may arrive together after a long sleep. */
+    @Volatile private var lastDue = 0L
+
     /** Runs whatever was due at [time] unless the alarm arrived outside the valid due window. */
-    fun startDue(time: Long) {
+    fun startDue(time: Long, spare: Boolean = false) {
+        if (spare && lastDue == time) return
+        lastDue = time
         val routines = app.store.library.value.routines
         val nowMs = now()
         pickDueRoutine(routines, time, nowMs, zone)?.let(app.runner::start)
@@ -169,32 +174,53 @@ class Automation(private val app: PinpointApp) : Stage {
     }
 
     private fun alarm(action: String, time: Long?) {
-        val intent = Intent(app, AlarmReceiver::class.java).setAction(action).putExtra(EXTRA_TIME, time ?: 0)
-        if (time == null) {
-            val existing = PendingIntent.getBroadcast(app, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_NO_CREATE)
-            if (existing != null) {
-                alarms.cancel(existing)
-                existing.cancel()
+        val exact = time != null && setAlarm(action, time)
+        // Taking the permission away on Android 12 deletes the exact alarm without a word, but not this one.
+        if (time != null && exact && Build.VERSION.SDK_INT in 31..32) {
+            alarmIntent(action, time, spare = true)?.let {
+                alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time + SPARE_ALARM_DELAY_MS, it)
             }
-            return
+        } else {
+            cancelAlarm(action, spare = true)
         }
-        val pending = PendingIntent.getBroadcast(app, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val exact = Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()
-        if (exact) {
+        if (time == null) cancelAlarm(action, spare = false)
+    }
+
+    /** Whether the alarm is an exact one. */
+    private fun setAlarm(action: String, time: Long): Boolean {
+        val pending = alarmIntent(action, time, spare = false) ?: return false
+        if (Build.VERSION.SDK_INT < 31 || alarms.canScheduleExactAlarms()) {
             try {
                 alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, pending)
-                return
+                return true
             } catch (_: SecurityException) {
                 // Exact alarm permission may be revoked or quota-restricted on Android 12+.
             }
         }
         alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, time, pending)
+        return false
     }
+
+    private fun cancelAlarm(action: String, spare: Boolean) {
+        val existing = alarmIntent(action, null, spare) ?: return
+        alarms.cancel(existing)
+        existing.cancel()
+    }
+
+    /** The one for [time], or the existing one if that is null. */
+    private fun alarmIntent(action: String, time: Long?, spare: Boolean): PendingIntent? = PendingIntent.getBroadcast(
+        app,
+        if (spare) 1 else 0,
+        Intent(app, AlarmReceiver::class.java).setAction(action).putExtra(EXTRA_TIME, time ?: 0).putExtra(EXTRA_SPARE, spare),
+        PendingIntent.FLAG_IMMUTABLE or if (time == null) PendingIntent.FLAG_NO_CREATE else PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     companion object {
         const val ACTION_WAKE = "io.github.brunoalumn.pinpoint.WAKE"
         const val ACTION_START = "io.github.brunoalumn.pinpoint.START_DUE"
         const val EXTRA_TIME = "time"
+        const val EXTRA_SPARE = "spare"
+        private const val SPARE_ALARM_DELAY_MS = 60_000L
         internal const val MAX_STALE_ALARM_MS = 30 * 60_000L
         internal const val MAX_EARLY_ALARM_MS = 5 * 60_000L
         private const val CHANNEL = "routines"
@@ -255,12 +281,13 @@ class AlarmReceiver : BroadcastReceiver() {
             }
             Automation.ACTION_START -> {
                 val scheduledTime = intent.getLongExtra(Automation.EXTRA_TIME, 0)
+                val spare = intent.getBooleanExtra(Automation.EXTRA_SPARE, false)
                 // Acquire WakeLock synchronously before onReceive() returns so Doze cannot sleep before IO starts.
                 app.automation.stayAwake(20_000)
                 val pending = goAsync()
                 if (pending == null) {
                     try {
-                        app.automation.startDue(scheduledTime)
+                        app.automation.startDue(scheduledTime, spare)
                     } finally {
                         app.automation.releaseWakeLock()
                     }
@@ -268,7 +295,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 receiverScope.launch {
                     try {
-                        app.automation.startDue(scheduledTime)
+                        app.automation.startDue(scheduledTime, spare)
                         if (!app.session.state.value.active && app.runner.status.value != null) {
                             withTimeoutOrNull(8_000) {
                                 app.session.state.first { it.active }

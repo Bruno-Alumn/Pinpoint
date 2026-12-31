@@ -107,7 +107,8 @@ fun RouteProfileSection(
         profileSummaryText(profile, summaryMetric, units, loadingElevation)
     }
 
-    var localScrub by remember(profile) { mutableStateOf<Float?>(null) }
+    // Heights that arrive late are still the same route.
+    var localScrub by remember(profile.totalMeters) { mutableStateOf<Float?>(null) }
     val inspectFraction = localScrub ?: externalScrubFraction
     val inspectedPoint = remember(profile, inspectFraction) {
         inspectFraction?.let { profile.sampleAt(it) }
@@ -409,7 +410,7 @@ private fun InteractiveProfileCanvas(
             .fillMaxWidth()
             .height(104.dp)
             .semantics { contentDescription = chartLabel }
-            .pointerInput(profile, metric) {
+            .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val width = size.width.toFloat().coerceAtLeast(1f)
                     val fraction = (offset.x / width).coerceIn(0f, 1f)
@@ -417,7 +418,7 @@ private fun InteractiveProfileCanvas(
                     latestTap(fraction)
                 }
             }
-            .pointerInput(profile, metric) {
+            .pointerInput(Unit) {
                 var lastFraction = 0f
                 detectHorizontalDragGestures(
                     onDragStart = { offset ->

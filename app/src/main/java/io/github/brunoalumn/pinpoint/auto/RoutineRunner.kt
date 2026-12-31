@@ -121,9 +121,12 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         val active = _status.value?.routine ?: return
         if (active.id.isEmpty()) return
         val current = routines.firstOrNull { it.id == active.id }
-        val stale = current == null || !current.isReady || current.steps != active.steps || current.atEnd != active.atEnd
+        val stale = current == null || !current.isReady || current.steps.map(::unnamed) != active.steps.map(::unnamed) || current.atEnd != active.atEnd
         if (stale) cancel()
     }
+
+    /** A place that gets its name late is still the same place. */
+    private fun unnamed(step: Step) = step.copy(place = step.place?.copy(name = ""))
 
     fun cancel() {
         val (toCancel, gen) = synchronized(this) {

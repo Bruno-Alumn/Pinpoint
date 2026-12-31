@@ -87,6 +87,7 @@ class TileLoader(
     private val refreshes = HashMap<String, Job>()
     private val missing = MissingTileCache()
     private var lastWanted: List<TileKey> = emptyList()
+    private val largestKb = HashMap<TileSource, Int>()
 
     /** Goes up whenever a tile arrives, so a draw that reads it runs again. */
     var arrivals by mutableIntStateOf(0)
@@ -132,6 +133,11 @@ class TileLoader(
         if (lastWanted.isNotEmpty()) want(lastWanted)
     }
 
+    /** For when the map comes back into view. It asks for tiles only when it moves, and some may have been let go. */
+    fun refill() {
+        if (offline) retryNow() else if (lastWanted.isNotEmpty()) want(lastWanted)
+    }
+
     /** Clears in-memory tiles, decoded shapes, missing markers and in-flight work. */
     fun clearCache() {
         val toCancel = ArrayList<Job>(jobs.size + flights.size + refreshes.size).apply {
@@ -154,6 +160,7 @@ class TileLoader(
     /** Declares the tiles on screen, most wanted first. Work on anything else is dropped. */
     fun want(keys: List<TileKey>) {
         lastWanted = keys
+        makeRoom()
         val wanted = keys.toHashSet()
         val data = keys.mapTo(HashSet()) { it.data.path }
         val toCancel = ArrayList<Job>()
@@ -325,8 +332,18 @@ class TileLoader(
 
     private fun deliver(key: TileKey, bitmap: Bitmap) {
         bitmap.prepareToDraw()
+        largestKb[key.source] = maxOf(largestKb[key.source] ?: 0, bitmap.allocationByteCount / 1024 + 1)
+        makeRoom()
         memory.put(key, Tile(bitmap, System.nanoTime()))
         arrivals++
+    }
+
+    /** Tiles on screen that push each other out would leave holes, as nothing asks for them again. */
+    private fun makeRoom() {
+        val kb = memoryKb(memoryBudgetKb(), lastWanted.sumOf { largestKb[it.source]?.toLong() ?: 0L })
+        // Whatever stood in for them while they were loading goes first.
+        for (key in lastWanted) memory.get(key)
+        if (kb != memory.maxSize()) memory.resize(kb)
     }
 
     private fun decode(bytes: ByteArray): Bitmap? = decodeBitmap(bytes)
@@ -355,6 +372,12 @@ class TileLoader(
                 else -> TileRetryAction.Retry(RETRY_MS[safeAttempt.coerceAtMost(RETRY_MS.lastIndex)])
             }
         }
+
+        /** Room for the tiles on screen, which take up [wantedKb], whatever the usual [budgetKb] is. */
+        fun memoryKb(budgetKb: Int, wantedKb: Long): Int =
+            maxOf(budgetKb.toLong(), wantedKb).coerceAtMost(MAX_MEMORY_KB).toInt()
+
+        private const val MAX_MEMORY_KB = 160L * 1024
 
         fun memoryBudgetKb() = (Runtime.getRuntime().maxMemory() / 1024 / 5).coerceAtMost(64 * 1024).toInt()
     }

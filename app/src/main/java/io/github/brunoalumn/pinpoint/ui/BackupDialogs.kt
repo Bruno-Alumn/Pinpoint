@@ -29,6 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,6 +59,11 @@ internal fun backupSkippedWarning(document: BackupDocument): String? {
     }
 }
 
+private val SelectionSaver = listSaver<BackupSelection, Boolean>(
+    save = { listOf(it.favorites, it.routes, it.routines, it.settings) },
+    restore = { (favorites, routes, routines, settings) -> BackupSelection(favorites, routes, routines, settings) },
+)
+
 /** Lets the user choose which categories to include when exporting a Pinpoint JSON backup. */
 @Composable
 fun ExportBackupDialog(
@@ -64,7 +71,7 @@ fun ExportBackupDialog(
     onDismiss: () -> Unit,
     onExport: (BackupSelection) -> Unit,
 ) {
-    var selection by remember(library) { mutableStateOf(PinpointBackup.defaultExportSelection(library)) }
+    var selection by rememberSaveable(library, stateSaver = SelectionSaver) { mutableStateOf(PinpointBackup.defaultExportSelection(library)) }
     val canExport = selection.hasAnyFor(library)
 
     AlertDialog(
@@ -146,8 +153,8 @@ fun RestoreBackupDialog(
     onDismiss: () -> Unit,
     onRestore: (BackupSelection, BackupMode) -> Unit,
 ) {
-    var selection by remember(document) { mutableStateOf(PinpointBackup.defaultSelection(document)) }
-    var mode by remember(document) { mutableStateOf(BackupMode.MERGE) }
+    var selection by rememberSaveable(document.exportedAt, stateSaver = SelectionSaver) { mutableStateOf(PinpointBackup.defaultSelection(document)) }
+    var mode by rememberSaveable(document.exportedAt) { mutableStateOf(BackupMode.MERGE) }
     val plan = remember(currentLibrary, currentSettings, document, selection, mode) {
         PinpointBackup.plan(currentLibrary, currentSettings, document, selection, mode)
     }

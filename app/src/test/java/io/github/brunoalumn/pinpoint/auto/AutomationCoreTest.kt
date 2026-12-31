@@ -482,6 +482,8 @@ class AutomationCoreTest {
         assertNotNull(runner.status.value)
         runner.syncLibrary(listOf(saved.copy(name = "Renamed", schedule = Schedule(9 * 60, setOf(1), true))))
         assertNotNull("rename/schedule-only edit should not cancel active run", runner.status.value)
+        runner.syncLibrary(listOf(saved.copy(steps = saved.steps.map { it.copy(place = it.place?.copy(name = "Main Street")) })))
+        assertNotNull("a place that gets its name late is still the same place", runner.status.value)
         runner.syncLibrary(listOf(saved.copy(atEnd = AtEnd.STOP)))
         assertNull("atEnd edit must cancel stale active run", runner.status.value)
 

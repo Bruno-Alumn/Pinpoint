@@ -272,4 +272,29 @@ class MockSessionTest {
         assertFalse(paused.holdHere())
         assertFalse(MockSession().apply { teleport("Home", LatLng(1.0, 1.0)) }.holdHere())
     }
+
+    @Test fun `a route is not credited with the time slept through before it`() {
+        val s = MockSession()
+        val route = SavedRoute(
+            id = "r", name = "R", speedKmh = 5.0,
+            path = listOf(RoutePoint(40.0, -3.0), RoutePoint(40.05, -3.0)),
+        )
+        s.teleport("Stay", LatLng(40.0, -3.0))
+        s.tickByClock(1.0)
+        s.startRoute(route)
+        // The clock of the service last ran before a half-hour sleep.
+        s.tickByClock(1800.0)
+        assertEquals(0.0, s.state.value.route!!.travelled, 1e-6)
+        s.tickByClock(1.0)
+        val afterOne = s.state.value.route!!.travelled
+        assertTrue(afterOne in 0.1..10.0)
+        s.stick(0.0, 1.0, held = true)
+        s.tickByClock(1.0)
+        s.stick(0.0, 0.0, held = false)
+        s.resumeRoute()
+        s.tickByClock(1800.0)
+        assertEquals(afterOne, s.state.value.route!!.travelled, 1e-6)
+        s.tickByClock(1800.0)
+        assertTrue("long steps on the way still count", s.state.value.route!!.travelled > 1000.0)
+    }
 }

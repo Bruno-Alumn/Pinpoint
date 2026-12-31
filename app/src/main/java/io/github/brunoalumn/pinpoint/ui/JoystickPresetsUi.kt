@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +61,8 @@ fun JoystickPresetsContent(
 ) {
     val clean = remember(presets) { JoystickSpeedPresets.sanitize(presets) }
     val customized = remember(clean) { !JoystickSpeedPresets.isDefault(clean) }
-    var dialogTarget by remember { mutableStateOf<PresetDialogMode?>(null) }
+    /** Null while closed, blank for a new preset, or else the id of the one being edited. */
+    var dialogTarget by rememberSaveable { mutableStateOf<String?>(null) }
 
     Row(
         Modifier
@@ -82,7 +84,7 @@ fun JoystickPresetsContent(
         }
         RowAction(
             "Add",
-            { dialogTarget = PresetDialogMode.Add },
+            { dialogTarget = "" },
             enabled = clean.size < JoystickSpeedPresets.MAX_PRESETS,
         )
     }
@@ -94,15 +96,16 @@ fun JoystickPresetsContent(
             units = units,
             canMoveUp = index > 0,
             canMoveDown = index < clean.lastIndex,
-            onEdit = { dialogTarget = PresetDialogMode.Edit(preset) },
+            onEdit = { dialogTarget = preset.id },
             onMoveUp = { onChange(JoystickSpeedPresets.movePreset(clean, index, index - 1)) },
             onMoveDown = { onChange(JoystickSpeedPresets.movePreset(clean, index, index + 1)) },
         )
     }
 
-    when (val mode = dialogTarget) {
-        null -> Unit
-        PresetDialogMode.Add -> JoystickPresetDialog(
+    val target = dialogTarget
+    val edited = clean.firstOrNull { it.id == target }
+    when {
+        target == "" -> JoystickPresetDialog(
             editing = null,
             existingPresets = clean,
             units = units,
@@ -115,27 +118,22 @@ fun JoystickPresetsContent(
             },
             onDelete = {},
         )
-        is PresetDialogMode.Edit -> JoystickPresetDialog(
-            editing = mode.preset,
+        edited != null -> JoystickPresetDialog(
+            editing = edited,
             existingPresets = clean,
             units = units,
             canDelete = clean.size > JoystickSpeedPresets.MIN_PRESETS,
             onDismiss = { dialogTarget = null },
             onSave = { label, kmh ->
-                onChange(JoystickSpeedPresets.updatePreset(clean, mode.preset.id, label, kmh))
+                onChange(JoystickSpeedPresets.updatePreset(clean, edited.id, label, kmh))
                 dialogTarget = null
             },
             onDelete = {
-                onChange(JoystickSpeedPresets.removePreset(clean, mode.preset.id))
+                onChange(JoystickSpeedPresets.removePreset(clean, edited.id))
                 dialogTarget = null
             },
         )
     }
-}
-
-private sealed interface PresetDialogMode {
-    data object Add : PresetDialogMode
-    data class Edit(val preset: JoystickSpeedPreset) : PresetDialogMode
 }
 
 @Composable
@@ -228,8 +226,8 @@ private fun JoystickPresetDialog(
     val focus = LocalFocusManager.current
     val unitSuffix = if (units == Units.METRIC) "km/h" else "mph"
     val initialKmh = editing?.kmh ?: 9.5
-    var label by remember(editing) { mutableStateOf(editing?.label.orEmpty()) }
-    var speedText by remember(editing, units) {
+    var label by rememberSaveable(editing?.id) { mutableStateOf(editing?.label.orEmpty()) }
+    var speedText by rememberSaveable(editing?.id, units) {
         mutableStateOf(formatInputSpeed(initialKmh, units))
     }
     val parsedKmh = JoystickSpeedPresets.parseDisplaySpeedToKmh(speedText, units)

@@ -293,7 +293,7 @@ class MockLocationService : Service() {
                 val dt = clampTickDt((now - last) / 1e9, session.state.value.mode)
                 last = now
                 val settings = app.store.prefs.value.settings
-                val fix = session.tick(dt)
+                val fix = session.tickByClock(dt)
                 if (fix == null) {
                     if (!providersRemoved) {
                         providers.remove()

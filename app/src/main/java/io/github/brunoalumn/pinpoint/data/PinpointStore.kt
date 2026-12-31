@@ -161,6 +161,18 @@ class PinpointStore(
         return saved
     }
 
+    /** Gives [place] its [name] in every routine that goes there, and in names made up of their places. */
+    fun nameSteps(place: Place, name: String) = libraryFile.update { lib ->
+        if (lib.routines.none { r -> r.steps.any { it.place == place } }) return@update lib
+        lib.copy(
+            routines = lib.routines.map { r ->
+                val steps = r.steps.map { if (it.place == place) it.copy(place = place.copy(name = clean(name))) else it }
+                val named = r.name == clean(r.steps.joinToString(", ") { it.name })
+                if (steps == r.steps) r else r.copy(steps = steps, name = if (named) clean(steps.joinToString(", ") { it.name }) else r.name)
+            },
+        )
+    }
+
     fun duplicateRoutine(id: String): Routine? = libraryFile.updateReturning { lib ->
         val index = lib.routines.indexOfFirst { it.id == id }
         val source = lib.routines.getOrNull(index) ?: return@updateReturning lib to null
