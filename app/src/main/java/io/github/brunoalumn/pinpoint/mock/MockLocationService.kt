@@ -24,6 +24,7 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.Prefs
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.Format
 import io.github.brunoalumn.pinpoint.ui.theme.pinpointExtraColors
@@ -97,9 +98,9 @@ class MockLocationService : Service() {
             }
             val prefs = app.store.prefs.value
             session.setJoystickSpeed(prefs.joystick.speedKmh)
-            val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) }
+            val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) && outlivesRestart(prefs) }
             if (held != null) {
-                // The paused route itself is gone, but the position it was holding has to stay mocked.
+                // The route itself is gone, but the position it had got to has to stay mocked.
                 app.store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, lastPaused = false) }
                 session.teleport(held.name, held.at, lingerConfig = prefs.settings.linger)
             } else if (prefs.run != null) {
@@ -182,8 +183,13 @@ class MockLocationService : Service() {
             }
         }
         scope.launch {
-            session.state.map(::heldPlace).distinctUntilChanged().collect { held ->
-                app.store.updatePrefs { if (it.held == held) it else it.copy(held = held) }
+            fun remember(held: Place?) = app.store.updatePrefs { if (it.held == held) it else it.copy(held = held) }
+            session.state.map { isTravelling(it) to if (isTravelling(it)) null else heldPlace(it) }.distinctUntilChanged().collectLatest { (travelling, held) ->
+                if (!travelling) return@collectLatest remember(held)
+                while (true) {
+                    remember(heldPlace(session.state.value))
+                    delay(TRAVEL_SAVE_MS)
+                }
             }
         }
         // Stop cleanly if mock-location permission is revoked while a pin is paused and parked.
@@ -637,6 +643,7 @@ class MockLocationService : Service() {
         private const val REQ_PAUSE = 1
         private const val REQ_RESUME = 2
         private const val REQ_STOP = 3
+        private const val TRAVEL_SAVE_MS = 30_000L
         private const val WAKELOCK_TIMEOUT_MS = 60_000L
         private const val WAKELOCK_REFRESH_MS = 30_000L
         private const val OFFLINE_ALTITUDE_BACKOFF_MS = 30_000L
@@ -728,7 +735,18 @@ class MockLocationService : Service() {
 
         /** See [io.github.brunoalumn.pinpoint.data.Prefs.held]. */
         internal fun heldPlace(state: MockState): Place? =
-            if (state.run == RunState.PAUSED && state.injecting) state.position?.let { Place("last", state.name, it) } else null
+            if (state.injecting && (state.mode != MoveMode.LINGER) && (state.mode != MoveMode.PINNED || state.position != state.origin)) {
+                state.position?.let { Place("last", state.name, it) }
+            } else {
+                null
+            }
+
+        /** Whether [heldPlace] keeps changing. */
+        internal fun isTravelling(state: MockState): Boolean = state.run == RunState.RUNNING &&
+            (state.mode == MoveMode.JOYSTICK || (state.mode == MoveMode.ROUTE && state.route?.finished == false))
+
+        /** A routine that was not paused finds its own way back instead. */
+        internal fun outlivesRestart(prefs: Prefs): Boolean = prefs.run == null || prefs.lastPaused
 
         internal fun shouldRestoreStickyPlace(lastPlace: Place?, lastPaused: Boolean): Boolean =
             !lastPaused && lastPlace != null && Geo.isValid(lastPlace.at.lat, lastPlace.at.lng)

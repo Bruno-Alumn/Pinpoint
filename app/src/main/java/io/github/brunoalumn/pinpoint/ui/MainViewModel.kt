@@ -1283,8 +1283,8 @@ class MainViewModel(
 
     /** Loads a saved route onto the map, ready to play or change. */
     fun openRoute(route: SavedRoute, play: Boolean = false) {
-        // Going from one route straight to the next must not let the real location through.
-        if (routeActive && !play) stop()
+        // Looking at another route must not let the real location through.
+        if (routeActive && !play) controller.leaveRoute()
         planGen++
         elevationGen++
         planJob?.cancel()
@@ -1691,13 +1691,12 @@ class MainViewModel(
                 appVersion = BuildConfig.VERSION_NAME,
                 selection = selection,
             )
-            val encoded = PinpointBackup.encode(doc)
             withContext(Dispatchers.IO) {
-                graph.contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write(encoded.toByteArray(Charsets.UTF_8))
-                } ?: throw IOException()
+                PinpointBackup.write(doc) { graph.contentResolver.openOutputStream(uri, "wt") ?: throw IOException() }
             }
             say("Backup exported (${PinpointBackup.documentSummary(doc)})")
+        } catch (e: BackupException) {
+            say(e.message ?: "The backup file could not be saved")
         } catch (_: IOException) {
             say("The backup file could not be saved")
         } catch (_: SecurityException) {
@@ -2084,9 +2083,8 @@ class MainViewModel(
                 AppUpdater.downloadApk(graph, update, onProgress)
             override fun canInstall() = graph.packageManager.canRequestPackageInstalls()
             override fun install(apk: File) = AppUpdater.installApk(graph, apk)
-            override fun say(text: String) = this@MainViewModel.say(text)
-            override fun announce(update: ReleaseUpdate) =
-                this@MainViewModel.say("Pinpoint ${update.version} is available", "Update") { openSettings(SettingsSection.ABOUT) }
+            override fun say(text: String, action: String?, onAction: () -> Unit) = this@MainViewModel.say(text, action, onAction)
+            override fun openSettings(section: SettingsSection) = this@MainViewModel.openSettings(section)
         },
         viewModelScope,
     )
@@ -2363,6 +2361,8 @@ internal object UiStateBundle {
     }
 
     private fun encodeCompactRoutine(routine: Routine): String? {
+        // Saving a shortened draft would overwrite the whole routine.
+        if (routine.steps.size > MAX_SAVED_ROUTINE_STEPS) return null
         val compact = sanitizeCompactRoutine(routine)
         return try {
             val encoded = routineJson.encodeToString(compact)

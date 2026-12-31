@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.os.PowerManager
+import android.os.SystemClock
 import io.github.brunoalumn.pinpoint.auto.Automation
 import io.github.brunoalumn.pinpoint.auto.RoutineRunner
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
@@ -27,6 +29,7 @@ import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SharedLocationResolver
 import io.github.brunoalumn.pinpoint.widget.PinpointWidget
 import io.github.brunoalumn.pinpoint.widget.WidgetState
+import io.github.brunoalumn.pinpoint.widget.WidgetSyncKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -100,8 +103,16 @@ class PinpointApp : Application() {
                 if (!hasWidgets) return@collectLatest
                 combine(session.state, store.prefs, store.library, runner.status) { state, prefs, library, routine ->
                     WidgetState.syncKey(state, prefs, library.favorites, routine?.text, resources.configuration.fontScale)
-                }.distinctUntilChanged().collect {
-                    PinpointWidget.updateAll(this@PinpointApp, force = false)
+                }.distinctUntilChanged().let { keys ->
+                    val power = getSystemService(PowerManager::class.java)
+                    var shown: WidgetSyncKey? = null
+                    var shownAt = 0L
+                    keys.collectLatest { key ->
+                        delay(shownAt + WidgetState.refreshGapMs(shown, key, power.isInteractive) - SystemClock.elapsedRealtime())
+                        PinpointWidget.updateAll(this@PinpointApp, force = false)
+                        shown = key
+                        shownAt = SystemClock.elapsedRealtime()
+                    }
                 }
             }
         }

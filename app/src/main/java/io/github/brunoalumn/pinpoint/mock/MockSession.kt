@@ -146,9 +146,28 @@ class MockSession {
         return true
     }
 
-    /** With [linger], starts area wandering right away or asks the service for the building outline. */
+    /** Drops the active route but stays mocked where it had got to. False if the real location is in use already. */
     @Synchronized
-    fun teleport(name: String, at: LatLng, linger: Boolean = false, lingerConfig: LingerConfig = LingerConfig()) {
+    fun holdHere(): Boolean {
+        val now = _state.value
+        val at = now.position
+        if (now.route == null || !now.injecting || at == null) return false
+        teleport(now.name, at, lingerConfig = now.lingerConfig)
+        return true
+    }
+
+    /**
+     * With [linger], starts area wandering right away or asks the service for the building outline. A visible
+     * joystick is ready to steer from there if [byHand]; a routine only gives way once the stick is moved.
+     */
+    @Synchronized
+    fun teleport(
+        name: String,
+        at: LatLng,
+        linger: Boolean = false,
+        lingerConfig: LingerConfig = LingerConfig(),
+        byHand: Boolean = true,
+    ) {
         if (!Geo.isValid(at.lat, at.lng)) return
         val clean = lingerConfig.sanitized()
         lookupGeneration++
@@ -216,7 +235,7 @@ class MockSession {
         publish {
             it.copy(
                 run = RunState.RUNNING,
-                mode = if (it.joystick.visible) MoveMode.JOYSTICK else MoveMode.PINNED,
+                mode = if (byHand && it.joystick.visible) MoveMode.JOYSTICK else MoveMode.PINNED,
                 name = name,
                 position = at,
                 speedMps = 0.0,

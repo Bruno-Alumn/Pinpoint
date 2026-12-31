@@ -676,6 +676,7 @@ internal fun profileSummaryText(
     return if (spd.realistic) {
         "Speed  ·  Avg ${Format.speed(spd.avgKmh, units)}  ·  Peak ${Format.speed(spd.maxKmh, units)}"
     } else {
-        "Profile  ·  ${Format.speed(spd.avgKmh, units)} steady"
+        // The pace is set, and shown, right below.
+        "Elevation and speed"
     }
 }

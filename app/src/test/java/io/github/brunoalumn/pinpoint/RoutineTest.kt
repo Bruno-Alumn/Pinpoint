@@ -73,7 +73,7 @@ class RoutineTest {
         override val state get() = session.state
         override val zone get() = this@RoutineTest.zone
         override fun now() = monday.toInstant().toEpochMilli() + scope.currentTime
-        override fun teleport(place: Place, linger: Boolean) = allowed.also { if (it) session.teleport(place.name, place.at, linger, wander) }
+        override fun teleport(place: Place, linger: Boolean) = allowed.also { if (it) session.teleport(place.name, place.at, linger, wander, byHand = false) }
         override fun play(route: SavedRoute, listed: Boolean) = allowed.also { if (it) { session.startRoute(route, wander); if (listed) history += route } }
         override fun stop() = session.stop()
         override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> {
@@ -373,6 +373,32 @@ class RoutineTest {
         minutes(1)
         assertNull(runner.status.value)
         assertTrue(stage.state.value.active)
+    }
+
+    @Test fun `a joystick left open does not end the routine`() = day { stage, runner ->
+        stage.session.teleport("Here", work.at)
+        stage.session.showJoystick(true)
+        val quick = commute.copy(steps = commute.steps.map { it.copy(linger = false, by = Travel.TELEPORT) })
+        runner.start(quick)
+        minutes(1)
+        assertEquals(0, runner.status.value!!.step)
+        minutes(31)
+        assertEquals(1, runner.status.value!!.step)
+        stage.session.stick(1.0, 0.0, true)
+        minutes(1)
+        assertNull("steering still takes over", runner.status.value)
+    }
+
+    @Test fun `steering away while waiting to leave ends the routine`() = day { stage, runner ->
+        stage.busAt = monday.plusMinutes(40).toInstant().toEpochMilli()
+        stage.session.teleport("Here", home.at)
+        stage.session.showJoystick(true)
+        runner.start(Routine(name = "Work", steps = listOf(Step(work, by = Travel.TRANSIT))))
+        minutes(2)
+        assertTrue(runner.status.value!!.text.startsWith("Leaving for Work"))
+        stage.session.stick(1.0, 0.0, true)
+        minutes(1)
+        assertNull(runner.status.value)
     }
 
     @Test fun `going somewhere travels when already mocking, and jumps when not`() = day { stage, runner ->

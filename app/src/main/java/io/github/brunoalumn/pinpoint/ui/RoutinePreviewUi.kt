@@ -26,7 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DirectionsBike
 import androidx.compose.material.icons.automirrored.rounded.DirectionsWalk
 import androidx.compose.material.icons.rounded.Apartment
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
@@ -91,7 +91,7 @@ private fun templateIcon(template: RoutineTemplate): ImageVector = when (templat
     "workday_gym" -> Icons.Rounded.FitnessCenter
     "weekend" -> Icons.Rounded.LocalCafe
     "city_loop" -> Icons.Rounded.Loop
-    else -> Icons.Rounded.AutoAwesome
+    else -> Icons.Rounded.EventRepeat
 }
 
 private fun travelIcon(travel: Travel): ImageVector = when (travel) {
@@ -102,91 +102,20 @@ private fun travelIcon(travel: Travel): ImageVector = when (travel) {
     Travel.CYCLE -> Icons.AutoMirrored.Rounded.DirectionsBike
 }
 
-/** Starter template picker shown when creating a new routine or when the Routines shelf is empty. */
+/** Starting points for a new routine. */
 @Composable
-fun RoutineTemplatesCard(
-    favorites: List<Place>,
-    onPick: (RoutineTemplate) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val templates = RoutineTemplates.all
-    val matchesById = remember(favorites) {
-        templates.associate { it.id to RoutineTemplates.matchedPlaces(it, favorites) }
-    }
-    SectionCard(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(
-                    Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-                Text("Start from a template", style = MaterialTheme.typography.titleSmall)
-            }
-            Text(
-                if (favorites.isEmpty()) "Ready-made schedules you can fill with your places"
-                else "Auto-fills matching favorites and tags",
-                Modifier.padding(top = 2.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        templates.forEachIndexed { index, template ->
-            if (index > 0) HorizontalDivider(
-                Modifier.padding(horizontal = 14.dp),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-            val matched = matchesById[template.id].orEmpty()
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button, onClickLabel = "Use ${template.name} template") { onPick(template) }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(38.dp)
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        templateIcon(template),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        template.name,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        template.summary,
-                        style = MaterialTheme.typography.bodySmall.tabular,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (matched.isNotEmpty()) {
-                        Text(
-                            "Auto-fills ${matched.joinToString(", ")}",
-                            Modifier.padding(top = 2.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
+fun RoutineTemplateList(favorites: List<Place>, onPick: (RoutineTemplate) -> Unit) {
+    val is24Hour = is24HourClock()
+    SectionLabel("Templates")
+    for (template in RoutineTemplates.all) {
+        val matched = remember(template, favorites) { RoutineTemplates.matchedPlaces(template, favorites) }
+        ListRow(
+            templateIcon(template),
+            template.name,
+            if (matched.isEmpty()) template.schedule?.let { "${template.summary}  ·  ${Format.schedule(it, is24Hour)}" } ?: template.summary else "With ${matched.joinToString(", ")}",
+            { onPick(template) },
+            clickLabel = "Use this template",
+        )
     }
 }
 
@@ -258,7 +187,7 @@ fun RoutineDryRunCard(
             )
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Dry-run timeline", style = MaterialTheme.typography.titleSmall)
+                    Text("Preview", style = MaterialTheme.typography.titleSmall)
                     if (timeline.hasWarnings) {
                         PreviewBadge(
                             text = if (timeline.warnings.size == 1) "1 note" else "${timeline.warnings.size} notes",
@@ -351,10 +280,10 @@ fun RoutinePreviewSheet(
                 overflow = TextOverflow.Ellipsis,
             )
             val scheduleSummary = routine.schedule?.takeIf { it.on }?.let {
-                "${Format.days(it.days)} at ${Format.minuteOfDay(it.minute)}"
+                Format.schedule(it, is24Hour)
             } ?: "Runs manually"
             Text(
-                "Dry-run timeline  ·  $scheduleSummary",
+                scheduleSummary,
                 Modifier.padding(top = 2.dp),
                 style = MaterialTheme.typography.bodySmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -646,7 +575,7 @@ private fun PreviewStepRow(
             }
             if (step.lateForUntil && step.stayUntilMinute != null) {
                 WarningPill(
-                    text = "Arrives after ${Format.minuteOfDay(step.stayUntilMinute)} · stay skipped",
+                    text = "Arrives after ${Format.minuteOfDay(step.stayUntilMinute, is24Hour)} · stay skipped",
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }

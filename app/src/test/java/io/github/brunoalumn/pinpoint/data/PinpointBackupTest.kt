@@ -26,6 +26,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.time.ZoneOffset
 import java.util.Locale
 
@@ -99,9 +100,9 @@ class PinpointBackupTest {
         )
 
         val doc = PinpointBackup.create(library, settings, appVersion = "1.7.0", exportedAt = 1_766_620_800_000L)
-        val json = PinpointBackup.encode(doc)
-        assertTrue(json.contains("\"format\": \"pinpoint-backup\""))
-        assertTrue(json.contains("\"version\": 1"))
+        val json = encoded(doc)
+        assertTrue(json.contains("\"format\":\"pinpoint-backup\""))
+        assertTrue(json.contains("\"version\":1"))
         // Ephemeral history is intentionally excluded from portable backups.
         assertFalse(json.contains("Transient"))
 
@@ -126,7 +127,7 @@ class PinpointBackupTest {
             appVersion = "1.7.0",
             selection = BackupSelection(favorites = true, routes = false, routines = false, settings = false),
         )
-        val parsed = PinpointBackup.parse(PinpointBackup.encode(doc))
+        val parsed = PinpointBackup.parse(encoded(doc))
         assertEquals(1, parsed.favorites.size)
         assertTrue(parsed.routes.isEmpty())
         assertTrue(parsed.routines.isEmpty())
@@ -154,9 +155,9 @@ class PinpointBackupTest {
         val tooLarge = ByteArray(PinpointBackup.MAX_BYTES + 16) { ' '.code.toByte() }
         try {
             PinpointBackup.parse(ByteArrayInputStream(tooLarge))
-            fail("Expected size guard to reject > 10 MB stream")
+            fail("Expected size guard to reject an oversized stream")
         } catch (e: BackupException) {
-            assertTrue(e.message.orEmpty().contains("10 MB"))
+            assertTrue(e.message.orEmpty().contains("32 MB"))
         }
     }
 
@@ -337,7 +338,7 @@ class PinpointBackupTest {
         store.updateSettings { it.copy(units = Units.METRIC, accuracyM = 5.0) }
 
         val backup = PinpointBackup.parse(
-            PinpointBackup.encode(
+            encoded(
                 BackupDocument(
                     format = PinpointBackup.FORMAT,
                     version = 1,
@@ -379,7 +380,7 @@ class PinpointBackupTest {
     }
 
     @Test fun `linger config round trips and clamps out of range radius in backups`() {
-        val encoded = PinpointBackup.encode(
+        val encoded = encoded(
             BackupDocument(
                 format = PinpointBackup.FORMAT,
                 version = 1,
@@ -506,7 +507,7 @@ class PinpointBackupTest {
             routes = listOf(sampleRoute()),
             routines = listOf(routine),
         )
-        val raw = PinpointBackup.encode(PinpointBackup.create(lib, fullSettings, appVersion = "1.14.0", exportedAt = 1_766_700_000L))
+        val raw = encoded(PinpointBackup.create(lib, fullSettings, appVersion = "1.14.0", exportedAt = 1_766_700_000L))
         val parsed = PinpointBackup.parse(raw)
         val store = PinpointStore(folder.root, { it.run() })
         val (plan, _) = store.applyBackup(parsed, BackupSelection(), BackupMode.REPLACE)
@@ -544,7 +545,7 @@ class PinpointBackupTest {
     }
 
     @Test fun `parse rejects deeply nested json DoS and reports accurate skipped salvage counts`() {
-        // 50,000 nested brackets under 10 MB must fail cleanly with BackupException (no StackOverflowError).
+        // 50,000 nested brackets under the size limit must fail cleanly with BackupException (no StackOverflowError).
         val nested = "[".repeat(50_000) + "]".repeat(50_000)
         try {
             PinpointBackup.parse(nested)
@@ -555,7 +556,7 @@ class PinpointBackupTest {
 
         // Clean backup reports zero skipped data.
         val cleanDoc = PinpointBackup.parse(
-            PinpointBackup.encode(
+            encoded(
                 BackupDocument(
                     format = PinpointBackup.FORMAT,
                     version = 1,
@@ -659,7 +660,7 @@ class PinpointBackupTest {
     }
 
     @Test fun `parse stream decodes utf16le and utf16be bom backup files`() {
-        val raw = PinpointBackup.encode(
+        val raw = encoded(
             BackupDocument(
                 format = PinpointBackup.FORMAT,
                 version = 1,
@@ -751,7 +752,7 @@ class PinpointBackupTest {
 
         // Slow 0.5 km/h crawl and 300 km/h rail round-trip faithfully without truncation.
         val slowRoute = sampleRoute(id = "slow", name = "Crawl").copy(speedKmh = 0.5)
-        val encoded = PinpointBackup.encode(BackupDocument(PinpointBackup.FORMAT, 1, routes = listOf(slowRoute)))
+        val encoded = encoded(BackupDocument(PinpointBackup.FORMAT, 1, routes = listOf(slowRoute)))
         assertEquals(0.5, PinpointBackup.parse(encoded).routes.single().speedKmh, 0.0)
     }
 
@@ -835,5 +836,40 @@ class PinpointBackupTest {
         assertEquals(2_998, plan.library.favorites.size)
         assertEquals(listOf("East", "West"), plan.library.favorites[0].tags)
         assertEquals(listOf("Arctic", "Ice"), plan.library.favorites[1].tags)
+    }
+
+    private fun encoded(doc: BackupDocument) = String(bytes(doc), Charsets.UTF_8)
+
+    private fun bytes(doc: BackupDocument) = ByteArrayOutputStream().also { out -> PinpointBackup.write(doc) { out } }.toByteArray()
+
+    private fun track(id: String, points: Int): SavedRoute {
+        val path = List(points) { RoutePoint(40.0 + id.hashCode() % 10 + it * 0.00001234567, -3.0 - it * 0.00001234567, ele = 600.0 + it % 100) }
+        return SavedRoute(id, "Track $id", track = path, path = path)
+    }
+
+    @Test fun `whatever can be imported and exported can be restored`() {
+        val routes = List(4) { track("r$it", 10_000) } + track("long", 150_000)
+        val doc = PinpointBackup.create(Library(routes = routes), Settings(), "1", exportedAt = 1L)
+        val file = bytes(doc)
+        assertTrue("large enough to be read directly", file.size > 10 * 1024 * 1024)
+        assertEquals(routes, PinpointBackup.parse(file.inputStream()).routes)
+        val marked = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + file
+        assertEquals("with a byte order mark", routes, PinpointBackup.parse(marked.inputStream()).routes)
+        val names = List(100) { Place("p$it", "\"家", LatLng(40.0 + it * 0.01, -3.0)) }
+        val wide = PinpointBackup.create(Library(favorites = names, routes = listOf(track("wide", 70_000))), Settings(), "1", exportedAt = 1L)
+        val utf16 = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + encoded(wide).toByteArray(Charsets.UTF_16LE)
+        assertTrue(utf16.size > 10 * 1024 * 1024)
+        assertEquals("in UTF-16", names, PinpointBackup.parse(utf16.inputStream()).favorites)
+    }
+
+    @Test fun `a backup that could not be read again is not exported`() {
+        val huge = track("a", 200_000)
+        val doc = PinpointBackup.create(Library(routes = List(4) { huge.copy(id = "r$it") }), Settings(), "1", exportedAt = 1L)
+        try {
+            PinpointBackup.write(doc) { throw AssertionError("The file is opened, which empties it") }
+            fail("Expected the size to be refused")
+        } catch (e: BackupException) {
+            assertTrue(e.message.orEmpty().contains("32 MB"))
+        }
     }
 }

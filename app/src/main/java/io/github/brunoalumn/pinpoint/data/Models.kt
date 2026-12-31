@@ -198,7 +198,7 @@ data class Prefs(
     val lastLinger: Boolean = false,
     /** Whether the last active session was explicitly paused (real GPS in use) before process death. */
     val lastPaused: Boolean = false,
-    /** Where a paused route holds its position, which is still mocked. Null in any other state. */
+    /** Where a paused route holds its position, or how far a route or the joystick had got lately. Null while [lastPlace] is still right. */
     val held: Place? = null,
     /** Whether other apps were last being given a mock position. */
     val injecting: Boolean = false,

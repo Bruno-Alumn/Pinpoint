@@ -45,6 +45,8 @@ interface Stage {
     val state: StateFlow<MockState>
     val zone: ZoneId
     fun now(): Long
+    /** Whether the phone shows 14:32 rather than 2:32 PM. */
+    val is24Hour: Boolean get() = true
     fun teleport(place: Place, linger: Boolean): Boolean
 
     /** Only a [listed] route shows up in the history. */
@@ -177,13 +179,16 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         // Once mocking is on, stopping it or steering by hand means the user has taken over.
         var watch: Job? = null
         var watchingLoop = false
+        // Steering that was going on before is what the user is leaving behind.
+        val steeredBefore = stage.state.value.mode == MoveMode.JOYSTICK
+        val parkedAt = stage.state.value.let { s -> s.position.takeIf { s.speedMps == 0.0 } }
         fun watch(includeLoop: Boolean) {
             if (watch != null && (!includeLoop || watchingLoop)) return
             watch?.cancel()
             watchingLoop = includeLoop
             watch = launch {
                 stage.state.first {
-                    !it.active || it.mode == MoveMode.JOYSTICK ||
+                    !it.active || (it.mode == MoveMode.JOYSTICK && (includeLoop || !steeredBefore || (parkedAt != null && it.position != parkedAt))) ||
                         (includeLoop && it.route != null && it.route.route.loop != LoopMode.ONCE)
                 }
                 cancelIfCurrent(runId)
@@ -403,7 +408,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         _status.value = RoutineStatus(routine, step, text, staying)
     }
 
-    private fun clock(time: Long) = Instant.ofEpochMilli(time).atZone(stage.zone).format(CLOCK)
+    private fun clock(time: Long) = Instant.ofEpochMilli(time).atZone(stage.zone).format(if (stage.is24Hour) CLOCK_24 else CLOCK_12)
 
     companion object {
         private fun walk(from: LatLng, to: LatLng, name: String): SavedRoute {
@@ -449,6 +454,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         private const val LONGEST_WAIT_MS = 2 * 3_600_000L
         private const val STALE_DEPARTURE_MS = 15 * 60_000L
         private const val CLOCK_JUMP_THRESHOLD_MS = 60_000L
-        private val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+        private val CLOCK_24: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+        private val CLOCK_12: DateTimeFormatter get() = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
     }
 }

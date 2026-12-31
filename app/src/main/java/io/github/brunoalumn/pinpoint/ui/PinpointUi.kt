@@ -50,6 +50,7 @@ import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.MapLayer
 import io.github.brunoalumn.pinpoint.data.Settings
 import io.github.brunoalumn.pinpoint.map.isDark
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.receiveAsFlow
 
 /** Shared top-bar height so MapScreen insets, DirectionsBar and SnackbarHost stay in lockstep. */
@@ -129,9 +130,10 @@ fun PinpointUi(
 ) {
     val snackbars = remember { SnackbarHostState() }
     LaunchedEffect(vm) {
-        vm.notices.receiveAsFlow().collect { notice ->
-            snackbars.currentSnackbarData?.dismiss()
-            val result = snackbars.showSnackbar(notice.text, notice.action, duration = SnackbarDuration.Short)
+        // The latest one replaces the one before.
+        vm.notices.receiveAsFlow().collectLatest { notice ->
+            val duration = if (notice.action != null) SnackbarDuration.Long else SnackbarDuration.Short
+            val result = snackbars.showSnackbar(notice.text, notice.action, duration = duration)
             if (result == SnackbarResult.ActionPerformed) notice.onAction()
         }
     }

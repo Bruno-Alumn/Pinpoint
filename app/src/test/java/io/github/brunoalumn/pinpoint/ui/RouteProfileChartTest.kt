@@ -53,7 +53,7 @@ class RouteProfileChartTest {
             "Elevation  ·  Loading…",
             profileSummaryText(steadyNoEle, ProfileMetric.ELEVATION, Units.METRIC, loadingElevation = true),
         )
-        assertTrue(profileSummaryText(steadyNoEle, ProfileMetric.SPEED, Units.METRIC, loadingElevation = false).contains("steady"))
+        assertEquals("Elevation and speed", profileSummaryText(steadyNoEle, ProfileMetric.SPEED, Units.METRIC, loadingElevation = false))
 
         val path = List(6) { i -> RoutePoint(43.30 + i * 0.001, -1.98) }
         val trip = Trip(listOf(TripLeg(TravelMode.DRIVE, 0, 5)), List(5) { 12.0 })

@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.ui
 
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -76,6 +77,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -90,6 +93,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.drawBackdrop
@@ -945,6 +949,17 @@ fun ListRow(
     }
 }
 
+/** The phone's own choice between 14:32 and 2:32 PM. */
+@Composable
+fun is24HourClock(): Boolean = DateFormat.is24HourFormat(LocalContext.current)
+
+/** Lets full-width rows reach through the [horizontal] padding of the column they are in. */
+fun Modifier.bleed(horizontal: Dp) = layout { measurable, constraints ->
+    val extra = horizontal.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = 2 * extra))
+    layout(placeable.width - 2 * extra, placeable.height) { placeable.place(-extra, 0) }
+}
+
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier) = Text(
     text,
@@ -959,29 +974,15 @@ fun EmptyState(
     title: String,
     detail: String,
     modifier: Modifier = Modifier,
-    accent: Color? = null,
     action: (@Composable () -> Unit)? = null,
 ) = Column(
     modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 44.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
 ) {
-    val badgeFill = accent?.copy(alpha = if (MaterialTheme.extra.dark) 0.16f else 0.11f)
-        ?: MaterialTheme.colorScheme.surfaceContainerHigh
-    val badgeStroke = accent?.copy(alpha = 0.32f) ?: MaterialTheme.colorScheme.outlineVariant
-    val iconTint = accent ?: MaterialTheme.colorScheme.onSurfaceVariant
-    Box(
-        Modifier
-            .size(64.dp)
-            .clip(CircleShape)
-            .background(badgeFill)
-            .border(1.dp, badgeStroke, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, null, Modifier.size(28.dp), tint = iconTint)
-    }
+    Icon(icon, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     Text(
         title,
-        Modifier.padding(top = 16.dp),
+        Modifier.padding(top = 12.dp),
         style = MaterialTheme.typography.titleMedium,
         textAlign = TextAlign.Center,
     )

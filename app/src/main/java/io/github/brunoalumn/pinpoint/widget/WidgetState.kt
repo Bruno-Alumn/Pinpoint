@@ -355,6 +355,17 @@ object WidgetState {
         }
     }
 
+    /** How long after the last refresh the next one may come. Only progress along a route can wait. */
+    fun refreshGapMs(shown: WidgetSyncKey?, next: WidgetSyncKey, screenOn: Boolean): Long {
+        val progressOnly = shown != null &&
+            shown.copy(routeProgressBucket = next.routeProgressBucket, routeRemainingBucket = next.routeRemainingBucket) == next
+        return when {
+            !progressOnly -> 0L
+            screenOn -> 3_000L
+            else -> 30_000L
+        }
+    }
+
     fun syncKey(
         state: MockState,
         prefs: Prefs,

@@ -190,7 +190,7 @@ private fun ActiveSession(vm: MainViewModel, session: DockSessionState, units: U
     val detail = when {
         paused && session.mode != MoveMode.ROUTE -> "Paused · Real location in use"
         paused && session.mode == MoveMode.ROUTE -> "Paused · Holding position"
-        routine != null -> routine?.text.orEmpty()
+        routine != null -> underTitle(routine?.text.orEmpty(), session.name)
         (session.lingerActive && session.mode != MoveMode.LINGER) || session.buildingLookup == BuildingLookupState.SEARCHING ->
             "Finding building outline…"
         session.mode == MoveMode.LINGER -> {
@@ -217,6 +217,9 @@ private fun ActiveSession(vm: MainViewModel, session: DockSessionState, units: U
         onSkip = if (routine?.staying == true) vm.runner::skip else null,
     )
 }
+
+/** The title already says where, and a narrow panel would cut off the time. */
+internal fun underTitle(status: String, title: String): String = status.removePrefix("At $title ").replaceFirstChar { it.uppercase() }
 
 @Composable
 internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Settings) {
@@ -859,7 +862,7 @@ private fun RouteOptions(
                     LoopMode.LOOP -> "Loop"
                     LoopMode.PING_PONG -> "Ping-pong"
                 },
-                snap?.let { if (it) "On roads" else "Straight" },
+                if (snap == true) "On roads" else null,
                 if (linger && loop == LoopMode.ONCE) "Linger" else null,
             ).joinToString("  ·  "),
             Modifier.weight(1f).padding(horizontal = 10.dp),

@@ -609,4 +609,14 @@ class WidgetStateTest {
         assertFalse(WidgetState.headerChrome(320, fontScale = 1.4f).showFavoriteTags)
         assertFalse(WidgetState.headerChrome(320, fontScale = 2.0f).showFavoriteTags)
     }
+
+    @Test
+    fun `only progress may wait for a refresh`() {
+        val key = WidgetState.syncKey(MockState(), Prefs(), emptyList())
+        val further = key.copy(routeProgressBucket = 10, routeRemainingBucket = 3)
+        assertEquals(0L, WidgetState.refreshGapMs(null, key, screenOn = false))
+        assertEquals(0L, WidgetState.refreshGapMs(key, further.copy(routeFinished = true), screenOn = false))
+        val dark = WidgetState.refreshGapMs(key, further, screenOn = false)
+        assertTrue(dark > WidgetState.refreshGapMs(key, further, screenOn = true))
+    }
 }

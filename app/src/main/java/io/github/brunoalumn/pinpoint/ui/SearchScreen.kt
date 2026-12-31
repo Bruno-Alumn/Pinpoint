@@ -292,7 +292,6 @@ fun SearchScreen(vm: MainViewModel) {
                         EmptyState(
                             Icons.Rounded.TravelExplore, "Go anywhere",
                             "Type a city or address, paste coordinates, or share a pin from Google Maps to Pinpoint.",
-                            accent = MaterialTheme.colorScheme.primary,
                         )
                     }
                 }

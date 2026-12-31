@@ -27,6 +27,8 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class AppUpdaterTest {
 
@@ -468,6 +470,28 @@ class AppUpdaterTest {
             assertTrue(caughtCancel)
             assertFalse(tmpCancel.exists())
             assertFalse(targetCancel.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `an unreadable APK is only blamed on the phone when it is whole`() {
+        val dir = Files.createTempDirectory("unreadable").toFile()
+        try {
+            fun apk(name: String, vararg entries: Pair<String, ByteArray>) = File(dir, name).also { file ->
+                ZipOutputStream(file.outputStream()).use { zip ->
+                    for ((path, bytes) in entries) {
+                        zip.putNextEntry(ZipEntry(path))
+                        zip.write(bytes)
+                    }
+                }
+            }
+            val whole = apk("whole.apk", "AndroidManifest.xml" to ByteArray(5_000) { (it * 31).toByte() })
+            assertTrue(AppUpdater.unreadable(whole) is ReleaseUnsupportedException)
+            val cut = File(dir, "cut.apk").apply { writeBytes(whole.readBytes().copyOf(whole.length().toInt() / 2)) }
+            assertTrue(AppUpdater.unreadable(cut) is ReleaseDamagedException)
+            assertTrue(AppUpdater.unreadable(apk("other.zip", "readme.txt" to byteArrayOf(1))) is ReleaseDamagedException)
         } finally {
             dir.deleteRecursively()
         }

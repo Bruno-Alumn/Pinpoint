@@ -29,6 +29,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.zip.ZipFile
 import java.util.Locale
 
 data class ReleaseUpdate(
@@ -48,6 +49,9 @@ class ReleaseNotReadyException(val version: String) : IOException("Pinpoint $ver
 
 /** The APK is the released one, but this phone cannot read it, most likely because its Android is too old. */
 class ReleaseUnsupportedException : IOException("Not supported on this phone")
+
+/** The published APK itself is broken or belongs to something else, so another download would not help. */
+class ReleaseDamagedException : IOException("The published APK is unusable")
 
 enum class InstallStart { OPENED, NEEDS_PERMISSION, FAILED }
 
@@ -276,7 +280,7 @@ object AppUpdater {
         val apk = downloadApk(File(context.cacheDir, "updates"), update, onProgress = onProgress)
         try {
             if (withContext(Dispatchers.IO) { replacesThisApp(context, apk) }) return apk
-            throw IOException("Downloaded APK is not an update of this app")
+            throw if (update.apkSha256 != null) ReleaseDamagedException() else IOException("Downloaded APK is not an update of this app")
         } catch (e: IOException) {
             apk.delete()
             throw e
@@ -376,7 +380,7 @@ object AppUpdater {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0
         return try {
-            val found = pm.getPackageArchiveInfo(apk.path, flags) ?: throw ReleaseUnsupportedException()
+            val found = pm.getPackageArchiveInfo(apk.path, flags) ?: throw unreadable(apk)
             val own = pm.getPackageInfo(context.packageName, flags)
             isUpdateOf(
                 candidate = found.packageName, candidateCode = PackageInfoCompat.getLongVersionCode(found), candidateSigners = signers(found, past = true),
@@ -385,6 +389,17 @@ object AppUpdater {
         } catch (_: PackageManager.NameNotFoundException) {
             false
         }
+    }
+
+    /** Android does not say why it cannot read an APK. Only one that is whole can be meant for other phones. */
+    internal fun unreadable(apk: File): IOException = try {
+        val whole = ZipFile(apk).use { zip ->
+            val manifest = zip.getEntry("AndroidManifest.xml")
+            manifest != null && zip.getInputStream(manifest).use { it.readBytes().isNotEmpty() }
+        }
+        if (whole) ReleaseUnsupportedException() else ReleaseDamagedException()
+    } catch (_: IOException) {
+        ReleaseDamagedException()
     }
 
     private fun signers(info: PackageInfo, past: Boolean): Set<String> {

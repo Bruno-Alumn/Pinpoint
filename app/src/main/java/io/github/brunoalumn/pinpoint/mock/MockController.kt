@@ -31,9 +31,9 @@ class MockController(
     ): Boolean = synchronized(controlLock) {
         if (!Geo.isValid(at.lat, at.lng) || !access.refresh()) return@synchronized false
         if (!byRoutine) onManual()
-        session.teleport(name, at, linger, lingerConfig)
+        session.teleport(name, at, linger, lingerConfig, byHand = !byRoutine)
         store.recordPlace(name, at)
-        store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger) }
+        store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger, held = null) }
         startService()
     }
 
@@ -44,7 +44,7 @@ class MockController(
         if (!byRoutine) onManual()
         session.startRoute(route, store.prefs.value.settings.linger)
         if (listed) store.recordRoute(route)
-        store.updatePrefs { it.copy(lastPlace = Place("last", route.name, firstValid.latLng), lastLinger = false) }
+        store.updatePrefs { it.copy(lastPlace = Place("last", route.name, firstValid.latLng), lastLinger = false, held = null) }
         startService()
     }
 
@@ -63,6 +63,18 @@ class MockController(
         val started = if (wasActive) startService() else teleport(name, at)
         if (!started) session.showJoystick(false)
         started
+    }
+
+    /** Leaves the active route without letting the real location through, which only a deliberate stop may do. */
+    fun leaveRoute() = synchronized(controlLock) {
+        onManual()
+        if (!session.holdHere()) {
+            // It may have arrived and begun to wander just now, which is still mocked.
+            if (!session.state.value.injecting) session.stop()
+            return@synchronized
+        }
+        val now = session.state.value
+        now.position?.let { at -> store.updatePrefs { it.copy(lastPlace = Place("last", now.name, at), lastLinger = false, held = null) } }
     }
 
     /** Stops mocking and synchronously cancels any active or pending routine. */

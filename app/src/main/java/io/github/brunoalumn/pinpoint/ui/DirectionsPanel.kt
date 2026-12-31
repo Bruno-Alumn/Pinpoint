@@ -574,9 +574,9 @@ private fun Option(
                 val stopBadge = if (stopCount > 0) "$stopCount ${if (stopCount == 1) "stop" else "stops"}" else null
                 Detail(
                     listOfNotNull(
-                        "${s.departs} to ${s.arrives}",
+                        "${Format.clock(s.departs, is24Hour)} to ${Format.clock(s.arrives, is24Hour)}",
                         stopBadge,
-                        if (stopCount == 0 && first != null) "${first.departs} from ${first.board}" else null,
+                        if (stopCount == 0 && first != null) "${Format.clock(first.departs, is24Hour)} from ${first.board}" else null,
                     ).joinToString("  ·  "),
                 )
             } else {

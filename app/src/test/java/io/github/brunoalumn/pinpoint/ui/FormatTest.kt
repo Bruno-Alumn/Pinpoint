@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Units
@@ -43,11 +44,28 @@ class FormatTest {
     }
 
     @Test
+    fun aRoutineDoesNotRepeatThePlaceInTheTitle() {
+        assertEquals("Until 8:30 AM", underTitle("At Home until 8:30 AM", "Home"))
+        assertEquals("On the way to Work", underTitle("On the way to Work", "Home to Work"))
+        assertEquals("At Home", underTitle("At Home", "Home"))
+    }
+
+    @Test
+    fun timesFollowThePhonesClock() {
+        assertEquals("8:30 AM", Format.minuteOfDay(8 * 60 + 30, is24Hour = false, locale = Locale.US))
+        assertEquals("12:00 AM", Format.minuteOfDay(0, is24Hour = false, locale = Locale.US))
+        assertEquals("2:32 PM", Format.clock("14:32", is24Hour = false, locale = Locale.US))
+        assertEquals("14:32", Format.clock("14:32", is24Hour = true))
+        assertEquals("", Format.clock("", is24Hour = false))
+        assertEquals("Weekdays at 08:00", Format.schedule(Schedule(), is24Hour = true))
+    }
+
+    @Test
     fun minuteOfDayNormalizesNegativeAndOverflowValues() {
-        assertEquals("00:00", Format.minuteOfDay(0))
-        assertEquals("08:30", Format.minuteOfDay(8 * 60 + 30))
-        assertEquals("00:05", Format.minuteOfDay(24 * 60 + 5))
-        assertEquals("23:55", Format.minuteOfDay(-5))
+        assertEquals("00:00", Format.minuteOfDay(0, is24Hour = true))
+        assertEquals("08:30", Format.minuteOfDay(8 * 60 + 30, is24Hour = true))
+        assertEquals("00:05", Format.minuteOfDay(24 * 60 + 5, is24Hour = true))
+        assertEquals("23:55", Format.minuteOfDay(-5, is24Hour = true))
     }
 
     @Test

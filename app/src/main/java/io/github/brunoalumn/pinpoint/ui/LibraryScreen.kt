@@ -178,13 +178,14 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
         if (shelf == Shelf.RECENT) LibraryFilter.filterHistory(library.history, filterQuery) else emptyList()
     }
 
-    val shelfHasItems = when (shelf) {
-        Shelf.FAVORITES -> library.favorites.isNotEmpty()
-        Shelf.ROUTES -> library.routes.isNotEmpty()
-        Shelf.ROUTINES -> library.routines.isNotEmpty()
-        Shelf.RECENT -> library.history.isNotEmpty()
+    val shelfSize = when (shelf) {
+        Shelf.FAVORITES -> library.favorites.size
+        Shelf.ROUTES -> library.routes.size
+        Shelf.ROUTINES -> library.routines.size
+        Shelf.RECENT -> library.history.size
     }
-    val showFilterBar = shelfHasItems || filterQuery.isNotEmpty()
+    val showFilterBar = shelfSize >= FILTER_FROM || filterQuery.isNotEmpty()
+    val is24Hour = is24HourClock()
 
     val export = rememberExporter(vm)
     val importGpx = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importGpx) }
@@ -239,7 +240,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
             )
         }
         AnimatedVisibility(
-            visible = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty(),
+            visible = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty() && (showFilterBar || tagFilter != FavoriteTagFilter.All),
             enter = PinpointMotion.expandEnter,
             exit = PinpointMotion.expandExit,
         ) {
@@ -303,7 +304,6 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             Icons.Rounded.StarBorder,
                             "No favorites yet",
                             "Tap the star next to any place on the map to keep it here.",
-                            accent = MaterialTheme.extra.star,
                         )
                     } else if (filteredFavorites.isEmpty()) item {
                         FilteredEmptyState("No matching favorites", clearFilters)
@@ -345,8 +345,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         EmptyState(
                             Icons.Rounded.Route,
                             "No saved routes yet",
-                            "Draw or import a GPX, KML, or GeoJSON route on the map, then save it to keep it here.",
-                            accent = MaterialTheme.colorScheme.primary,
+                            "Draw a route on the map, or import a GPX, KML or GeoJSON file, then save it.",
                             action = {
                                 SecondaryButton("Import route", { importGpx.launch(arrayOf("*/*")) }, icon = Icons.Rounded.FileOpen)
                             },
@@ -385,17 +384,12 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         EmptyState(
                             Icons.Rounded.EventRepeat,
                             "No routines yet",
-                            "Chain places together, such as home, work and the gym, and let Pinpoint live the day for you.",
-                            accent = MaterialTheme.colorScheme.primary,
+                            "A routine moves between places, such as home, work and the gym, at the times you set.",
                             action = {
                                 SecondaryButton("New routine", { vm.editRoutine(null) }, icon = Icons.Rounded.Add)
                             },
                         )
-                        RoutineTemplatesCard(
-                            favorites = library.favorites,
-                            onPick = vm::applyRoutineTemplate,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        )
+                        RoutineTemplateList(library.favorites, vm::applyRoutineTemplate)
                     } else if (filteredRoutines.isEmpty()) item {
                         FilteredEmptyState("No matching routines", clearFilters)
                     }
@@ -403,7 +397,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         val now = running?.takeIf { it.routine.id == r.id }
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.live
                         ListRow(
-                            Icons.Rounded.EventRepeat, r.name, now?.text ?: describe(r), { vm.editRoutine(r) },
+                            Icons.Rounded.EventRepeat, r.name, now?.text ?: describe(r, is24Hour), { vm.editRoutine(r) },
                             Modifier.animateItem(), clickLabel = "Edit",
                             tint = if (now != null) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         ) {
@@ -565,8 +559,11 @@ private fun RowMenu(name: String, items: @Composable (close: () -> Unit) -> Unit
     PinpointMenu(open, { open = false }) { items { open = false } }
 }
 
-private fun describe(r: Routine): String {
-    val schedule = r.schedule?.takeIf { it.on }?.let { "${Format.days(it.days)} at ${Format.minuteOfDay(it.minute)}" }
+/** Shorter lists fit on the screen, where there is nothing to filter. */
+private const val FILTER_FROM = 8
+
+private fun describe(r: Routine, is24Hour: Boolean): String {
+    val schedule = r.schedule?.takeIf { it.on }?.let { Format.schedule(it, is24Hour) }
     return listOfNotNull(schedule, if (r.steps.size == 1) "1 step" else "${r.steps.size} steps").joinToString("  ·  ")
 }
 

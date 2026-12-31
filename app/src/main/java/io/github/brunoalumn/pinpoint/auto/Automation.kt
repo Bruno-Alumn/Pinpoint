@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
+import android.text.format.DateFormat
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import io.github.brunoalumn.pinpoint.MainActivity
@@ -45,6 +46,7 @@ class Automation(private val app: PinpointApp) : Stage {
 
     override val state: StateFlow<MockState> get() = app.session.state
     override val zone: ZoneId get() = ZoneId.systemDefault()
+    override val is24Hour: Boolean get() = DateFormat.is24HourFormat(app)
     override fun now(): Long = System.currentTimeMillis()
     override fun teleport(place: Place, linger: Boolean) = app.controller.teleport(place.name, place.at, linger, byRoutine = true)
     override fun play(route: SavedRoute, listed: Boolean) = app.controller.playRoute(route, byRoutine = true, listed = listed)

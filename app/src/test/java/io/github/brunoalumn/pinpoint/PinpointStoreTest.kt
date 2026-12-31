@@ -9,6 +9,7 @@ import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -150,6 +151,15 @@ class PinpointStoreTest {
         assertEquals(full, store.library.value.history)
     }
 
+    @Test fun `a very large damaged file is set aside whole`() {
+        val good = """{"favorites":[{"id":"a","name":"Office","at":{"lat":40.0,"lng":-3.0}}],"routes":[1]"""
+        File(folder.root, "library.json").writeText(good + " ".repeat(11 * 1024 * 1024) + "}")
+        assertTrue(open().library.value.favorites.isEmpty())
+        assertTrue(File(folder.root, "library.json.damaged").length() > 11 * 1024 * 1024)
+        File(folder.root, "library.json").writeText("$good}")
+        assertEquals("Office", open().library.value.favorites.single().name)
+    }
+
     @Test fun `a damaged file is set aside`() {
         store.addFavorite("Home", madrid)
         File(folder.root, "library.json").writeText("{\"favorites\":[{")
@@ -186,5 +196,19 @@ class PinpointStoreTest {
         cache.clear()
         assertEquals(0, cache.sizeBytes)
         assertNull(cache.get("osm/1/0/0"))
+    }
+
+    @Test fun `long tracks in the history never crowd out the library`() {
+        val path = List(100_000) { RoutePoint(40.0 + it * 0.00001234567, -3.0, ele = 600.0) }
+        open().apply {
+            addFavorite("Home", LatLng(1.0, 1.0))
+            recordRoute(route("Stroll", madrid, paris))
+            repeat(6) { recordRoute(SavedRoute("", "Track $it", track = path, path = path.map { p -> p.copy(lng = -3.0 - it) })) }
+            recordPlace("Office", LatLng(2.0, 2.0))
+        }
+        val history = open().library.value.history
+        assertEquals("Home", open().library.value.favorites.single().name)
+        assertEquals(listOf("Office", "Track 5", "Track 4", "Stroll"), history.map { it.name })
+        assertFalse(File(folder.root, "library.json.damaged").exists())
     }
 }

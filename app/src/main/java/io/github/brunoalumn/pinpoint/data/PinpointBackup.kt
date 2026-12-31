@@ -5,11 +5,13 @@ import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.core.Geo
+import io.github.brunoalumn.pinpoint.core.GpxCodec
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.map.OfflineMapCache
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -21,11 +23,13 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneId
@@ -164,22 +168,26 @@ data class BackupPlan(
 object PinpointBackup {
     const val FORMAT = "pinpoint-backup"
     const val CURRENT_VERSION = 1
-    const val MAX_BYTES = 10 * 1024 * 1024
+    const val MAX_BYTES = 32 * 1024 * 1024
+
+    /** Looking for the intact entries of a damaged file takes many times its size in memory. */
+    private const val MAX_SALVAGE_CHARS = 10 * 1024 * 1024
     internal const val MAX_JSON_DEPTH = 64
     internal const val MAX_FAVORITES = 2_000
     internal const val MAX_ROUTES = 500
     internal const val MAX_ROUTINES = 200
     internal const val MAX_STEPS_PER_ROUTINE = 100
-    internal const val MAX_POINTS_PER_ROUTE = 100_000
+    internal const val MAX_POINTS_PER_ROUTE = GpxCodec.MAX_POINTS
 
     private const val SAME_PLACE_M = 5.0
     private val STILL_INTERVALS_MS = listOf(1000L, 2000L, 5000L)
     private val MOVING_INTERVALS_MS = listOf(200L, 500L, 1000L)
     private val FILE_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
 
+    @OptIn(ExperimentalSerializationApi::class)
     private val ENCODE_JSON = Json {
-        prettyPrint = true
         encodeDefaults = true
+        explicitNulls = false
         ignoreUnknownKeys = true
         coerceInputValues = true
     }
@@ -225,11 +233,41 @@ object PinpointBackup {
         settings = if (selection.settings) sanitizeSettings(settings) else null,
     )
 
-    fun encode(document: BackupDocument): String = ENCODE_JSON.encodeToString(BackupDocument.serializer(), document)
+    /**
+     * Writes [document] to what [open] returns, which is left alone if [parse] would refuse the result.
+     * It is never held in memory, where a large library leaves too little room for it.
+     *
+     * @throws BackupException if it would be too large.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    fun write(document: BackupDocument, open: () -> OutputStream) {
+        ENCODE_JSON.encodeToStream(BackupDocument.serializer(), document, SizeCheck())
+        open().use { ENCODE_JSON.encodeToStream(BackupDocument.serializer(), document, it) }
+    }
+
+    private class SizeCheck : OutputStream() {
+        private var size = 0L
+        override fun write(b: Int) = add(1)
+        override fun write(b: ByteArray, off: Int, len: Int) = add(len)
+        private fun add(count: Int) {
+            size += count
+            if (size > MAX_BYTES) throw BackupException("This backup would be larger than 32 MB. Leave routes out, or delete long ones first.")
+        }
+    }
 
     fun parse(input: InputStream): BackupDocument {
         val bytes = readBounded(input, MAX_BYTES)
+        if (bytes.size > MAX_SALVAGE_CHARS) decodeLarge(bytes)?.let { return usable(it) }
         return parse(decodeText(bytes))
+    }
+
+    /** Spares a large file the detour through text. Null if anything about it needs a closer look. */
+    @OptIn(ExperimentalSerializationApi::class)
+    private fun decodeLarge(bytes: ByteArray): BackupDocument? {
+        // UTF-16, whose bytes say nothing on their own.
+        if (bytes[0] == 0xFE.toByte() || bytes[0] == 0xFF.toByte()) return null
+        checkJsonDepth(bytes.size, MAX_JSON_DEPTH) { bytes[it].toInt().toChar() }
+        return decodeIntact { DECODE_JSON.decodeFromStream(BackupDocument.serializer(), bytes.inputStream()) }
     }
 
     private fun decodeText(bytes: ByteArray): String {
@@ -255,10 +293,12 @@ object PinpointBackup {
 
     fun parse(raw: String): BackupDocument {
         val cleanRaw = raw.removePrefix("\uFEFF")
-        if (cleanRaw.toByteArray(StandardCharsets.UTF_8).size > MAX_BYTES) {
-            throw BackupException("Backup file is larger than 10 MB.")
+        if (cleanRaw.length > MAX_BYTES) {
+            throw BackupException("Backup file is larger than 32 MB.")
         }
-        checkJsonDepth(cleanRaw, MAX_JSON_DEPTH)
+        checkJsonDepth(cleanRaw.length, MAX_JSON_DEPTH) { cleanRaw[it] }
+        decodeIntact { DECODE_JSON.decodeFromString(BackupDocument.serializer(), cleanRaw) }?.let { return usable(it) }
+        if (cleanRaw.length > MAX_SALVAGE_CHARS) throw BackupException("This file is not a valid Pinpoint backup.")
         val root = try {
             DECODE_JSON.parseToJsonElement(cleanRaw) as? JsonObject
         } catch (e: SerializationException) {
@@ -280,12 +320,24 @@ object PinpointBackup {
             throw BackupException("This backup needs a newer version of Pinpoint.")
         }
 
-        val decoded = decodeDocumentResilient(root, version)
+        return usable(decodeDocumentResilient(root, version))
+    }
+
+    private fun usable(decoded: BackupDocument): BackupDocument {
         val sanitized = sanitizeDocument(decoded)
         if (sanitized.isEmpty) {
             throw BackupException("This backup has nothing to restore.")
         }
         return sanitized
+    }
+
+    /** Null if anything about the file needs a closer look. */
+    private inline fun decodeIntact(decode: () -> BackupDocument): BackupDocument? = try {
+        decode().takeIf { it.format == FORMAT && it.version in 1..CURRENT_VERSION }
+    } catch (_: SerializationException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     /**
@@ -374,12 +426,12 @@ object PinpointBackup {
     }
 
     /** Linear O(N) nesting guard to prevent StackOverflowError in recursive JSON parsing. */
-    private fun checkJsonDepth(raw: String, maxDepth: Int) {
+    private inline fun checkJsonDepth(length: Int, maxDepth: Int, charAt: (Int) -> Char) {
         var depth = 0
         var inString = false
         var escaped = false
-        for (i in raw.indices) {
-            val c = raw[i]
+        for (i in 0 until length) {
+            val c = charAt(i)
             if (inString) {
                 if (escaped) {
                     escaped = false
@@ -555,8 +607,8 @@ object PinpointBackup {
     }
 
     private fun readBounded(input: InputStream, maxBytes: Int): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(8192)
+        val chunks = ArrayList<ByteArray>()
+        val buf = ByteArray(64 * 1024)
         var total = 0
         try {
             while (true) {
@@ -564,15 +616,21 @@ object PinpointBackup {
                 if (read < 0) break
                 if (read == 0) continue
                 total += read
-                if (total > maxBytes) throw BackupException("Backup file is larger than 10 MB.")
-                out.write(buf, 0, read)
+                if (total > maxBytes) throw BackupException("Backup file is larger than 32 MB.")
+                chunks += buf.copyOf(read)
             }
         } catch (e: BackupException) {
             throw e
         } catch (e: IOException) {
             throw BackupException("This file could not be read.", e)
         }
-        return out.toByteArray()
+        val out = ByteArray(total)
+        var at = 0
+        for (chunk in chunks) {
+            chunk.copyInto(out, at)
+            at += chunk.size
+        }
+        return out
     }
 
     private fun sanitizeDocument(doc: BackupDocument): BackupDocument {

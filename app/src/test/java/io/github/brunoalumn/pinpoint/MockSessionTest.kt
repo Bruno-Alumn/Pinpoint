@@ -249,4 +249,27 @@ class MockSessionTest {
         session.seekRoute(Double.NaN)
         assertEquals(total * 0.6, state.route!!.travelled, 1e-6)
     }
+
+    @Test fun `leaving a route stays mocked where it had got to`() {
+        val route = SavedRoute("r", "Trip", path = listOf(RoutePoint(0.0, 0.0), RoutePoint(0.0, 0.01)), speedKmh = 36.0)
+        fun leave(prepare: MockSession.() -> Unit) = MockSession().apply {
+            startRoute(route)
+            tick(10.0)
+            prepare()
+            val at = state.value.position
+            assertTrue(holdHere())
+            assertNull(state.value.route)
+            assertTrue(state.value.injecting)
+            assertEquals(at, tick(1.0)!!.position)
+        }
+        leave { }
+        leave { pause() }
+        leave { repeat(400) { tick(1.0) } }
+        leave { showJoystick(true); stick(1.0, 0.0, true); tick(1.0) }
+
+        val paused = MockSession().apply { startRoute(route); showJoystick(true); stick(1.0, 0.0, true); pause() }
+        assertFalse("the real location is in use already", paused.state.value.injecting)
+        assertFalse(paused.holdHere())
+        assertFalse(MockSession().apply { teleport("Home", LatLng(1.0, 1.0)) }.holdHere())
+    }
 }

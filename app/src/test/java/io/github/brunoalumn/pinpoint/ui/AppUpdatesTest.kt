@@ -3,6 +3,7 @@ package io.github.brunoalumn.pinpoint.ui
 import io.github.brunoalumn.pinpoint.net.AppUpdater
 import io.github.brunoalumn.pinpoint.net.HttpStatusException
 import io.github.brunoalumn.pinpoint.net.InstallStart
+import io.github.brunoalumn.pinpoint.net.ReleaseDamagedException
 import io.github.brunoalumn.pinpoint.net.ReleaseNotReadyException
 import io.github.brunoalumn.pinpoint.net.ReleaseUnsupportedException
 import io.github.brunoalumn.pinpoint.net.ReleaseUpdate
@@ -39,7 +40,8 @@ class AppUpdatesTest {
         var allowed = true
         val installed = ArrayList<File>()
         val said = ArrayList<String>()
-        var announced = 0
+        val actions = ArrayList<Pair<String?, () -> Unit>>()
+        val opened = ArrayList<SettingsSection>()
         override fun now() = time
         override suspend fun fetchLatest(): ReleaseUpdate? {
             checks++
@@ -56,8 +58,11 @@ class AppUpdatesTest {
             installed += apk
             return InstallStart.OPENED
         }
-        override fun say(text: String) { said += text }
-        override fun announce(update: ReleaseUpdate) { announced++ }
+        override fun say(text: String, action: String?, onAction: () -> Unit) {
+            said += text
+            actions += action to onAction
+        }
+        override fun openSettings(section: SettingsSection) { opened += section }
     }
 
     private fun test(body: suspend TestScope.(Host, AppUpdates) -> Unit) = runTest {
@@ -127,6 +132,23 @@ class AppUpdatesTest {
         assertEquals(UpdateState.Error("Pinpoint 9.0.0 does not support this phone"), updates.state)
     }
 
+    @Test fun `a damaged release is not blamed on the phone or the connection`() = test { host, updates ->
+        host.apk.completeExceptionally(ReleaseDamagedException())
+        updates.download(update)
+        runCurrent()
+        assertEquals(UpdateState.Error("The file published for 9.0.0 is damaged. Try again later"), updates.state)
+    }
+
+    @Test fun `the update message leads to the update`() = test { host, updates ->
+        updates.onResume(autoCheck = true)
+        runCurrent()
+        val (label, open) = host.actions.single()
+        assertEquals("Update", label)
+        assertTrue("only when tapped", host.opened.isEmpty())
+        open()
+        assertEquals(listOf(SettingsSection.ABOUT), host.opened)
+    }
+
     @Test fun `installs after the permission was given`() = test { host, updates ->
         host.allowed = false
         host.lastCheck = host.time
@@ -163,7 +185,7 @@ class AppUpdatesTest {
         updates.onResume(autoCheck = true)
         runCurrent()
         assertEquals("also after being up to date", 2, host.checks)
-        assertEquals(1, host.announced)
+        assertEquals(listOf("Pinpoint 9.0.0 is available"), host.said)
         host.time += day
         updates.onResume(autoCheck = true)
         runCurrent()

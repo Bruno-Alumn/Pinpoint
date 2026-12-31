@@ -155,7 +155,7 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
             if (routine.id.isEmpty() && routine.steps.isEmpty()) {
-                RoutineTemplatesCard(library.favorites, vm::applyRoutineTemplate)
+                Column(Modifier.bleed(16.dp)) { RoutineTemplateList(library.favorites, vm::applyRoutineTemplate) }
             }
             if (routine.steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth()) {
@@ -383,7 +383,7 @@ private fun TimelineStepRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        stepSummary(index, step, showStay),
+                        stepSummary(index, step, showStay, is24HourClock()),
                         style = MaterialTheme.typography.bodySmall.tabular,
                         color = if (missing) MaterialTheme.extra.paused else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -493,7 +493,7 @@ private fun TimelineStepRow(
     }
 }
 
-private fun stepSummary(index: Int, step: Step, showStay: Boolean): String = listOfNotNull(
+private fun stepSummary(index: Int, step: Step, showStay: Boolean, is24Hour: Boolean): String = listOfNotNull(
     if (!step.hasTarget) "Needs a place" else null,
     when {
         step.route != null -> "Follow route"
@@ -501,7 +501,7 @@ private fun stepSummary(index: Int, step: Step, showStay: Boolean): String = lis
         else -> step.by.label
     },
     if (showStay) {
-        step.until?.let { "Until ${Format.minuteOfDay(it)}" }
+        step.until?.let { "Until ${Format.minuteOfDay(it, is24Hour)}" }
             ?: if (step.minutes > 0) "Stay ${Format.duration(step.minutes * 60.0)}" else "No stay"
     } else null,
     if (step.linger) "Linger" else null,
@@ -520,7 +520,7 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
     )
     if (until != null) {
         SecondaryButton(
-            "Stay until ${Format.minuteOfDay(until)}",
+            "Stay until ${Format.minuteOfDay(until, is24HourClock())}",
             { picking = true },
             Modifier.fillMaxWidth().padding(top = 8.dp),
         )
@@ -551,13 +551,14 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
 private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
     var picking by remember { mutableStateOf(false) }
     val on = schedule?.on == true
+    val is24Hour = is24HourClock()
     val wrapDays = LocalDensity.current.fontScale >= 1.35f
     PinpointSwitchRow(
         title = "Run on a schedule",
         checked = on,
         onCheckedChange = { onChange((schedule ?: Schedule()).copy(on = it)) },
         detail = if (schedule != null && on) {
-            "${if (schedule.days.isEmpty()) "Choose a day" else Format.days(schedule.days)} at ${Format.minuteOfDay(schedule.minute)}"
+            if (schedule.days.isEmpty()) "Choose a day" else Format.schedule(schedule, is24Hour)
         } else {
             "Starts by itself at a set time"
         },
@@ -599,7 +600,7 @@ private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = C
                 }
             }
         }
-        SecondaryButton("Start at ${Format.minuteOfDay(schedule.minute)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp))
+        SecondaryButton("Start at ${Format.minuteOfDay(schedule.minute, is24Hour)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp))
         if (picking) TimeDialog("Start time", schedule.minute, { picking = false }) { onChange(schedule.copy(minute = it)) }
     }
 }
@@ -640,7 +641,7 @@ private fun ScheduleDayChip(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
-    val state = rememberTimePickerState(minute / 60 % 24, minute % 60, is24Hour = true)
+    val state = rememberTimePickerState(minute / 60 % 24, minute % 60, is24Hour = is24HourClock())
     val compactHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
     AlertDialog(
         onDismissRequest = onDismiss,

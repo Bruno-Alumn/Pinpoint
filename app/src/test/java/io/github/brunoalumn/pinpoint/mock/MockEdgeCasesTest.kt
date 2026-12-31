@@ -17,6 +17,7 @@ import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripBuilder
 import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.Prefs
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Units
 import org.junit.Assert.assertEquals
@@ -716,20 +717,41 @@ class MockEdgeCasesTest {
     }
 
     @Test
-    fun onlyAPausedRouteHoldsItsPlaceForARestart() {
+    fun aRestartGoesOnFromWhereARouteOrTheJoystickHadGot() {
         val session = MockSession()
         val held = { MockLocationService.heldPlace(session.state.value) }
         assertNull(held())
         session.startRoute(SavedRoute("r", "Trip", path = listOf(RoutePoint(0.0, 0.0), RoutePoint(0.0, 0.01)), speedKmh = 36.0))
         session.tick(10.0)
-        assertNull("a playing route is restored from its last place", held())
+        assertEquals(session.state.value.position, held()!!.at)
+        assertTrue(MockLocationService.isTravelling(session.state.value))
         session.pause()
+        assertFalse(MockLocationService.isTravelling(session.state.value))
         assertEquals(Place("last", "Trip", session.state.value.position!!), held())
         session.resume()
-        assertNull(held())
+        repeat(400) { session.tick(1.0) }
+        assertTrue(session.state.value.route!!.finished)
+        assertFalse(MockLocationService.isTravelling(session.state.value))
+        assertEquals("not back at the start", session.state.value.position, held()!!.at)
         session.teleport("Home", LatLng(1.0, 1.0))
+        assertNull("a pin is remembered as the last place", held())
+        session.showJoystick(true)
+        session.stick(1.0, 0.0, held = true)
+        assertTrue(MockLocationService.isTravelling(session.state.value))
+        assertNotNull(held())
+        session.tick(1.0)
+        session.showJoystick(false)
+        assertEquals("steered away from the last place", session.state.value.position, held()!!.at)
         session.pause()
         assertNull("a paused pin gives the real location back", held())
+    }
+
+    @Test
+    fun aRunningRoutineFindsItsOwnWayBackAfterARestart() {
+        val run = RoutineRun(Routine(name = "Day", steps = listOf(Step(Place("h", "Home", LatLng(1.0, 1.0))))), 0, null)
+        assertTrue(MockLocationService.outlivesRestart(Prefs()))
+        assertFalse(MockLocationService.outlivesRestart(Prefs(run = run)))
+        assertTrue(MockLocationService.outlivesRestart(Prefs(run = run, lastPaused = true)))
     }
 
     @Test

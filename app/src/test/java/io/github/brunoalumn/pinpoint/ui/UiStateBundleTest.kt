@@ -297,4 +297,16 @@ class UiStateBundleTest {
         )
         assertEquals(64, requireNotNull(UiStateBundle.restore(handle)).pin?.favoriteId?.length)
     }
+
+    @Test
+    fun aRoutineTooLongToKeepIsNotRestoredShortened() {
+        val steps = List(41) { Step(place = Place("p$it", "Place $it", LatLng(it.toDouble(), 0.0))) }
+        fun restored(count: Int): Routine? {
+            val handle = SavedStateHandle()
+            UiStateBundle.save(handle, SavedUiState(routine = Routine("r", "Long", steps.take(count))))
+            return requireNotNull(UiStateBundle.restore(handle)).routine
+        }
+        assertEquals(40, restored(40)!!.steps.size)
+        assertNull("saving it would lose the last step", restored(41))
+    }
 }

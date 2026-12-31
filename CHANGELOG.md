@@ -2,6 +2,30 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.3
+
+Opening another route no longer gives your real location away, and large libraries and backups stay safe.
+
+### Privacy
+- **Browsing routes stays mocked**: opening or importing a route while another one is active holds your mocked position instead of ending the session and letting the real location through.
+- **No jump after a restart**: if Android restarts Pinpoint during a route, while steering, or after you close the joystick, it carries on from where you had got to (at most 30 seconds earlier) instead of jumping back to the start.
+
+### Reliability
+- **Large libraries**: playing several very long tracks could make the library too big to open again, and favorites, routes and routines would be gone. The history now keeps fewer long tracks, and larger libraries still open.
+- **Large backups**: a backup with long tracks could be exported but not restored. Backups are now much smaller, can hold more, no longer run out of memory, and say so if they are still too large.
+- **Routines and the joystick**: a joystick left open no longer cancels a routine. Steering away still takes over.
+- **Long routines**: closing the app while editing a routine with more than 40 steps can no longer shorten it.
+- **Damaged updates**: a broken release file is reported as such, not as an unsupported phone.
+
+### Performance
+- **Widget**: progress along a route is refreshed less often, above all while the screen is off.
+
+### Design
+- **Your clock**: times follow the phone's 12 or 24-hour setting everywhere.
+- **Shorter lists, fewer controls**: filters appear once there is something to filter, and empty screens and routine templates are plain lists.
+- **Time to react**: messages with an Undo or Update button stay for 10 seconds instead of 4, and a newer message replaces an older one at once.
+- **Less repetition**: the route panel and running routines no longer say the same thing twice.
+
 ## 1.15.2
 
 Your real location stays hidden in more situations, and updates are checked before they are installed.

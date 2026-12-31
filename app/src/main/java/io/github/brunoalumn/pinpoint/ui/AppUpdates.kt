@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import io.github.brunoalumn.pinpoint.net.AppUpdater
 import io.github.brunoalumn.pinpoint.net.HttpStatusException
 import io.github.brunoalumn.pinpoint.net.InstallStart
+import io.github.brunoalumn.pinpoint.net.ReleaseDamagedException
 import io.github.brunoalumn.pinpoint.net.ReleaseNotReadyException
 import io.github.brunoalumn.pinpoint.net.ReleaseUnsupportedException
 import io.github.brunoalumn.pinpoint.net.ReleaseUpdate
@@ -41,8 +42,8 @@ interface UpdateHost {
     suspend fun download(update: ReleaseUpdate, onProgress: (Long, Long) -> Unit): File
     fun canInstall(): Boolean
     fun install(apk: File): InstallStart
-    fun say(text: String)
-    fun announce(update: ReleaseUpdate)
+    fun say(text: String, action: String? = null, onAction: () -> Unit = {})
+    fun openSettings(section: SettingsSection)
 }
 
 /** Finds, downloads and hands over new versions. Only to be used from the main thread. */
@@ -76,7 +77,9 @@ class AppUpdates(private val host: UpdateHost, private val scope: CoroutineScope
                 host.lastCheck = host.now()
                 if (found != null) {
                     state = UpdateState.Available(found)
-                    if (!manual) host.announce(found)
+                    if (!manual) {
+                        host.say("Pinpoint ${found.version} is available", "Update") { host.openSettings(SettingsSection.ABOUT) }
+                    }
                 } else {
                     state = UpdateState.UpToDate
                     if (manual) host.say("Pinpoint is up to date")
@@ -113,6 +116,8 @@ class AppUpdates(private val host: UpdateHost, private val scope: CoroutineScope
                 throw e
             } catch (_: ReleaseUnsupportedException) {
                 state = UpdateState.Error("Pinpoint ${update.version} does not support this phone")
+            } catch (_: ReleaseDamagedException) {
+                state = UpdateState.Error("The file published for ${update.version} is damaged. Try again later")
             } catch (_: Exception) {
                 state = UpdateState.Error("Download failed", update)
             }

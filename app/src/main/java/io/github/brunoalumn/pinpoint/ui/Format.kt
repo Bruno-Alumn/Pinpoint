@@ -1,8 +1,10 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Units
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
@@ -110,10 +112,19 @@ object Format {
         }
     }
 
-    fun minuteOfDay(minute: Int): String {
-        val normalized = Math.floorMod(minute, 24 * 60)
-        return String.format(Locale.ROOT, "%02d:%02d", normalized / 60, normalized % 60)
+    fun minuteOfDay(minute: Int, is24Hour: Boolean, locale: Locale = Locale.getDefault()): String {
+        val time = LocalTime.ofSecondOfDay(Math.floorMod(minute, 24 * 60) * 60L)
+        return if (is24Hour) CLOCK_24.format(time) else DateTimeFormatter.ofPattern("h:mm a", locale).format(time)
     }
+
+    /** Puts a time that came as "14:32" the way the phone shows times. */
+    fun clock(time: String?, is24Hour: Boolean, locale: Locale = Locale.getDefault()): String {
+        val parsed = runCatching { LocalTime.parse(time) }.getOrNull() ?: return time.orEmpty()
+        return minuteOfDay(parsed.toSecondOfDay() / 60, is24Hour, locale)
+    }
+
+    fun schedule(schedule: Schedule, is24Hour: Boolean): String =
+        "${days(schedule.days)} at ${minuteOfDay(schedule.minute, is24Hour)}"
 
     /** Clock time at [epochMillis], with a "+Nd" suffix when it lands on a later calendar day than [referenceMillis]. */
     fun clockTime(

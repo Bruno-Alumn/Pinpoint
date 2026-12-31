@@ -44,7 +44,7 @@ object RoutineTemplates {
         RoutineTemplate(
             id = "workday",
             name = "Workday commute",
-            summary = "Home → Work → Home  ·  Weekdays at 08:00",
+            summary = "Home → Work → Home",
             atEnd = AtEnd.STAY,
             schedule = Schedule(minute = 8 * 60, days = (1..5).toSet(), on = true),
             slots = listOf(
@@ -77,7 +77,7 @@ object RoutineTemplates {
         RoutineTemplate(
             id = "workday_gym",
             name = "Workday + Gym",
-            summary = "Home → Work → Gym → Home  ·  Mon, Wed, Fri at 07:45",
+            summary = "Home → Work → Gym → Home",
             atEnd = AtEnd.STAY,
             schedule = Schedule(minute = 7 * 60 + 45, days = setOf(1, 3, 5), on = true),
             slots = listOf(
@@ -118,7 +118,7 @@ object RoutineTemplates {
         RoutineTemplate(
             id = "weekend",
             name = "Weekend outing",
-            summary = "Home → Café → Errands → Home  ·  Weekends at 10:30",
+            summary = "Home → Café → Errands → Home",
             atEnd = AtEnd.STAY,
             schedule = Schedule(minute = 10 * 60 + 30, days = setOf(6, 7), on = true),
             slots = listOf(

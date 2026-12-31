@@ -9,6 +9,7 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -16,6 +17,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
@@ -198,7 +201,7 @@ class PinpointStore(
     }
 
     private fun record(entry: HistoryEntry, isRepeat: (HistoryEntry) -> Boolean) = libraryFile.update { lib ->
-        lib.copy(history = (listOf(entry) + lib.history.filterNot(isRepeat)).take(MAX_HISTORY))
+        lib.copy(history = (listOf(entry) + lib.history.filterNot(isRepeat)).capped())
     }
 
     fun removeHistory(id: String) {
@@ -215,7 +218,7 @@ class PinpointStore(
     fun restoreHistoryEntry(entry: HistoryEntry, index: Int) = libraryFile.update { lib ->
         if (lib.history.any { it.id == entry.id }) return@update lib
         val withoutTwin = lib.history.filterNot { sameHistoryEntry(it, entry) }
-        lib.copy(history = withoutTwin.insert(index, entry).take(MAX_HISTORY))
+        lib.copy(history = withoutTwin.insert(index, entry).capped())
     }
 
     fun clearHistory() = libraryFile.update { it.copy(history = emptyList()) }
@@ -228,7 +231,16 @@ class PinpointStore(
                 if (merged.size >= MAX_HISTORY) break
             }
         }
-        lib.copy(history = merged)
+        lib.copy(history = merged.capped())
+    }
+
+    /** Recorded tracks can be huge, and the file must stay small enough to load. The latest entry always stays. */
+    private fun List<HistoryEntry>.capped(): List<HistoryEntry> {
+        var points = 0
+        return take(MAX_HISTORY).filterIndexed { i, entry ->
+            val size = entry.route?.let { it.path.size + it.track.size + it.stops.size } ?: 0
+            (i == 0 || points + size <= MAX_HISTORY_POINTS).also { fits -> if (fits) points += size }
+        }
     }
 
     // Backup
@@ -301,6 +313,7 @@ class PinpointStore(
 
     fun updateSettings(change: (Settings) -> Settings) = prefsFile.update { it.copy(settings = change(it.settings)) }
 
+    @OptIn(ExperimentalSerializationApi::class)
     private inner class JsonFile<T : Any>(
         private val file: File,
         private val serializer: KSerializer<T>,
@@ -367,21 +380,28 @@ class PinpointStore(
                 quarantine()
                 return null
             }
-            val raw = try {
-                file.readText(StandardCharsets.UTF_8)
+            return try {
+                // A library full of long tracks is too large to hold as text as well.
+                file.inputStream().buffered().use { JSON.decodeFromStream(serializer, it) }
             } catch (_: IOException) {
                 quarantine()
-                return null
-            }
-            return try {
-                JSON.decodeFromString(serializer, raw)
+                null
             } catch (_: SerializationException) {
-                quarantine()
-                salvage?.invoke(raw)?.also { salvagedOnLoad = true }
+                rescue()
             } catch (_: IllegalArgumentException) {
-                quarantine()
-                salvage?.invoke(raw)?.also { salvagedOnLoad = true }
+                rescue()
             }
+        }
+
+        private fun rescue(): T? {
+            // Picking a larger file apart could run out of memory on every launch.
+            val raw = if (file.length() > MAX_SALVAGE_BYTES) null else try {
+                file.readText(StandardCharsets.UTF_8)
+            } catch (_: IOException) {
+                null
+            }
+            quarantine()
+            return raw?.let { salvage?.invoke(it) }?.also { salvagedOnLoad = true }
         }
 
         private fun quarantine() {
@@ -395,27 +415,27 @@ class PinpointStore(
             synchronized(writeLock) {
                 val snapshot = flow.value
                 if (snapshot == lastSaved) return
-                val encoded = try {
-                    JSON.encodeToString(serializer, snapshot).toByteArray(StandardCharsets.UTF_8)
-                } catch (_: SerializationException) {
-                    return
-                } catch (_: IllegalArgumentException) {
-                    return
-                }
                 val temp = File(file.path + ".tmp")
                 var committed = false
                 try {
                     file.parentFile?.mkdirs()
                     temp.outputStream().use {
-                        it.write(encoded)
+                        val buffered = it.buffered()
+                        JSON.encodeToStream(serializer, snapshot, buffered)
+                        buffered.flush()
                         it.fd.sync()
                     }
-                    if (temp.renameTo(file)) {
+                    // Better to miss a change than to keep what could not be loaded again.
+                    if (temp.length() <= MAX_STORE_BYTES && temp.renameTo(file)) {
                         lastSaved = snapshot
                         committed = true
                     }
                 } catch (_: IOException) {
                     // A full disk loses this save, not the running session; the next change retries.
+                } catch (_: SerializationException) {
+                    // Nothing that can be written.
+                } catch (_: IllegalArgumentException) {
+                    // Nothing that can be written.
                 } finally {
                     if (!committed) temp.delete()
                 }
@@ -425,7 +445,9 @@ class PinpointStore(
 
     companion object {
         const val MAX_HISTORY = 50
-        private const val MAX_STORE_BYTES = 32L * 1024 * 1024
+        internal const val MAX_HISTORY_POINTS = 450_000
+        private const val MAX_STORE_BYTES = 96L * 1024 * 1024
+        private const val MAX_SALVAGE_BYTES = 10L * 1024 * 1024
         private const val SAME_PLACE_M = 5.0
         private val JSON = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
