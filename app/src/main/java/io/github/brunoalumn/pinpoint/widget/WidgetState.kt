@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.widget
 
 import androidx.compose.runtime.Immutable
+import io.github.brunoalumn.pinpoint.auto.routineDetail
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerMode
@@ -139,15 +140,23 @@ object WidgetState {
         WidgetLayoutMode.TALL -> minHeightDp >= tallHeight(fontScale) + PROGRESS_DP
     }
 
-    private fun mediumHeight(fontScale: Float) = 114 + 40 * (scaleOf(fontScale) - 1f)
+    /** Whether a second line fits below the title. In a single row with large text it would be cut in half. */
+    fun roomForSubtitle(mode: WidgetLayoutMode, minHeightDp: Int, fontScale: Float = 1f): Boolean =
+        mode != WidgetLayoutMode.COMPACT || minHeightDp >= 54 + 36 * (scaleOf(fontScale) - 1f)
+
+    private fun mediumHeight(fontScale: Float) = 114 + 50 * (scaleOf(fontScale) - 1f)
     private fun tallHeight(fontScale: Float) = 190 + 95 * (scaleOf(fontScale) - 1f)
 
     private fun scaleOf(fontScale: Float) = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2f) else 1f
 
-    fun visibleFavoriteCount(minWidthDp: Int, mode: WidgetLayoutMode): Int = when (mode) {
-        WidgetLayoutMode.COMPACT -> 0
-        WidgetLayoutMode.MEDIUM -> if (minWidthDp >= 290) 3 else 2
-        WidgetLayoutMode.TALL -> MAX_FAVORITES
+    /** The places for favorites to use, in order. With large text one takes a whole row, as two would show only a few letters. */
+    fun favoriteSlots(minWidthDp: Int, mode: WidgetLayoutMode, fontScale: Float = 1f): List<Int> {
+        val oneInARow = minWidthDp / scaleOf(fontScale) < 160
+        return when (mode) {
+            WidgetLayoutMode.COMPACT -> emptyList()
+            WidgetLayoutMode.MEDIUM -> if (minWidthDp / scaleOf(fontScale) >= 290) listOf(0, 1, 2) else if (oneInARow) listOf(0) else listOf(0, 1)
+            WidgetLayoutMode.TALL -> if (oneInARow) listOf(0, 2) else listOf(0, 1, 2, 3)
+        }
     }
 
     /**
@@ -265,11 +274,12 @@ object WidgetState {
         }
         val hasMore = favorites.size > MAX_FAVORITES
         val progress = routeProgressPercent(state)
+        val routine = routineStatus?.let { routineDetail(cleanSingleLine(it), cleanSingleLine(state.name)) }
 
         return when (state.run) {
             RunState.RUNNING -> {
                 val title = cleanSingleLine(state.name).ifEmpty { "Mock location" }
-                val subtitle = activeSubtitle(state, units, routineStatus)
+                val subtitle = activeSubtitle(state, units, routine)
                 WidgetSnapshot(
                     status = WidgetStatus.ACTIVE,
                     badgeLabel = "LIVE",
@@ -281,12 +291,12 @@ object WidgetState {
                     favorites = topFavorites,
                     hasMoreFavorites = hasMore,
                     contentDescription = "Pinpoint live at $title. $subtitle",
-                    compactSubtitle = activeCompactSubtitle(state, units, routineStatus, subtitle),
+                    compactSubtitle = activeCompactSubtitle(state, units, routine, subtitle),
                 )
             }
             RunState.PAUSED -> {
                 val title = cleanSingleLine(state.name).ifEmpty { "Mock location" }
-                val subtitle = pausedSubtitle(state, progress, routineStatus)
+                val subtitle = pausedSubtitle(state, progress, routine)
                 WidgetSnapshot(
                     status = WidgetStatus.PAUSED,
                     badgeLabel = "PAUSED",
@@ -298,7 +308,7 @@ object WidgetState {
                     favorites = topFavorites,
                     hasMoreFavorites = hasMore,
                     contentDescription = "Pinpoint paused at $title. $subtitle",
-                    compactSubtitle = pausedCompactSubtitle(state, progress, routineStatus, subtitle),
+                    compactSubtitle = pausedCompactSubtitle(state, progress, routine, subtitle),
                 )
             }
             RunState.IDLE -> {

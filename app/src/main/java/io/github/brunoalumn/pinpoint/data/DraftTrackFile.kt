@@ -9,7 +9,7 @@ import java.io.IOException
 import java.nio.charset.StandardCharsets
 
 /**
- * Holds the one unsaved recorded track in the route editor, which is too large for saved instance state.
+ * Holds the one unsaved route in the editor that has a recorded track or many stops, which is too large for saved instance state.
  * The state keeps only a token, so a file left by an earlier session is never picked up by mistake.
  */
 class DraftTrackFile(private val file: File) {
@@ -46,7 +46,7 @@ class DraftTrackFile(private val file: File) {
                 .takeIf { it.token == token }
                 ?.takeIf { entry ->
                     val r = entry.route
-                    r.track.isNotEmpty() && r.path.size >= 2 &&
+                    (r.track.isNotEmpty() || r.stops.isNotEmpty()) && r.path.size >= 2 &&
                         (r.track + r.path + r.stops).all { Geo.isValid(it.lat, it.lng) }
                 }
         } catch (_: IOException) {

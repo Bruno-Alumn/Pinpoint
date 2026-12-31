@@ -242,18 +242,18 @@ class WidgetStateTest {
     }
 
     @Test
-    fun `layoutMode and visibleFavoriteCount adapt across compact medium and tall sizes`() {
+    fun `layoutMode and favoriteSlots adapt across compact medium and tall sizes`() {
         assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(180, 72))
         assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(320, 96))
         assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(160, 140))
-        assertEquals(0, WidgetState.visibleFavoriteCount(320, WidgetState.layoutMode(320, 96)))
+        assertEquals(0, WidgetState.favoriteSlots(320, WidgetState.layoutMode(320, 96)).size)
 
         assertEquals(WidgetLayoutMode.MEDIUM, WidgetState.layoutMode(250, 120))
-        assertEquals(2, WidgetState.visibleFavoriteCount(250, WidgetState.layoutMode(250, 120)))
-        assertEquals(3, WidgetState.visibleFavoriteCount(310, WidgetState.layoutMode(310, 120)))
+        assertEquals(2, WidgetState.favoriteSlots(250, WidgetState.layoutMode(250, 120)).size)
+        assertEquals(3, WidgetState.favoriteSlots(310, WidgetState.layoutMode(310, 120)).size)
 
         assertEquals(WidgetLayoutMode.TALL, WidgetState.layoutMode(280, 190))
-        assertEquals(4, WidgetState.visibleFavoriteCount(280, WidgetState.layoutMode(280, 190)))
+        assertEquals(4, WidgetState.favoriteSlots(280, WidgetState.layoutMode(280, 190)).size)
     }
 
     @Test
@@ -264,6 +264,19 @@ class WidgetStateTest {
         // Larger text takes more room.
         assertEquals(WidgetLayoutMode.TALL, WidgetState.layoutMode(280, 215))
         assertEquals(WidgetLayoutMode.MEDIUM, WidgetState.layoutMode(280, 215, fontScale = 1.3f))
+        // One name in a row stays readable where two would show a few letters each.
+        assertEquals(listOf(0), WidgetState.favoriteSlots(250, WidgetLayoutMode.MEDIUM, 2f))
+        assertEquals(listOf(0, 2), WidgetState.favoriteSlots(250, WidgetLayoutMode.TALL, 2f))
+        assertEquals(listOf(0, 1), WidgetState.favoriteSlots(250, WidgetLayoutMode.MEDIUM, 1.3f))
+        // Heights at which names were cut on a real widget host.
+        for ((height, scale) in listOf(126 to 1.3f, 136 to 1.5f, 158 to 2f)) {
+            assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(280, height, scale))
+        }
+        assertTrue(WidgetState.roomForSubtitle(WidgetLayoutMode.COMPACT, 56))
+        assertFalse(WidgetState.roomForSubtitle(WidgetLayoutMode.COMPACT, 70, 1.5f))
+        assertFalse(WidgetState.roomForSubtitle(WidgetLayoutMode.COMPACT, 84, 2f))
+        assertTrue(WidgetState.roomForSubtitle(WidgetLayoutMode.COMPACT, 90, 2f))
+        assertTrue(WidgetState.roomForSubtitle(WidgetLayoutMode.MEDIUM, 164, 2f))
         // A route's bar never takes the place of the favorites.
         assertFalse(WidgetState.roomForProgress(WidgetLayoutMode.MEDIUM, 120))
         assertTrue(WidgetState.roomForProgress(WidgetLayoutMode.MEDIUM, 126))
@@ -634,5 +647,14 @@ class WidgetStateTest {
         assertEquals(0L, WidgetState.refreshGapMs(key, further.copy(routeFinished = true), screenOn = false))
         val dark = WidgetState.refreshGapMs(key, further, screenOn = false)
         assertTrue(dark > WidgetState.refreshGapMs(key, further, screenOn = true))
+    }
+
+    @Test
+    fun `a routine does not repeat the place in the title`() {
+        val at = MockState(run = RunState.RUNNING, name = "Seine walk", mode = MoveMode.PINNED, position = donostia)
+        fun line(status: String) = WidgetState.snapshot(at, Prefs(), emptyList(), routineStatus = status).subtitle
+        assertEquals("Until 8:14 AM", line("At Seine walk until 8:14 AM"))
+        assertEquals("On the way to Louvre", line("On the way to Louvre"))
+        assertEquals(line("Along Seine walk"), WidgetState.snapshot(at, Prefs(), emptyList()).subtitle)
     }
 }

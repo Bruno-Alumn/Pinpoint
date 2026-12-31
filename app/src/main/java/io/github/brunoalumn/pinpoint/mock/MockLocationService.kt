@@ -15,6 +15,7 @@ import android.os.SystemClock
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import io.github.brunoalumn.pinpoint.auto.routineDetail
 import io.github.brunoalumn.pinpoint.MainActivity
 import io.github.brunoalumn.pinpoint.R
 import io.github.brunoalumn.pinpoint.app
@@ -573,7 +574,7 @@ class MockLocationService : Service() {
                 val cruising = s.run == RunState.RUNNING && s.mode == MoveMode.JOYSTICK && s.joystick.cruise
                 val route = s.route
                 val body = buildList {
-                    routine?.let(::add)
+                    routine?.let { routineDetail(it, s.name) }?.let(::add)
                     s.position?.let { add(Format.coordinates(it, 5)) }
                     when {
                         s.run == RunState.PAUSED && s.mode != MoveMode.ROUTE -> add("real location in use")

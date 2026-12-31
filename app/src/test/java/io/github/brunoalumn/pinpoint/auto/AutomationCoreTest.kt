@@ -797,4 +797,12 @@ class AutomationCoreTest {
         assertFalse("force stopped long before", AlarmReceiver.isUpdateExit(requested, at, at + 60_000, sdk = 33))
         assertFalse(AlarmReceiver.isUpdateExit(ApplicationExitInfo.REASON_CRASH, at, at, sdk = 33))
     }
+
+    @Test fun `an alarm that is running late is not skipped`() {
+        val due = 1_800_000_000_000L
+        assertTrue(Automation.isRunningLate(due, lastDue = 0L, nowMs = due + 3 * 60_000L))
+        assertFalse("already run", Automation.isRunningLate(due, lastDue = due, nowMs = due + 3 * 60_000L))
+        assertFalse("still to come", Automation.isRunningLate(due, lastDue = 0L, nowMs = due - 1))
+        assertFalse("too long ago", Automation.isRunningLate(due, lastDue = 0L, nowMs = due + Automation.MAX_STALE_ALARM_MS + 1))
+    }
 }

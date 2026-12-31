@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import io.github.brunoalumn.pinpoint.auto.routineDetail
 import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.Place
@@ -45,9 +46,9 @@ class FormatTest {
 
     @Test
     fun aRoutineDoesNotRepeatThePlaceInTheTitle() {
-        assertEquals("Until 8:30 AM", underTitle("At Home until 8:30 AM", "Home"))
-        assertEquals("On the way to Work", underTitle("On the way to Work", "Home to Work"))
-        assertEquals("At Home", underTitle("At Home", "Home"))
+        assertEquals("Until 8:30 AM", routineDetail("At Home until 8:30 AM", "Home"))
+        assertEquals("On the way to Work", routineDetail("On the way to Work", "Home to Work"))
+        assertNull(routineDetail("At Home", "Home"))
     }
 
     @Test

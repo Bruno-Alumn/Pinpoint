@@ -820,7 +820,13 @@ class MockSession {
         var returningNow = now.lingerReturning
         val fix = when {
             now.mode == MoveMode.ROUTE && sim != null -> {
-                val r = sim.step(dt, now.route?.let { pace(it.route) })
+                val stepped = sim.step(dt, now.route?.let { pace(it.route) })
+                // A paused route stands still where it is, which after steering away is not on the route.
+                val r = if (sim.paused && stepped.position != position) {
+                    stepped.copy(position = position, bearing = now.bearing, elevation = null)
+                } else {
+                    stepped
+                }
                 val routeStatus = now.route
                 val wanders = now.lingerConfig.mode == LingerMode.AREA
                 // Paused wandering gives the real location back, so a paused route waits at its end instead.

@@ -252,7 +252,7 @@ private fun OfflinePlanSummary(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                "About ${Format.bytes(plan.estimatedDownloadBytes)}" + if (plan.coversBothLightAndDark) ", for the light and dark map" else "",
+                (if (plan.estimatedDownloadBytes < 100 * 1024) "Less than ${Format.bytes(100 * 1024)}" else "About ${Format.bytes(plan.estimatedDownloadBytes)}") + if (plan.coversBothLightAndDark) ", for the light and dark map" else "",
                 style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

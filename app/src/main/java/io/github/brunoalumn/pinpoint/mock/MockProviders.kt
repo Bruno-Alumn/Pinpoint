@@ -257,6 +257,8 @@ class MockProviders(context: Context) {
         /** Process-wide lock serializing test-provider install/push/remove against startup clearLeftovers(). */
         private val providerLock = Any()
 
+        private const val MAX_CLOCK_STEP_MS = 60_000L
+
         /** Process-wide monotonic clock shared across service restarts (guarded by [providerLock]). */
         private val processClock = MonotonicClock()
 
@@ -314,6 +316,7 @@ class MockProviders(context: Context) {
         /**
          * Ensures injected fix timestamps stay strictly monotonic across rapid mode handoffs,
          * Pause -> Resume cycles, and NTP backward wall-clock steps so Android FLP never drops fixes.
+         * A clock that was set back by more is followed, or the time would stand still for as long.
          */
         internal fun monotonicTimestamps(
             rawTimeMs: Long,
@@ -321,7 +324,7 @@ class MockProviders(context: Context) {
             lastTimeMs: Long,
             lastElapsedNanos: Long,
         ): Pair<Long, Long> {
-            val time = if (lastTimeMs > 0L && rawTimeMs < lastTimeMs) lastTimeMs else rawTimeMs
+            val time = if (lastTimeMs > 0L && rawTimeMs < lastTimeMs && lastTimeMs - rawTimeMs <= MAX_CLOCK_STEP_MS) lastTimeMs else rawTimeMs
             val elapsed = if (lastElapsedNanos > 0L && rawElapsedNanos <= lastElapsedNanos) {
                 lastElapsedNanos + 1L
             } else {

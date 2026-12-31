@@ -202,8 +202,22 @@ data class RouteDraft(
 
 internal fun SavedRoute.toDraft() = RouteDraft(
     id, name.ifEmpty { null }, stops, track, snap, loop, speedKmh, path,
-    snapped = snap && stops.size > 1, suggested = trip, realistic = realistic, linger = linger,
-)
+    suggested = trip, realistic = realistic, linger = linger,
+    // It may have been saved before its way along roads was found.
+).let { it.copy(snapped = snap && stops.size > 1 && (trip != null || path.size != straightPath(it).size)) }
+
+/** The points of a route to connect, in order. */
+private fun legs(d: RouteDraft): List<RoutePoint> {
+    val open = listOfNotNull(d.track.lastOrNull()) + d.stops
+    val start = d.track.firstOrNull() ?: d.stops.firstOrNull() ?: return open
+    val closes = d.loop == LoopMode.LOOP && d.track.size + d.stops.size > 1 &&
+        Geo.distance(open.last().latLng, start.latLng) > 1
+    return if (closes) open + start else open
+}
+
+private fun straightPath(d: RouteDraft): List<RoutePoint> =
+    // The first leg starts on the track's last point, which is already in the line.
+    d.track + RoutePlanner.straight(legs(d)).drop(if (d.track.isEmpty()) 0 else 1)
 
 @Immutable
 sealed interface SearchState {
@@ -531,12 +545,12 @@ class MainViewModel(
         }
     }
 
-    /** Keeps a recorded track across process death. Saved instance state is too small to carry one. */
+    /** Keeps a recorded track, or a route of many stops, across process death. Saved instance state is too small for either. */
     private fun storeDraftTrack() {
         val current = draft
         val last = storedTrack
         if (last?.first === current) return
-        if (current.track.isEmpty()) {
+        if (current.track.isEmpty() && current.stops.size <= UiStateBundle.MAX_SAVED_DRAFT_STOPS) {
             if (last != null) graph.updateDraftTrack { clear() }
             storedTrack = null
             return
@@ -568,7 +582,8 @@ class MainViewModel(
     }
 
     private fun snapshotUiState(): SavedUiState = SavedUiState(
-        screen = _screen,
+        // What a place was being picked for is not kept, so go back to where it was asked for.
+        screen = if (_screen == Screen.SEARCH) picking?.back ?: _screen else _screen,
         tab = tab,
         shelf = _shelf,
         mapFavoriteTag = _mapFavoriteTag,
@@ -1287,21 +1302,9 @@ class MainViewModel(
     }
 
     /** The stops the planner has to connect, including the way back when looping. */
-    private fun legs(d: RouteDraft): List<RoutePoint> {
-        val open = listOfNotNull(d.track.lastOrNull()) + d.stops
-        val start = d.track.firstOrNull() ?: d.stops.firstOrNull() ?: return open
-        val closes = d.loop == LoopMode.LOOP && d.track.size + d.stops.size > 1 &&
-            Geo.distance(open.last().latLng, start.latLng) > 1
-        return if (closes) open + start else open
-    }
-
     /** Whether the way along roads was still being looked up. A path of its own is left alone, as offline it could not be found again. */
     private fun lacksWay(d: RouteDraft): Boolean =
         d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
-
-    private fun straightPath(d: RouteDraft): List<RoutePoint> =
-        // The first leg starts on the track's last point, which is already in the line.
-        d.track + RoutePlanner.straight(legs(d)).drop(if (d.track.isEmpty()) 0 else 1)
 
     private fun replan() {
         val gen = ++planGen
@@ -1389,7 +1392,10 @@ class MainViewModel(
         opened = draft
         persistSavedState()
         val playing = play && play()
-        if (!play) map.fit(route.path.map { it.latLng })
+        if (!play) {
+            map.fit(route.path.map { it.latLng })
+            if (lacksWay(draft)) replan()
+        }
         val text = notice ?: if (play && !playing) NO_ACCESS else if (ended && !lost) ending else null
         if (lost) say(text ?: "Your earlier route was replaced", "Undo") { bringBack(before) } else if (text != null) say(text)
     }
@@ -2595,7 +2601,7 @@ internal object UiStateBundle {
                     loop = restored.draftLoop,
                     speedKmh = restored.draftSpeedKmh,
                     path = saved.path,
-                    snapped = restored.draftSnap && saved.stops.size > 1,
+                    snapped = restored.draftSnap && saved.toDraft().snapped,
                     suggested = saved.trip,
                     realistic = restored.draftRealistic,
                     linger = restored.draftLinger,

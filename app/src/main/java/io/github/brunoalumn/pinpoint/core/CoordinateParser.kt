@@ -64,6 +64,7 @@ object CoordinateParser {
     )
 
     private val DATA_PIN = Regex("""!3d\s*([+-]?\d+(?:\.\d+)?)!4d\s*([+-]?\d+(?:\.\d+)?)""")
+    private val DATA_STOP = Regex("""!1d\s*([+-]?\d+(?:\.\d+)?)!2d\s*([+-]?\d+(?:\.\d+)?)""")
     private val AT = Regex("""@\s*($NUM)\s*,\s*($NUM)""")
     private val PATH_PAIR_SEGMENT = Regex("""^($NUM),\s*($NUM)(?:,.*)?$""")
     private val PATH_PREFIXES = setOf("place", "search", "dir", "l")
@@ -170,6 +171,7 @@ object CoordinateParser {
         val params = queryParams(uri.substringAfter('?', "").substringBefore('#'))
         val q = params["q"] ?: params["query"] ?: params["name"] ?: params["address"] ?: params["destination"] ?: params["daddr"]
         val text = q
+            ?: directionsEnd(uri)
             ?: PLACE_NAME.find(uri)?.groupValues?.get(1)?.let(::decode)
             ?: SEARCH_NAME.find(uri)?.groupValues?.get(1)?.let(::decode)
         return text?.trim()?.takeIf { it.isNotEmpty() }
@@ -229,6 +231,15 @@ object CoordinateParser {
         val qLat = params["lat"]
         val qLon = params["lon"] ?: params["lng"]
         if (qLat != null && qLon != null) pair(qLat, qLon)?.let { return ParsedLocation(it, label) }
+        // Directions lead to their end. The other places are the start and stops, and the camera is somewhere between them.
+        directionsEnd(url)?.let { end ->
+            (parseDecimal(end) ?: parseDms(end))?.let { return ParsedLocation(it) }
+            // Places without a position are listed too, so the last position is the end's only if no other place follows.
+            DATA_STOP.findAll(decoded).lastOrNull()?.takeIf { decoded.indexOf("!1m", it.range.last) < 0 }?.let { m ->
+                pair(m.groupValues[2], m.groupValues[1])?.let { return ParsedLocation(it, end) }
+            }
+            return null
+        }
         findPathPair(decoded)?.let { return ParsedLocation(it, label) }
         for (re in listOf(AT, OSM_HASH)) {
             re.find(decoded)?.let { m ->
@@ -236,6 +247,15 @@ object CoordinateParser {
             }
         }
         return PLACE_NAME.find(url)?.groupValues?.get(1)?.let { parseDms(decode(it)) }?.let { ParsedLocation(it) }
+    }
+
+    /** The last place of a `/dir/start/stop/end/@camera/data=...` link, as text or as coordinates. */
+    private fun directionsEnd(url: String): String? {
+        val path = url.substringBefore('?').substringBefore('#')
+        val from = path.indexOf("/dir/", ignoreCase = true).takeIf { it >= 0 } ?: return null
+        return path.substring(from + 5).split('/')
+            .takeWhile { !it.startsWith("@") && !it.startsWith("data=", ignoreCase = true) && !it.startsWith("am=", ignoreCase = true) }
+            .lastOrNull { it.isNotBlank() }?.let(::decode)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     /** Linear O(N) backtracking-free scan for `/place/.../lat,lng`, `/search/...`, `/dir/...`, `/l/...` URLs. */

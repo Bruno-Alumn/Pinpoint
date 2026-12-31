@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.brunoalumn.pinpoint.auto.routineDetail
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LingerMode
@@ -188,10 +189,11 @@ private fun currentInjectingPosition(vm: MainViewModel): io.github.brunoalumn.pi
 private fun ActiveSession(vm: MainViewModel, session: DockSessionState, units: Units, modifier: Modifier = Modifier) {
     val paused = session.paused
     val routine by vm.runner.status.collectAsStateWithLifecycle()
+    val doing = routine?.text?.let { routineDetail(it, session.name) }
     val detail = when {
         paused && session.mode != MoveMode.ROUTE -> "Paused · Real location in use"
         paused && session.mode == MoveMode.ROUTE -> "Paused · Holding position"
-        routine != null -> underTitle(routine?.text.orEmpty(), session.name)
+        doing != null -> doing
         (session.lingerActive && session.mode != MoveMode.LINGER) || session.buildingLookup == BuildingLookupState.SEARCHING ->
             "Finding building outline…"
         session.mode == MoveMode.LINGER -> {
@@ -221,9 +223,6 @@ private fun ActiveSession(vm: MainViewModel, session: DockSessionState, units: U
         onSkip = if (routine?.staying == true) vm.runner::skip else null,
     )
 }
-
-/** The title already says where, and a narrow panel would cut off the time. */
-internal fun underTitle(status: String, title: String): String = status.removePrefix("At $title ").replaceFirstChar { it.uppercase() }
 
 @Composable
 internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Settings) {
@@ -523,13 +522,13 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
         Row(verticalAlignment = Alignment.CenterVertically) {
             PlainIconButton(Icons.AutoMirrored.Rounded.Undo, "Undo last stop", vm::undoStop, enabled = !draft.isEmpty)
             PlainIconButton(Icons.Rounded.SwapVert, "Reverse route", vm::reverseRoute, enabled = draft.playable)
-            PlainIconButton(Icons.Rounded.BookmarkAdd, "Save route", { naming = true }, enabled = draft.playable)
+            PlainIconButton(Icons.Rounded.BookmarkAdd, "Save route", { naming = true }, enabled = draft.playable && !vm.planning)
             Box {
                 PlainIconButton(Icons.Rounded.MoreVert, "More route actions", { menu = true })
                 PinpointMenu(menu, { menu = false }) {
                     MenuItem("Directions", Icons.Rounded.Directions) { menu = false; vm.openDirections() }
                     MenuItem("Import route", Icons.Rounded.FileOpen) { menu = false; open.launch(arrayOf("*/*")) }
-                    MenuItem("Export GPX", Icons.Rounded.SaveAlt, draft.playable) {
+                    MenuItem("Export GPX", Icons.Rounded.SaveAlt, draft.playable && !vm.planning) {
                         menu = false
                         export(draft.toRoute(draft.name ?: vm.suggestedName()))
                     }
@@ -867,7 +866,7 @@ private fun RouteOptions(
                 when (loop) {
                     LoopMode.ONCE -> "Once"
                     LoopMode.LOOP -> "Loop"
-                    LoopMode.PING_PONG -> "Ping-pong"
+                    LoopMode.PING_PONG -> "Both ways"
                 },
                 if (snap == true) "On roads" else null,
                 if (linger && loop == LoopMode.ONCE) "Linger" else null,
@@ -905,7 +904,7 @@ private fun RouteOptions(
 
 @Composable
 private fun LoopControl(loop: LoopMode, onChange: (LoopMode) -> Unit, modes: List<LoopMode>) = Segmented(
-    listOf(LoopMode.ONCE to "Once", LoopMode.LOOP to "Loop", LoopMode.PING_PONG to "Ping-pong").filter { it.first in modes },
+    listOf(LoopMode.ONCE to "Once", LoopMode.LOOP to "Loop", LoopMode.PING_PONG to "Both ways").filter { it.first in modes },
     loop,
     onChange,
     Modifier.fillMaxWidth(),

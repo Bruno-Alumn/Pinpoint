@@ -2,6 +2,25 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.9
+
+Shared directions lead to the right place, late routines still run, and routes and widgets keep what they show.
+
+### Reliability
+- **Google Maps directions**: a shared link opens at its destination. It used to open at the start, or somewhere along the way.
+- **Joystick on a route**: closing it leaves you where you steered to, instead of jumping back to the route.
+- **Late routines**: opening Pinpoint while a scheduled start is running late no longer cancels it for the day.
+- **Routes saved before their roads were found** follow the roads when you open them again. They used to stay in straight lines while claiming otherwise. Saving waits until the way is found.
+- **Drawn routes with more than 50 stops** come back whole after Android closes Pinpoint in the background.
+- **Setting the phone's clock back** no longer freezes the time other apps see with your location.
+- **GeoJSON routes** are named after their file, not after a place along the way.
+- **Picking a place for a routine or directions**: if Android closes Pinpoint meanwhile, you return to where you were instead of dropping a pin.
+
+### Design
+- **Widget with large text**: nothing is cut off, down to a single row. Favorites get a row each where two would show only a few letters.
+- **Routines on a route** show how far along it you are, instead of the name of the route twice, in the widget and the notification.
+- **Plainer words**: routes go "Both ways" instead of "Ping-pong", and tiny map downloads no longer say "0.0 MB".
+
 ## 1.15.8
 
 Satellite and terrain maps no longer go blank far from towns, climbs are measured properly, and the widget fits its space.

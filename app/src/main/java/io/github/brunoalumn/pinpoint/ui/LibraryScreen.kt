@@ -363,6 +363,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             Modifier.animateItem(),
                             tint = if (activeRoute) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             clickLabel = "Show on map",
+                            detailLines = 2,
                         ) {
                             if (activeRoute) {
                                 LiveBeaconDot(
@@ -596,7 +597,7 @@ private fun describe(
         when (route.loop) {
             LoopMode.ONCE -> null
             LoopMode.LOOP -> "Loop"
-            LoopMode.PING_PONG -> "Ping-pong"
+            LoopMode.PING_PONG -> "Both\u00A0ways"
         },
     ).joinToString("  ·  ")
 }

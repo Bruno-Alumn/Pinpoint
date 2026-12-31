@@ -253,7 +253,12 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                     }
                 }
             }
-            show(routine, index, if (plan == null) "At ${step.name}" else "On the way to ${step.name}")
+            val doing = when {
+                plan != null -> "On the way to"
+                step.route != null && deadline == null -> "Along"
+                else -> "At"
+            }
+            show(routine, index, "$doing ${step.name}")
             stage.remember(RoutineRun(routine, index, deadline, lap, stage.state.value.position))
             if (!go(step, plan, resumed = deadline != null, along)) {
                 watch?.cancel()
@@ -470,4 +475,10 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         private val CLOCK_24: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         private val CLOCK_12: DateTimeFormatter get() = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
     }
+}
+
+/** What a routine is doing, for below a [title] that already says where. Null if that is all there is to say. */
+internal fun routineDetail(status: String, title: String): String? = when (status) {
+    "At $title", "Along $title" -> null
+    else -> status.removePrefix("At $title ").replaceFirstChar { it.uppercase() }
 }

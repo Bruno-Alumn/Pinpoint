@@ -356,6 +356,10 @@ object PinpointWidget {
         views.setTextViewText(R.id.widget_title, snapshot.title)
         views.setTextViewText(R.id.widget_subtitle, WidgetState.subtitleForWidth(snapshot, minWidthDp, fontScale))
         views.setViewVisibility(
+            R.id.widget_subtitle,
+            if (WidgetState.roomForSubtitle(mode, minHeightDp, fontScale)) View.VISIBLE else View.GONE,
+        )
+        views.setViewVisibility(
             R.id.widget_primary_pill_label,
             if (chrome.showPrimaryPillLabel) View.VISIBLE else View.GONE,
         )
@@ -420,7 +424,7 @@ object PinpointWidget {
 
         if (mode != WidgetLayoutMode.COMPACT) {
             bindRouteProgress(views, snapshot, WidgetState.roomForProgress(mode, minHeightDp, fontScale))
-            bindFavorites(context, views, snapshot, mode, minWidthDp, chrome.showFavoriteTags, openPending)
+            bindFavorites(context, views, snapshot, mode, WidgetState.favoriteSlots(minWidthDp, mode, fontScale), chrome.showFavoriteTags, openPending)
         }
 
         return views
@@ -445,12 +449,11 @@ object PinpointWidget {
         views: RemoteViews,
         snapshot: WidgetSnapshot,
         mode: WidgetLayoutMode,
-        minWidthDp: Int,
+        slots: List<Int>,
         showFavoriteTags: Boolean,
         openPending: PendingIntent,
     ) {
-        val slots = WidgetState.visibleFavoriteCount(minWidthDp, mode)
-        val visibleFavs = snapshot.favorites.take(slots)
+        val visibleFavs = snapshot.favorites.take(slots.size)
         if (visibleFavs.isEmpty()) {
             views.setViewVisibility(R.id.widget_favorites_row, View.GONE)
             if (mode == WidgetLayoutMode.TALL) {
@@ -464,16 +467,16 @@ object PinpointWidget {
         views.setViewVisibility(R.id.widget_favorites_empty, View.GONE)
         views.setViewVisibility(R.id.widget_favorites_row, View.VISIBLE)
         if (mode == WidgetLayoutMode.TALL) {
-            views.setViewVisibility(R.id.widget_favorites_row_2, if (visibleFavs.size > 2) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_favorites_row_2, if (slots.take(visibleFavs.size).any { it >= 2 }) View.VISIBLE else View.GONE)
         }
 
         val slotLimit = if (mode == WidgetLayoutMode.TALL) 4 else 3
         for (i in 0 until slotLimit) {
-            val fav = visibleFavs.getOrNull(i)
+            val fav = slots.indexOf(i).takeIf { it >= 0 }?.let(visibleFavs::getOrNull)
             val containerId = FAV_CONTAINERS[i]
             if (fav == null) {
                 // Keep row symmetry in tall 2x2 when there is an odd number of favorites (1 or 3).
-                val invisibleForSymmetry = mode == WidgetLayoutMode.TALL && (i == 1 && visibleFavs.size == 1 || i == 3 && visibleFavs.size == 3)
+                val invisibleForSymmetry = mode == WidgetLayoutMode.TALL && i in slots && (i == 1 && visibleFavs.size == 1 || i == 3 && visibleFavs.size == 3)
                 views.setViewVisibility(containerId, if (invisibleForSymmetry) View.INVISIBLE else View.GONE)
                 continue
             }

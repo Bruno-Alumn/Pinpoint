@@ -212,6 +212,8 @@ data class Prefs(
     val injecting: Boolean = false,
     /** The routine under way, if any. */
     val run: RoutineRun? = null,
+    /** When the alarm for the next routine is due. */
+    val alarmAt: Long? = null,
     val camera: CameraPosition? = null,
     /** Whether the location permission has been asked for once. After that only a tap on "My location" asks. */
     val askedLocation: Boolean = false,

@@ -633,6 +633,8 @@ class MockEdgeCasesTest {
         assertEquals(1_000L to 50_002L, MockProviders.monotonicTimestamps(950L, 49_000L, 1_000L, 50_001L))
         // Normal advancing clocks pass through unchanged.
         assertEquals(2_000L to 90_000L, MockProviders.monotonicTimestamps(2_000L, 90_000L, 1_000L, 50_002L))
+        // A clock set back by hours is followed.
+        assertEquals(5_000L to 90_000L, MockProviders.monotonicTimestamps(5_000L, 90_000L, 10_800_000L, 50_002L))
 
         // Stationary fresh pin omits bearing (no spurious 0 deg North cone); moving or explicit route stop keeps bearing.
         val stationary = MockProviders.computeFixMetadata(
@@ -687,6 +689,16 @@ class MockEdgeCasesTest {
         assertEquals(RunState.PAUSED, session.state.value.run)
         assertEquals(0.0, session.state.value.speedMps, 0.0)
         assertFalse(session.state.value.route!!.playing)
+        // It stands still where the joystick has led, instead of jumping back to the route.
+        val left = session.state.value.position
+        assertNotEquals(routePos, left)
+        assertEquals(left, session.tick(1.0)?.position)
+        assertEquals(left, session.state.value.position)
+        val gone = session.state.value.route!!.let { it.travelled / (it.travelled + it.remaining) }
+        session.seekRoute(0.9)
+        session.tick(1.0)
+        assertTrue("scrubbing still moves it", Geo.distance(left!!, session.state.value.position!!) > 10.0)
+        session.seekRoute(gone)
 
         // Resuming route after joystick steering snaps position back to route immediately (before next tick).
         session.showJoystick(true)

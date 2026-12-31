@@ -244,7 +244,8 @@ object GpxCodec {
                 }
                 "Feature" -> {
                     val propName = (obj["properties"] as? JsonObject)?.let(::extractTitle) ?: ownName ?: inheritedName
-                    if (propName != null && documentName == null) documentName = propName
+                    // The name of one place in a collection is not that of the route.
+                    if (propName != null && documentName == null && depth == 0) documentName = propName
                     val geom = obj["geometry"] as? JsonObject ?: return
                     visit(geom, propName, depth + 1)
                 }

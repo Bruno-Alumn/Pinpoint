@@ -489,6 +489,7 @@ class RoutineTest {
         val before = stage.state.value
         val along = stage.session.routeProgress()!!
         assertEquals(900.0, before.route!!.travelled, 5.0)
+        assertEquals("Along River", runner.status.value!!.text)
 
         val run = stage.run!!
         stage.session.stop()

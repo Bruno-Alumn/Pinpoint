@@ -83,4 +83,12 @@ class DraftTrackFileTest {
         UiStateBundle.save(handle, SavedUiState())
         assertNull(UiStateBundle.restore(handle)?.draftTrackToken)
     }
+
+    @Test
+    fun `a drawn route of many stops survives a new process`() {
+        val many = List(70) { RoutePoint(48.0 + it * 0.01, 2.0) }
+        val drawn = SavedRoute(id = "r", name = "Tour", stops = many, path = many)
+        DraftTrackFile(file()).save("a", drawn)
+        assertEquals(drawn, DraftTrackFile(file()).load("a")?.route)
+    }
 }

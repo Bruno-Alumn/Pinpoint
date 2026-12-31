@@ -282,7 +282,7 @@ object LibraryFilter {
         val loopText = when (route.loop) {
             LoopMode.ONCE -> ""
             LoopMode.LOOP -> "loop"
-            LoopMode.PING_PONG -> "ping-pong ping pong"
+            LoopMode.PING_PONG -> "both ways back and forth ping-pong ping pong"
         }
         return fold("${route.profile.label} $loopText ${if (route.realisticTrip != null) "realistic" else ""}")
     }

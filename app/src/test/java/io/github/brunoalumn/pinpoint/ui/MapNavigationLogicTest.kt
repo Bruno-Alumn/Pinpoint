@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.auto.RoutineStatus
@@ -635,5 +636,17 @@ class MapNavigationLogicTest {
         for (name in listOf("", "O", "Au", "津")) assertFalse(name, isWorthSearching(name, submitted = false))
         for (name in listOf("Au", "津", "Y")) assertTrue(name, isWorthSearching(name, submitted = true))
         assertFalse(isWorthSearching("", submitted = true))
+    }
+
+    @Test
+    fun aRouteSavedInStraightLinesDoesNotClaimToFollowRoads() {
+        val stops = listOf(paris.toRoutePoint(), lyon.toRoutePoint())
+        val straight = RoutePlanner.straight(stops)
+        val saved = SavedRoute(id = "r", name = "Trip", stops = stops, path = straight, snap = true)
+        assertFalse(saved.toDraft().snapped)
+        assertTrue(saved.copy(path = straight + stops.last()).toDraft().snapped)
+        assertFalse(saved.copy(path = straight + stops.last(), snap = false).toDraft().snapped)
+        // Closed loops have one more leg.
+        assertFalse(saved.copy(path = RoutePlanner.straight(stops + stops.first()), loop = LoopMode.LOOP).toDraft().snapped)
     }
 }

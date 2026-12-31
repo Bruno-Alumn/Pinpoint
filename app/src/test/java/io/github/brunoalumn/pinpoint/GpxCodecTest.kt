@@ -96,4 +96,14 @@ class GpxCodecTest {
         val e = assertThrows(GpxException::class.java) { GpxCodec.parseGeoJson(raw) }
         assertTrue(e.message.orEmpty().contains("10 MB"))
     }
+
+    @Test
+    fun aPlaceAlongTheWayDoesNotNameTheRoute() {
+        val raw = """{"type":"FeatureCollection","features":[
+            {"type":"Feature","properties":{"name":"Cafe"},"geometry":{"type":"Point","coordinates":[2.0,48.0]}},
+            {"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[2.0,48.0],[2.1,48.1]]}}]}"""
+        assertEquals("Sunday walk", GpxCodec.parseRouteFile(raw, hintName = "Sunday walk.geojson").name)
+        val single = """{"type":"Feature","properties":{"name":"Loop"},"geometry":{"type":"LineString","coordinates":[[2.0,48.0],[2.1,48.1]]}}"""
+        assertEquals("Loop", GpxCodec.parseRouteFile(single, hintName = "x.geojson").name)
+    }
 }

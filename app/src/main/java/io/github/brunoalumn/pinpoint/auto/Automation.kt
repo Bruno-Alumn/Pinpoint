@@ -98,25 +98,39 @@ class Automation(private val app: PinpointApp) : Stage {
     /** Reconciles any active routine against [routines] and sets the alarm for whichever routine is due next. */
     fun schedule(routines: List<Routine>) {
         app.runner.syncLibrary(routines)
-        schedule(routines, ZonedDateTime.now())
+        synchronized(dueLock) {
+            val late = app.store.prefs.value.alarmAt?.takeIf { isRunningLate(it, lastDue, now()) }
+            // An alarm still to come goes off at once when set again. Setting the next one instead would skip this one.
+            // Android drops them when the phone is off or the app was stopped by force, and those are not made up for.
+            if (late != null && alarmIntent(ACTION_START, null, spare = false) != null) alarm(ACTION_START, late)
+            else schedule(routines, ZonedDateTime.now())
+        }
     }
 
     /** Sets the alarm for whichever routine is due next after [from]. */
     fun schedule(routines: List<Routine>, from: ZonedDateTime) {
-        val next = nextScheduledTime(routines, from)
-        alarm(ACTION_START, next?.toInstant()?.toEpochMilli())
+        val next = nextScheduledTime(routines, from)?.toInstant()?.toEpochMilli()
+        app.store.updatePrefs { if (it.alarmAt == next) it else it.copy(alarmAt = next) }
+        alarm(ACTION_START, next)
     }
 
     /** Both alarms for a time may arrive together after a long sleep. */
     @Volatile private var lastDue = 0L
+    private var lastDueElapsed = 0L
+    private val dueLock = Any()
 
     /** Runs whatever was due at [time] unless the alarm arrived outside the valid due window. */
-    fun startDue(time: Long, spare: Boolean = false) {
-        if (spare && lastDue == time) return
-        lastDue = time
+    fun startDue(time: Long, spare: Boolean = false): Unit = synchronized(dueLock) {
+        val elapsed = SystemClock.elapsedRealtime()
+        // The clock being set back can bring the same time round again. That is not another start, but the next one still has to be set.
+        val repeated = lastDue == time && (spare || elapsed - lastDueElapsed < MAX_STALE_ALARM_MS)
+        if (!repeated) {
+            lastDue = time
+            lastDueElapsed = elapsed
+        }
         val routines = app.store.library.value.routines
         val nowMs = now()
-        pickDueRoutine(routines, time, nowMs, zone)?.let(app.runner::start)
+        if (!repeated) pickDueRoutine(routines, time, nowMs, zone)?.let(app.runner::start)
         val nowZoned = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
         val afterDue = if (time > 0L && time - nowMs <= MAX_EARLY_ALARM_MS) {
             val due = ZonedDateTime.ofInstant(Instant.ofEpochMilli(time), zone)
@@ -225,6 +239,10 @@ class Automation(private val app: PinpointApp) : Stage {
         internal const val MAX_EARLY_ALARM_MS = 5 * 60_000L
         private const val CHANNEL = "routines"
         private const val NOTIFICATION_ID = 2
+
+        /** Whether the alarm set for [alarmAt] should have gone off by now, but not so long ago that it no longer counts. */
+        internal fun isRunningLate(alarmAt: Long, lastDue: Long, nowMs: Long): Boolean =
+            alarmAt != lastDue && nowMs - alarmAt in 0..MAX_STALE_ALARM_MS
 
         internal fun nextScheduledTime(routines: List<Routine>, from: ZonedDateTime): ZonedDateTime? =
             routines.asSequence()

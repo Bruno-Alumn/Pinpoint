@@ -922,6 +922,7 @@ fun ListRow(
     modifier: Modifier = Modifier,
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel: String? = null,
+    detailLines: Int = 1,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -943,7 +944,7 @@ fun ListRow(
                     detail,
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = detailLines,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

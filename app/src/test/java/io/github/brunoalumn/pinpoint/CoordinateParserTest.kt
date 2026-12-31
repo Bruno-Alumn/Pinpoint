@@ -280,4 +280,23 @@ class CoordinateParserTest {
             Locale.setDefault(before)
         }
     }
+
+    @Test
+    fun directionsLinksLeadToTheirEnd() {
+        check("https://www.google.com/maps/dir/40.4168,-3.7038/41.3874,2.1686/@40.9,-0.8,8z", 41.3874, 2.1686)
+        val named = "https://www.google.com/maps/dir/Madrid/Toledo,+Spain/@40.1,-3.9,9z"
+        val data = "/data=!3m1!4b1!4m13!4m12!1m5!1m1!1s0xd42:0x1!2m2!1d-3.7038!2d40.4168!1m5!1m1!1s0xd6a:0x2!2m2!1d-4.02!2d39.86"
+        check(named + data, 39.86, -4.02)
+        assertEquals("Toledo, Spain", CoordinateParser.parse(named + data)?.label)
+        // Nothing tells where that is, and the camera is only somewhere on the way.
+        assertNull(CoordinateParser.parseUrl(named))
+        // Only the start has a position, or the start and a point the way was dragged through.
+        val start = "/data=!3m1!4b1!4m9!4m8!1m5!1m1!1s0xd42:0x1!2m2!1d-3.7038!2d40.4168"
+        assertNull(CoordinateParser.parseUrl("$named$start!1m0!3e0"))
+        assertNull(CoordinateParser.parseUrl("$named$start!3m4!1m2!1d-3.9!2d40.1!3s0xd4:0x3!1m0!3e0"))
+        assertEquals("Toledo, Spain", CoordinateParser.queryText("$named$start!1m0!3e0"))
+        check("https://www.google.com/maps/dir/Madrid/39%C2%B051'36.0%22N+4%C2%B001'12.0%22W/@40.1,-3.9,9z", 39.86, -4.02)
+        assertEquals("Toledo, Spain", CoordinateParser.queryText(named))
+        assertEquals("Toledo", CoordinateParser.queryText("https://www.google.com/maps/dir//Toledo/@40.1,-3.9,9z"))
+    }
 }
