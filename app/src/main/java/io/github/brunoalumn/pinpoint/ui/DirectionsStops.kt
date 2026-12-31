@@ -95,6 +95,8 @@ internal object DirectionsStops {
 
     fun reverse(waypoints: List<Endpoint?>): List<Endpoint?> = normalize(waypoints).reversed()
 
+    fun unnamed(waypoints: List<Endpoint?>): List<LatLng> = waypoints.mapNotNull { end -> end?.at?.takeIf { end.name == null } }
+
     fun nameMatching(waypoints: List<Endpoint?>, at: LatLng, name: String): List<Endpoint?> =
         waypoints.map { end -> if (end != null && end.at == at && end.name == null) end.copy(name = name) else end }
 

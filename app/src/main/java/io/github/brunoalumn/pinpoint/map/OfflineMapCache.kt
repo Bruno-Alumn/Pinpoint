@@ -27,7 +27,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-/** Logical storage buckets exposed in Settings › Storage & Offline Maps. */
+/** Logical storage buckets exposed in Settings › Offline maps. */
 enum class CacheBucket(
     val label: String,
     val detail: String,

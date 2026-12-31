@@ -573,6 +573,7 @@ object GpxCodec {
         private var trackName: String? = null
         private var placemarkName: String? = null
         private var placemarkWaypointStart = -1
+        private var placemarkTrackStart = 0
         private val track = ArrayList<RoutePoint>()
         private val route = ArrayList<RoutePoint>()
         private val waypoints = ArrayList<RoutePoint>()
@@ -611,6 +612,7 @@ object GpxCodec {
                     "placemark" -> {
                         placemarkName = null
                         placemarkWaypointStart = waypoints.size
+                        placemarkTrackStart = track.size
                     }
                     "coordinates" -> {
                         coordToken.setLength(0)
@@ -690,7 +692,6 @@ object GpxCodec {
                     tag == "name" && value.isNotEmpty() -> when (parent) {
                         "placemark" -> {
                             placemarkName = value
-                            trackName = trackName ?: value
                             if (placemarkWaypointStart >= 0) {
                                 for (i in placemarkWaypointStart until waypoints.size) {
                                     if (waypoints[i].name == null) waypoints[i] = waypoints[i].copy(name = value)
@@ -700,6 +701,8 @@ object GpxCodec {
                         "document", "folder", "kml" -> documentName = documentName ?: value
                     }
                     tag == "placemark" -> {
+                        // A place along the way does not name the route.
+                        if (track.size > placemarkTrackStart) trackName = trackName ?: placemarkName
                         placemarkName = null
                         placemarkWaypointStart = -1
                     }

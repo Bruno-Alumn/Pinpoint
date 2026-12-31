@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.map
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import io.github.brunoalumn.pinpoint.core.LatLng
@@ -22,6 +23,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -709,5 +711,23 @@ class MapLabelsAndTilesTest {
         assertEquals(prev, resolvePinchFocus(Offset.Unspecified, prev))
         assertEquals(prev, resolvePinchFocus(Offset(Float.NaN, 500f), prev))
         assertEquals(prev, resolvePinchFocus(Offset(500f, Float.POSITIVE_INFINITY), prev))
+    }
+
+    @Test fun `a fade is finished even when a slow frame takes up the time that was left`() = runTest {
+        var now = 0L
+        val drawn = ArrayList<Long>()
+        // Each frame is drawn right after its callback, and drawing the second one takes half a second.
+        val clock = object : MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                now += 16
+                return onFrame(now).also {
+                    drawn += now
+                    if (drawn.size == 2) now += 500
+                }
+            }
+        }
+        withContext(clock) { framesFor(192, { now }) {} }
+        assertEquals(listOf(16L, 32L, 548L), drawn)
+        assertTrue("one frame shows the end of the fade", drawn.last() >= 192)
     }
 }

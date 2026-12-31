@@ -14,8 +14,10 @@ import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripBuilder
+import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Prefs
 import io.github.brunoalumn.pinpoint.data.SavedRoute
@@ -744,6 +746,78 @@ class MockEdgeCasesTest {
         assertEquals("steered away from the last place", session.state.value.position, held()!!.at)
         session.pause()
         assertNull("a paused pin gives the real location back", held())
+    }
+
+    @Test
+    fun aRouteKnowsHowMuchOfItIsBehind() {
+        val path = listOf(RoutePoint(0.0, 0.0), RoutePoint(0.0, 0.01), RoutePoint(0.0, 0.03))
+        val route = SavedRoute("r", "Trip", path = path, speedKmh = 36.0)
+        val session = MockSession()
+        val along = { session.routeProgress() }
+        assertNull(along())
+        session.startRoute(route)
+        assertEquals(RouteProgress(0.0), along())
+        session.tick(100.0)
+        val saved = along()!!
+        val there = session.state.value
+        assertEquals(0.3, saved.distance, 0.01)
+
+        val restarted = MockSession()
+        restarted.startRoute(route, along = saved)
+        val status = restarted.state.value.route!!
+        assertTrue(Geo.distance(there.position!!, restarted.state.value.position!!) < 0.5)
+        assertEquals(there.route!!.travelled, status.travelled, 0.01)
+        assertEquals(there.route.remaining, status.remaining, 0.01)
+        assertTrue(status.playing)
+
+        session.pause()
+        assertEquals("a paused route stays put", saved, along())
+        session.resume()
+        session.showJoystick(true)
+        session.stick(1.0, 0.0, held = true)
+        assertNull("steered off it", along())
+
+        // Even one that was all but over still arrives, and nonsense starts at the start.
+        restarted.startRoute(route, along = RouteProgress(1.0))
+        assertFalse(restarted.state.value.route!!.finished)
+        restarted.tick(1.0)
+        assertTrue(restarted.state.value.route!!.finished)
+        assertNull(restarted.routeProgress())
+        for (odd in listOf(Double.NaN, -1.0)) {
+            restarted.startRoute(route, along = RouteProgress(odd))
+            assertEquals(0.0, restarted.state.value.route!!.travelled, 0.0)
+        }
+
+    }
+
+    @Test
+    fun aTripGoesOnInTheMiddleOfAWait() {
+        val path = listOf(RoutePoint(0.0, 0.0), RoutePoint(0.0, 0.01))
+        val ride = listOf(RoutePoint(0.0, 0.01), RoutePoint(0.0, 0.05))
+        // About a quarter of an hour on foot, then the bus leaves after half an hour.
+        val trip = TripBuilder().apply {
+            road(TravelMode.WALK, path, listOf(1.4), emptySet())
+            ride(TripLeg(TravelMode.BUS, 0, 0, line = "25"), ride, departs = 1_800.0, arrives = 2_400.0, calls = emptyList())
+        }.build()!!
+        val route = SavedRoute("r", "Bus", path = trip.path, trip = trip.trip, speedKmh = 5.0)
+        assertNotNull("follows its timetable", route.realisticTrip)
+        val session = MockSession()
+        session.startRoute(route)
+        for (at in listOf(1_000.0, 1_700.0, 2_100.0)) {
+            session.startRoute(route)
+            session.tick(at)
+            val there = session.state.value.route!!
+            val restarted = MockSession()
+            restarted.startRoute(route, along = session.routeProgress())
+            val status = restarted.state.value.route!!
+            assertEquals("at $at s", there.etaSeconds, status.etaSeconds, 0.01)
+            assertEquals(there.travelled, status.travelled, 0.01)
+            assertEquals(there.activity, status.activity)
+        }
+        // At a speed of one's own, the distance counts.
+        session.startRoute(route.copy(realistic = false), along = RouteProgress(0.5, 0.1))
+        val half = session.state.value.route!!
+        assertEquals(half.remaining, half.travelled, 1.0)
     }
 
     @Test

@@ -7,8 +7,10 @@ import io.github.brunoalumn.pinpoint.auto.RoutineRun
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerConfig
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.data.PinpointStore
 import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.Prefs
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 
 /** Starts mock sessions. Every start returns false when Pinpoint is not the mock location app. */
@@ -34,23 +36,38 @@ class MockController(
         if (!byRoutine) onManual()
         session.teleport(name, at, linger, lingerConfig, byHand = !byRoutine)
         store.recordPlace(name, at)
-        store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger, held = null) }
+        store.updatePrefs { it.copy(lastPlace = Place("last", name, at), lastLinger = linger, held = null, heldAlong = null) }
         startService()
     }
 
-    fun playRoute(route: SavedRoute, byRoutine: Boolean = false, listed: Boolean = true): Boolean = synchronized(controlLock) {
+    /** [along] is how much of the route is already behind, when it goes on after a restart. */
+    fun playRoute(
+        route: SavedRoute,
+        byRoutine: Boolean = false,
+        listed: Boolean = true,
+        along: RouteProgress? = null,
+    ): Boolean = synchronized(controlLock) {
         if (!access.refresh()) return@synchronized false
         val firstValid = route.path.firstOrNull { Geo.isValid(it.lat, it.lng) } ?: return@synchronized false
         if (route.path.count { Geo.isValid(it.lat, it.lng) } < 2) return@synchronized false
         if (!byRoutine) onManual()
-        session.startRoute(route, store.prefs.value.settings.linger)
+        session.startRoute(route, store.prefs.value.settings.linger, along)
         if (listed) store.recordRoute(route)
-        store.updatePrefs { it.copy(lastPlace = Place("last", route.name, firstValid.latLng), lastLinger = false, held = null) }
+        // Being cut off again right away must not lose what was already behind.
+        val held = if (along != null) MockLocationService.heldPlace(session.state.value) else null
+        store.updatePrefs {
+            it.copy(
+                lastPlace = Place("last", route.name, firstValid.latLng),
+                lastLinger = false,
+                held = held,
+                heldAlong = along.takeIf { held != null },
+            )
+        }
         startService()
     }
 
     /** Brings back what was mocked when the app was cut off. False if there is nothing to bring back, or it is not allowed. */
-    fun restoreSession(resume: (RoutineRun) -> Unit): Boolean = synchronized(controlLock) {
+    fun restoreSession(resume: (RoutineRun, Prefs) -> Unit): Boolean = synchronized(controlLock) {
         if (session.state.value.active) return@synchronized true
         if (!access.refresh()) return@synchronized false
         val prefs = store.prefs.value
@@ -58,7 +75,7 @@ class MockController(
         val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) && MockLocationService.outlivesRestart(prefs) }
         if (held != null) {
             // The route itself is gone, but the position it had got to has to stay mocked.
-            store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, lastPaused = false) }
+            store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, heldAlong = null, lastPaused = false) }
             session.teleport(held.name, held.at, lingerConfig = prefs.settings.linger)
         } else if (prefs.run != null) {
             if (!prefs.lastPaused) {
@@ -68,7 +85,7 @@ class MockController(
                 anchor?.let {
                     session.teleport(it.name, it.at, lingerConfig = prefs.settings.linger)
                 }
-                resume(prefs.run)
+                resume(prefs.run, prefs)
             }
         } else if (MockLocationService.shouldRestoreStickyPlace(prefs.lastPlace, prefs.lastPaused)) {
             prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger, prefs.settings.linger) }
@@ -81,7 +98,7 @@ class MockController(
      * Android allows a start from the background for this. Otherwise forgets what was going on.
      * [cutOff] is whether the update ended the process, and not the user or a reboot some time before.
      */
-    fun restoreAfterUpdate(cutOff: Boolean, resume: (RoutineRun) -> Unit) = synchronized(controlLock) {
+    fun restoreAfterUpdate(cutOff: Boolean, resume: (RoutineRun, Prefs) -> Unit) = synchronized(controlLock) {
         if (session.state.value.active) return@synchronized
         if (cutOff && store.prefs.value.injecting && restoreSession(resume)) {
             if (startService()) return@synchronized
@@ -92,7 +109,7 @@ class MockController(
 
     /** So that no later restart brings back what a reboot has ended. The news of one can arrive late, when mocking goes on again. */
     fun forgetSession() = synchronized(controlLock) {
-        if (!session.state.value.active) store.updatePrefs { it.copy(run = null, held = null, injecting = false) }
+        if (!session.state.value.active) store.updatePrefs { it.copy(run = null, held = null, heldAlong = null, injecting = false) }
     }
 
     /** Notes that nothing is mocked, once Pinpoint has started and there was no session to bring back. */
@@ -126,7 +143,7 @@ class MockController(
             return@synchronized
         }
         val now = session.state.value
-        now.position?.let { at -> store.updatePrefs { it.copy(lastPlace = Place("last", now.name, at), lastLinger = false, held = null) } }
+        now.position?.let { at -> store.updatePrefs { it.copy(lastPlace = Place("last", now.name, at), lastLinger = false, held = null, heldAlong = null) } }
     }
 
     /** Stops mocking and synchronously cancels any active or pending routine. */

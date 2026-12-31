@@ -138,6 +138,7 @@ class DirectionsStopsTest {
         val complete = listOf<Endpoint?>(paris, unnamed, lyon)
         assertEquals(listOf(paris.at, dijon.at, lyon.at), DirectionsStops.readyCoords(complete))
 
+        assertEquals(listOf(dijon.at), DirectionsStops.unnamed(complete))
         val named = DirectionsStops.nameMatching(complete, dijon.at, "Dijon")
         assertEquals(listOf(paris, dijon, lyon), named)
         // Does not overwrite already-named endpoints.

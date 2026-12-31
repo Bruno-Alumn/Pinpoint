@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.auto.AtEnd
+import io.github.brunoalumn.pinpoint.auto.Automation
 import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.auto.Travel
@@ -264,7 +265,7 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                         Modifier.fillMaxWidth().padding(top = 10.dp),
                     )
                 }
-                ScheduleCard(routine.schedule) { vm.routine = routine.copy(schedule = it) }
+                ScheduleCard(routine.schedule, Automation.clashing(routine, library.routines)?.name) { vm.routine = routine.copy(schedule = it) }
                 RoutineDryRunCard(
                     routine = routine,
                     units = units,
@@ -548,7 +549,12 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
 }
 
 @Composable
-private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+private fun ScheduleCard(
+    schedule: Schedule?,
+    /** Another routine that starts at the same time. */
+    clash: String?,
+    onChange: (Schedule?) -> Unit,
+) = Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
     var picking by remember { mutableStateOf(false) }
     val on = schedule?.on == true
     val is24Hour = is24HourClock()
@@ -601,6 +607,14 @@ private fun ScheduleCard(schedule: Schedule?, onChange: (Schedule?) -> Unit) = C
             }
         }
         SecondaryButton("Start at ${Format.minuteOfDay(schedule.minute, is24Hour)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp))
+        if (clash != null) {
+            Text(
+                "$clash starts at the same time. Only one of the two will run.",
+                Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         if (picking) TimeDialog("Start time", schedule.minute, { picking = false }) { onChange(schedule.copy(minute = it)) }
     }
 }

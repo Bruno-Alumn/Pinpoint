@@ -307,16 +307,16 @@ class TileLoader(
                     }
                     TileRetryAction.GiveUp -> break
                     is TileRetryAction.Retry -> {
-                        if (e.code >= 500 || e.code == 408) offline = true
                         // A stale tile on screen beats hammering a server that is not answering.
                         if (saved != null) break
+                        if (e.code >= 500 || e.code == 408) offline = true
                         delay(action.delayMs)
                     }
                 }
             } catch (_: IOException) {
-                offline = true
                 // A stale tile on screen beats hammering a server that is not answering.
                 if (saved != null) break
+                offline = true
                 delay(RETRY_MS[attempt.coerceAtMost(RETRY_MS.lastIndex)])
             }
             attempt++

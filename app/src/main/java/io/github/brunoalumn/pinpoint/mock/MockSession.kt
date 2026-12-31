@@ -10,6 +10,7 @@ import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RouteFix
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.core.RouteSimulator
 import io.github.brunoalumn.pinpoint.core.Timeline
 import io.github.brunoalumn.pinpoint.data.JoystickSpeedPresets
@@ -430,12 +431,12 @@ class MockSession {
     }
 
     @Synchronized
-    fun startRoute(route: SavedRoute, lingerConfig: LingerConfig = LingerConfig()) {
+    fun startRoute(route: SavedRoute, lingerConfig: LingerConfig = LingerConfig(), along: RouteProgress? = null) {
         if (route.path.none { Geo.isValid(it.lat, it.lng) }) return
         val clean = lingerConfig.sanitized()
         val timeline = route.trip?.takeIf { it.fits(route.path) }?.let { Timeline(route.path, it) }
         val sim = RouteSimulator(route.path, route.loop, timeline)
-        val first = sim.step(0.0, pace(route))
+        val first = if (along?.isValid == true) sim.goOn(along, pace(route)) else sim.step(0.0, pace(route))
         val validStart = first.position.takeIf { Geo.isValid(it.lat, it.lng) } ?: return
         lookupGeneration++
         simulator = sim
@@ -451,7 +452,7 @@ class MockSession {
                 position = validStart,
                 bearing = first.bearing,
                 speedMps = first.speedMps,
-                route = RouteStatus(route, 0.0, sim.lapMeters, 1, playing = true, finished = false, first.remainingSeconds, first.activity),
+                route = RouteStatus(route, first.travelled, first.remaining, first.lap, playing = true, finished = false, first.remainingSeconds, first.activity),
                 joystick = it.joystick.copy(cruise = false),
                 origin = null,
                 lingerAt = null,
@@ -549,6 +550,14 @@ class MockSession {
         val sim = simulator ?: return null
         val route = _state.value.route?.route ?: return null
         return sim.preview(fraction, pace(route))
+    }
+
+    /** See [io.github.brunoalumn.pinpoint.data.Prefs.heldAlong]. */
+    @Synchronized
+    fun routeProgress(): RouteProgress? {
+        val now = _state.value
+        if (!now.injecting || now.mode != MoveMode.ROUTE || now.route?.finished != false) return null
+        return simulator?.progress()
     }
 
     /** Jumps along the active route to [fraction] (0..1) of the current lap and wakes injection immediately. */

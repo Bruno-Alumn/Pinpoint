@@ -2,6 +2,29 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.5
+
+Routines carry on where they were cut off, and the map no longer stays blurred after opening.
+
+### Privacy
+- **Restoring a backup** never turns on "Commands from other apps". Whether other apps may move your location is decided on your phone, not by a file.
+
+### Reliability
+- **Saved routes in routines**: when Android restarts Pinpoint, or an update is installed, a step that follows a saved route goes on from where it had got to, at most 30 seconds earlier, instead of starting the route again.
+- **Interrupted twice**: a routine is no longer lost if Pinpoint is cut off again while it looks up the way.
+- **First step**: a scheduled routine starts at its first place, as the editor says. After steps had been moved or removed, it could travel there instead and run late.
+- **Routines that start together**: the editor says when another routine starts at the same time, as only one of them can run. When a phone wakes up late, the routine that would be under way by then runs.
+- **Undo**: bringing back a cleared route finds its way along the roads again, and stops placed since can be brought back too. Undoing a restored backup keeps the places visited since.
+- **Directions**: placing two points in quick succession names both.
+- **KML files**: a route is no longer named after a place along the way.
+
+### Design
+- **Sharp maps**: after opening the app, part of the map and its names could stay blurred or faint until you moved it.
+- **Large screens**: all four tabs of the library fit beside the map.
+- **Offline notice**: it no longer stays up on satellite and terrain maps when only the refresh of an older map part has failed.
+- **Settings**: less repetition and shorter texts, and the selected option stands out more in the dark theme.
+- **Updates on Android 8 to 10**: the app says that installing one ends the mock location.
+
 ## 1.15.4
 
 From this version on, your location stays mocked when Pinpoint updates, and offline maps, long routes and links work where they used to fail.

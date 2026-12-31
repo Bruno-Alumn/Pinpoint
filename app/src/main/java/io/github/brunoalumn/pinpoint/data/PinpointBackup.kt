@@ -563,7 +563,8 @@ object PinpointBackup {
         }
 
         if (selection.settings && backup.settings != null) {
-            val nextSettings = sanitizeSettings(backup.settings)
+            // Whether other apps may move the mock location is decided on this phone, never by a file.
+            val nextSettings = sanitizeSettings(backup.settings).copy(commands = currentSettings.commands)
             if (nextSettings != currentSettings || mode == BackupMode.REPLACE) {
                 settings = nextSettings
                 settingsApplied = nextSettings != currentSettings

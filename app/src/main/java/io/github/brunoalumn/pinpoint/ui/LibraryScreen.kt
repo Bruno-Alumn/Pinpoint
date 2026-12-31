@@ -215,7 +215,8 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 .horizontalScroll(rememberScrollState())
                 .selectableGroup()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            // Beside the map there is just enough room for all four.
+            horizontalArrangement = Arrangement.spacedBy(if (inRail) 6.dp else 8.dp),
         ) {
             SHELF_TABS.forEach { tab ->
                 PinpointChip(
@@ -223,6 +224,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     selected = shelf == tab,
                     onClick = { vm.shelf = tab },
                     role = Role.Tab,
+                    horizontalPadding = if (inRail) 10.dp else null,
                 )
             }
         }

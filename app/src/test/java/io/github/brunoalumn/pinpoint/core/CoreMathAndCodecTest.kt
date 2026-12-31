@@ -344,6 +344,7 @@ class CoreMathAndCodecTest {
         """.trimIndent()
         val kmlDoc = GpxCodec.parseRouteFile(kml, hintName = "fallback.kml")
         assertEquals("Start Cafe", kmlDoc.waypoints.single().name)
+        assertEquals("a place along the way does not name the route", "City Trail", kmlDoc.name)
         assertEquals(3, kmlDoc.track.size)
         assertEquals(650.5, kmlDoc.track[0].ele!!, 1e-6)
         assertNull(kmlDoc.track[2].ele)

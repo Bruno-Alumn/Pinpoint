@@ -15,6 +15,8 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LingerPace
+import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.Trip
 import io.github.brunoalumn.pinpoint.core.TripBuilder
@@ -28,6 +30,9 @@ import io.github.brunoalumn.pinpoint.mock.MoveMode
 import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.Suggestion
+import java.io.IOException
+import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -43,9 +48,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.IOException
-import java.time.ZoneId
-import java.time.ZonedDateTime
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RoutineTest {
@@ -74,7 +76,7 @@ class RoutineTest {
         override val zone get() = this@RoutineTest.zone
         override fun now() = monday.toInstant().toEpochMilli() + scope.currentTime
         override fun teleport(place: Place, linger: Boolean) = allowed.also { if (it) session.teleport(place.name, place.at, linger, wander, byHand = false) }
-        override fun play(route: SavedRoute, listed: Boolean) = allowed.also { if (it) { session.startRoute(route, wander); if (listed) history += route } }
+        override fun play(route: SavedRoute, listed: Boolean, along: RouteProgress?) = allowed.also { if (it) { session.startRoute(route, wander, along); if (listed) history += route } }
         override fun stop() = session.stop()
         override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> {
             asked += mode to departAt
@@ -395,6 +397,26 @@ class RoutineTest {
         assertEquals("the round starts over", "Gym", RoutineRun(commute, step = 0, lap = 1).origin)
     }
 
+    @Test fun `a saved routine starts at its first place even after its steps were rearranged`() = day { stage, runner ->
+        val moved = Routine("r", "Moved", listOf(Step(work, by = Travel.WALK, minutes = 5), Step(home, by = Travel.WALK)))
+        stage.session.teleport("Here", home.at)
+        runner.start(moved)
+        assertTrue(near(stage, work))
+        minutes(6)
+        assertEquals("On the way to Home", runner.status.value!!.text)
+    }
+
+    @Test fun `being cut off while the way is looked up does not lose the routine`() = day { stage, runner ->
+        stage.session.teleport("Here", home.at)
+        runner.start(commute, from = 1)
+        assertEquals("still looking", null, runner.status.value)
+        assertEquals(RoutineRun(commute, 1, null, 0, home.at), stage.run)
+        minutes(1)
+        assertEquals("On the way to Work", runner.status.value!!.text)
+        runner.cancel()
+        assertNull(stage.run)
+    }
+
     @Test fun `steering away while waiting to leave ends the routine`() = day { stage, runner ->
         stage.busAt = monday.plusMinutes(40).toInstant().toEpochMilli()
         stage.session.teleport("Here", home.at)
@@ -454,6 +476,39 @@ class RoutineTest {
         minutes(1)
         assertEquals("On the way to Home", runner.status.value!!.text)
         assertFalse(near(stage, home))
+    }
+
+    @Test fun `a restart goes on along a saved route instead of starting it again`() = day { stage, runner ->
+        // About 2 km, so a little over half an hour on foot, and it crosses its own start halfway.
+        val path = listOf(0.0 to 0.0, 0.0 to 0.005, 0.0 to 0.0, 0.0 to -0.008).map { (lat, lng) -> RoutePoint(lat, lng) }
+        val river = SavedRoute("w", "River", path = path, speedKmh = 3.6)
+        val steps = listOf(Step(home, minutes = 5), Step(route = river, minutes = 5, linger = false), Step(work, minutes = 5))
+        val routine = Routine("r", "Walk", steps)
+        runner.start(routine, from = 1)
+        minutes(15)
+        val before = stage.state.value
+        val along = stage.session.routeProgress()!!
+        assertEquals(900.0, before.route!!.travelled, 5.0)
+
+        val run = stage.run!!
+        stage.session.stop()
+        runCurrent()
+        assertNull(runner.status.value)
+        stage.session.teleport(run.origin, before.position!!)
+        runner.start(run.routine, run.step, run.until, run.lap, along)
+        assertTrue("no jump", Geo.distance(before.position, stage.state.value.position!!) < 2)
+        assertEquals(before.route.travelled, stage.state.value.route!!.travelled, 0.01)
+        minutes(5)
+        assertEquals(1_200.0, stage.state.value.route!!.travelled, 10.0)
+        minutes(15)
+        assertTrue(runner.status.value!!.text.startsWith("At River until"))
+
+        // Only the step that was cut off goes on. A route further on in the routine starts at its start.
+        val twice = Routine("t", "Twice", listOf(steps[1].copy(minutes = 1), steps[1]))
+        runner.start(twice, along = RouteProgress(0.99))
+        minutes(2)
+        assertEquals(1, runner.status.value!!.step)
+        assertTrue(stage.state.value.route!!.travelled < 120.0)
     }
 
     @Test fun `walking to the start of a trip leaves the trip itself alone`() {

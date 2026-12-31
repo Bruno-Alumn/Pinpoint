@@ -362,8 +362,10 @@ class PinpointBackupTest {
         assertEquals(15.0, reloaded.prefs.value.settings.accuracyM, 0.0)
 
         // Undo via snapshot restores exact prior library and settings.
+        reloaded.recordPlace("Since then", madrid)
         reloaded.restoreSnapshot(snapshot)
         val afterUndo = openStore()
+        assertEquals("Since then", afterUndo.library.value.history.first().name)
         assertEquals(listOf("Initial"), afterUndo.library.value.favorites.map { it.name })
         assertTrue(afterUndo.library.value.routes.isEmpty())
         assertTrue(afterUndo.library.value.routines.isEmpty())
@@ -514,7 +516,10 @@ class PinpointBackupTest {
         assertTrue(plan.hasChanges)
 
         val reloaded = PinpointStore(folder.root, { it.run() })
-        assertEquals(fullSettings, reloaded.prefs.value.settings)
+        assertEquals("a file never lets other apps in", fullSettings.copy(commands = false), reloaded.prefs.value.settings)
+        reloaded.updateSettings { it.copy(commands = true) }
+        reloaded.applyBackup(parsed.copy(settings = fullSettings.copy(commands = false)), BackupSelection(), BackupMode.REPLACE)
+        assertTrue("nor shuts them out", reloaded.prefs.value.settings.commands)
         assertEquals(lib.favorites, reloaded.library.value.favorites)
         assertEquals(lib.routes, reloaded.library.value.routes)
         assertEquals(lib.routines, reloaded.library.value.routines)

@@ -252,8 +252,7 @@ fun MapView(
     var labelFrame by remember { mutableLongStateOf(0L) }
     LaunchedEffect(loader) {
         snapshotFlow { loader.arrivals }.collectLatest {
-            val until = System.nanoTime() + FADE_NS + 32_000_000
-            while (System.nanoTime() < until) withFrameNanos { tileFrame = it }
+            framesFor(FADE_NS + 32_000_000) { tileFrame = it }
         }
     }
 
@@ -316,8 +315,7 @@ fun MapView(
             }
             labels = fresh
             if (needsFade) {
-                val until = System.nanoTime() + 260_000_000
-                while (System.nanoTime() < until) withFrameNanos { labelFrame = it }
+                framesFor(260_000_000) { labelFrame = it }
             }
         }
     }
@@ -385,6 +383,18 @@ fun MapView(
 }
 
 private const val FADE_NS = 160_000_000L
+
+/**
+ * Calls [onFrame] on each frame for [durationNs], and always on one that begins after that. A slow frame can take up all
+ * the time that was left, and without another one a fade would stop halfway for good.
+ */
+internal suspend fun framesFor(durationNs: Long, clock: () -> Long = System::nanoTime, onFrame: (Long) -> Unit) {
+    val until = clock() + durationNs
+    do {
+        val over = clock() >= until
+        withFrameNanos(onFrame)
+    } while (!over)
+}
 
 private val MapLayer.background: Color
     get() = when (this) {

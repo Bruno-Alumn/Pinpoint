@@ -6,6 +6,7 @@ import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.RoutePoint
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -424,6 +425,7 @@ class DataStoreAndCacheTest {
               "lastPaused": true,
               "mocking": true,
               "held": {"id": "last", "name": "Trip", "at": {"lat": 1.5, "lng": 2.5}},
+              "heldAlong": {"distance": 0.25, "time": 0.5},
               "camera": "not-an-object",
               "offlineRegions": [
                 {
@@ -455,6 +457,7 @@ class DataStoreAndCacheTest {
         assertTrue(prefs.lastPaused)
         assertTrue(prefs.injecting)
         assertEquals(LatLng(1.5, 2.5), prefs.held?.at)
+        assertEquals(RouteProgress(0.25, 0.5), prefs.heldAlong)
         assertNull(prefs.camera)
         assertEquals(1, prefs.offlineRegions.size)
         assertEquals(MapLayer.STANDARD, prefs.offlineRegions.single().layer)

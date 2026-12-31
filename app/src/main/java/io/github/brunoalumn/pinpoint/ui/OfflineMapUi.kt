@@ -301,7 +301,7 @@ fun OfflineDownloadPill(
     }
 }
 
-/** Storage & Offline Maps card content for SettingsScreen. */
+/** Offline maps card content for SettingsScreen. */
 @Composable
 fun StorageAndOfflineContent(
     vm: MainViewModel,
@@ -345,7 +345,8 @@ fun StorageAndOfflineContent(
     }
 
     val nonEmptyBuckets = CacheBucket.entries.filter { it.bytesIn(stats) > 0L }
-    if (nonEmptyBuckets.isNotEmpty()) {
+    // A single one is the whole cache, which the row above already covers.
+    if (nonEmptyBuckets.size > 1) {
         HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
         nonEmptyBuckets.forEachIndexed { index, bucket ->
             if (index > 0) {

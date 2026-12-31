@@ -23,6 +23,7 @@ import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LocationFuzz
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Prefs
 import io.github.brunoalumn.pinpoint.data.Units
@@ -166,11 +167,13 @@ class MockLocationService : Service() {
             }
         }
         scope.launch {
-            fun remember(held: Place?) = app.store.updatePrefs { if (it.held == held) it else it.copy(held = held) }
+            fun remember(held: Place?, along: RouteProgress? = null) = app.store.updatePrefs {
+                if (it.held == held && it.heldAlong == along) it else it.copy(held = held, heldAlong = along)
+            }
             session.state.map { isTravelling(it) to if (isTravelling(it)) null else heldPlace(it) }.distinctUntilChanged().collectLatest { (travelling, held) ->
                 if (!travelling) return@collectLatest remember(held)
                 while (true) {
-                    remember(heldPlace(session.state.value))
+                    remember(heldPlace(session.state.value), session.routeProgress())
                     delay(TRAVEL_SAVE_MS)
                 }
             }

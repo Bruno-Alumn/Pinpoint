@@ -545,7 +545,7 @@ class MainViewModel(
             draft = saved.route.toDraft().copy(snapped = saved.snapped)
             storedTrack = draft to token
             // The way along roads was still being looked up when the app went away.
-            if (!routeActive && draft.snap && !draft.snapped && legs(draft).size > 1 && draft.path.size == straightPath(draft).size) replan()
+            if (!routeActive && lacksWay(draft)) replan()
         }
     }
 
@@ -1109,10 +1109,23 @@ class MainViewModel(
         cancelScrub()
         draft = RouteDraft(snap = before.snap, loop = before.loop, speedKmh = before.speedKmh, linger = before.linger)
         persistSavedState()
-        say("Route cleared", "Undo") {
-            draft = before
-            persistSavedState()
-        }
+        say("Route cleared", "Undo") { bringBack(before) }
+    }
+
+    /** Undoes clearing [cleared]. Whatever was drawn since can be brought back in turn. */
+    private fun bringBack(cleared: RouteDraft) {
+        if (routeActive) controller.leaveRoute()
+        val newer = draft
+        // A search for the newer one may still be running.
+        planGen++
+        planJob?.cancel()
+        planning = false
+        selectedStop = null
+        cancelScrub()
+        draft = cleared
+        persistSavedState()
+        if (lacksWay(cleared)) replan()
+        if (!newer.isEmpty) say("Earlier route is back", "Undo") { bringBack(newer) }
     }
 
     fun setLingerOnArrival(on: Boolean) {
@@ -1232,6 +1245,10 @@ class MainViewModel(
             Geo.distance(open.last().latLng, start.latLng) > 1
         return if (closes) open + start else open
     }
+
+    /** Whether the way along roads was still being looked up. A path of its own is left alone, as offline it could not be found again. */
+    private fun lacksWay(d: RouteDraft): Boolean =
+        d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
 
     private fun straightPath(d: RouteDraft): List<RoutePoint> =
         // The first leg starts on the track's last point, which is already in the line.
@@ -1448,9 +1465,12 @@ class MainViewModel(
         waypointNameJob?.cancel()
         waypointNameJob = viewModelScope.launch {
             delay(200)
-            val found = graph.geocoder.nameOf(at) ?: return@launch
-            waypoints = DirectionsStops.nameMatching(waypoints, at, found)
-            persistSavedState()
+            // The newest first, then those that were cut off by it.
+            for (next in listOf(at) + DirectionsStops.unnamed(waypoints).filter { it != at }) {
+                val found = graph.geocoder.nameOf(next) ?: continue
+                waypoints = DirectionsStops.nameMatching(waypoints, next, found)
+                persistSavedState()
+            }
         }
     }
 

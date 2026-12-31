@@ -73,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -712,7 +713,12 @@ fun <T> Segmented(
             fontScale = fontScale,
         )
         val dark = MaterialTheme.extra.dark
-        val thumbFill = if (dark) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainer
+        val thumbFill = if (dark) {
+            // One step up from the track is hard to tell apart on a dark screen.
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f).compositeOver(MaterialTheme.colorScheme.surfaceContainerHighest)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        }
         val thumbBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (dark) 0.45f else 0.7f)
 
         if (wrap) {

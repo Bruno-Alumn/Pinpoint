@@ -7,6 +7,7 @@ import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LingerMode
 import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripBuilder
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
@@ -95,7 +96,7 @@ class AutomationCoreTest {
             session.teleport(place.name, place.at, linger)
             return true
         }
-        override fun play(route: SavedRoute, listed: Boolean): Boolean {
+        override fun play(route: SavedRoute, listed: Boolean, along: RouteProgress?): Boolean {
             if (route.path.size < 2) return false
             session.startRoute(route)
             return true
@@ -262,7 +263,7 @@ class AutomationCoreTest {
                 stage.session.teleport(place.name, place.at, linger, areaCfg)
                 return true
             }
-            override fun play(route: SavedRoute, listed: Boolean): Boolean {
+            override fun play(route: SavedRoute, listed: Boolean, along: RouteProgress?): Boolean {
                 if (route.path.size < 2) return false
                 stage.session.startRoute(route, areaCfg)
                 return true
@@ -368,6 +369,21 @@ class AutomationCoreTest {
         assertEquals("a", Automation.pickDueRoutine(listOf(rUnready, rFirst, rSecond), dueMs, dueMs, zone)?.id)
         assertEquals("a", Automation.pickDueRoutine(listOf(rUnready, rFirst, rSecond), dueMs, dueMs + 10 * 60_000L, zone)?.id)
 
+        // A late alarm runs what would be under way by now, not what that has long taken over from.
+        val rLater = rSecond.copy(id = "c", schedule = Schedule(8 * 60 + 10, days = setOf(1)))
+        assertEquals("a", Automation.pickDueRoutine(listOf(rFirst, rLater), dueMs, dueMs + 9 * 60_000L, zone)?.id)
+        assertEquals("c", Automation.pickDueRoutine(listOf(rFirst, rLater), dueMs, dueMs + 12 * 60_000L, zone)?.id)
+        assertEquals("a", Automation.pickDueRoutine(listOf(rFirst, rLater), dueMs, dueMs - 60_000L, zone)?.id)
+
+        assertEquals("too late for the first, not for the second", "c", Automation.pickDueRoutine(listOf(rFirst, rLater), dueMs, dueMs + 35 * 60_000L, zone)?.id)
+        assertNull(Automation.pickDueRoutine(listOf(rFirst, rLater), dueMs, dueMs + 41 * 60_000L, zone))
+
+        // The editor says when two would start together.
+        assertEquals("b", Automation.clashing(rFirst, listOf(rFirst, rSecond))?.id)
+        assertNull(Automation.clashing(rFirst, listOf(rFirst, rLater, rUnready)))
+        assertNull(Automation.clashing(rFirst, listOf(rSecond.copy(schedule = rSecond.schedule!!.copy(on = false)))))
+        assertNull(Automation.clashing(rFirst.copy(schedule = rFirst.schedule!!.copy(days = setOf(1))), listOf(rSecond.copy(schedule = Schedule(8 * 60, setOf(2))))))
+
         // Alarm delayed > 30 min (power-off / forward clock jump) is skipped cleanly.
         assertNull(Automation.pickDueRoutine(listOf(rFirst, rSecond), dueMs, dueMs + 35 * 60_000L, zone))
 
@@ -427,7 +443,8 @@ class AutomationCoreTest {
         runCurrent()
         assertEquals(LoopMode.LOOP, stage.session.state.value.route?.route?.loop)
         val takeoverRoutine = Routine(
-            id = "rt-takeover",
+            // As from a command. A saved one would jump to its first place.
+            id = "",
             name = "Takeover",
             steps = listOf(Step(work, by = Travel.WALK, minutes = 5, linger = false), Step(home, by = Travel.TELEPORT, linger = false)),
         )

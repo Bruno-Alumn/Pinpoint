@@ -425,7 +425,7 @@ private fun RoutineTimelineBody(
     }
 
     Text(
-        "Travel times are offline estimates; live runs use street & transit directions.",
+        "Travel times are estimates. The routine itself follows streets and timetables.",
         Modifier.padding(top = 10.dp),
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

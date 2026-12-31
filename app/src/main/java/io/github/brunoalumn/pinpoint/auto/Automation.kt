@@ -22,7 +22,9 @@ import io.github.brunoalumn.pinpoint.PinpointApp
 import io.github.brunoalumn.pinpoint.R
 import io.github.brunoalumn.pinpoint.app
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.data.Place
+import io.github.brunoalumn.pinpoint.data.Prefs
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.mock.PinpointTileService
@@ -54,7 +56,8 @@ class Automation(private val app: PinpointApp) : Stage {
     override val is24Hour: Boolean get() = DateFormat.is24HourFormat(app)
     override fun now(): Long = System.currentTimeMillis()
     override fun teleport(place: Place, linger: Boolean) = app.controller.teleport(place.name, place.at, linger, byRoutine = true)
-    override fun play(route: SavedRoute, listed: Boolean) = app.controller.playRoute(route, byRoutine = true, listed = listed)
+    override fun play(route: SavedRoute, listed: Boolean, along: RouteProgress?) =
+        app.controller.playRoute(route, byRoutine = true, listed = listed, along = along)
     override fun stop() = app.session.stop()
     override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> =
         app.directions.suggest(from, to, mode, departAt)
@@ -77,19 +80,19 @@ class Automation(private val app: PinpointApp) : Stage {
         )
     }
 
-    /** Picks a routine up again after Android restarted the app. */
-    fun resume(run: RoutineRun) {
+    /** Picks a routine up again after Android restarted the app. [saved] is what was stored before anything was brought back. */
+    fun resume(run: RoutineRun, saved: Prefs) {
         if (run.step !in run.routine.steps.indices || !run.routine.isReady) {
             remember(null)
             return
         }
-        val prefs = app.store.prefs.value
         if (run.until == null) {
-            val last = prefs.lastPlace
             // How far it had got lately, or else where it set out.
-            (prefs.held?.at ?: run.at ?: last?.at)?.let { app.session.teleport(run.origin, it, lingerConfig = prefs.settings.linger) }
+            (saved.held?.at ?: run.at ?: saved.lastPlace?.at)?.let {
+                app.session.teleport(run.origin, it, lingerConfig = saved.settings.linger)
+            }
         }
-        app.runner.start(run.routine, run.step, run.until, run.lap)
+        app.runner.start(run.routine, run.step, run.until, run.lap, along = saved.heldAlong)
     }
 
     /** Reconciles any active routine against [routines] and sets the alarm for whichever routine is due next. */
@@ -204,9 +207,10 @@ class Automation(private val app: PinpointApp) : Stage {
                 .minOrNull()
 
         /**
-         * Returns the first ready routine due at [scheduledTimeMs], or null if the alarm arrived
-         * more than [MAX_STALE_ALARM_MS] late or more than [MAX_EARLY_ALARM_MS] early (e.g., after
-         * power-off or a manual/NTP clock jump).
+         * Returns the ready routine due at [scheduledTimeMs], or since then if the alarm came late: the last one due,
+         * as it would have taken over from the others. Of several at the same time, the first. Null if none
+         * was due in the last [MAX_STALE_ALARM_MS], or if the alarm arrived more than [MAX_EARLY_ALARM_MS] early
+         * (e.g., after power-off or a manual/NTP clock jump).
          */
         internal fun pickDueRoutine(
             routines: List<Routine>,
@@ -215,11 +219,22 @@ class Automation(private val app: PinpointApp) : Stage {
             zone: ZoneId,
         ): Routine? {
             if (scheduledTimeMs <= 0L) return null
-            if (nowMs - scheduledTimeMs > MAX_STALE_ALARM_MS) return null
             if (scheduledTimeMs - nowMs > MAX_EARLY_ALARM_MS) return null
-            val before = ZonedDateTime.ofInstant(Instant.ofEpochMilli(scheduledTimeMs - 1L), zone)
-            return routines.firstOrNull {
-                it.isReady && it.schedule?.next(before)?.toInstant()?.toEpochMilli() == scheduledTimeMs
+            val before = ZonedDateTime.ofInstant(Instant.ofEpochMilli(maxOf(scheduledTimeMs, nowMs - MAX_STALE_ALARM_MS) - 1L), zone)
+            val latest = maxOf(scheduledTimeMs, nowMs)
+            return routines.mapNotNull { routine ->
+                val due = routine.takeIf { it.isReady }?.schedule?.next(before)?.toInstant()?.toEpochMilli()
+                due?.takeIf { it <= latest }?.let { routine to it }
+            }.maxByOrNull { it.second }?.first
+        }
+
+        /** The other routine of [routines] that starts at the same time as [routine] on some day, if any. */
+        internal fun clashing(routine: Routine, routines: List<Routine>): Routine? {
+            val mine = routine.schedule?.takeIf { it.on } ?: return null
+            return routines.firstOrNull { other ->
+                val theirs = other.schedule
+                other.id != routine.id && other.isReady && theirs != null && theirs.on &&
+                    theirs.minute == mine.minute && theirs.days.any { it in mine.days }
             }
         }
     }

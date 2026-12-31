@@ -6,6 +6,12 @@ import kotlin.math.floor
 @Serializable
 enum class LoopMode { ONCE, LOOP, PING_PONG }
 
+/** How much of a lap is behind. [time] tells a wait that has just begun from one that is nearly over, if there is a timeline. */
+@Serializable
+data class RouteProgress(val distance: Double, val time: Double? = null) {
+    val isValid: Boolean get() = distance in 0.0..1.0 && (time == null || time in 0.0..1.0)
+}
+
 data class RouteFix(
     val position: LatLng,
     val bearing: Double,
@@ -138,6 +144,33 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
         return result
     }
 
+    /** Null where there is no distance to cover. */
+    fun progress(): RouteProgress? {
+        if (lapMeters <= 0.0) return null
+        val seconds = timeline?.let(::lapSeconds)?.takeIf { it.isFinite() && it > 0.0 }
+        return RouteProgress(
+            (phase / lapMeters).coerceIn(0.0, 1.0),
+            clock?.let { t -> seconds?.let { (t / it).coerceIn(0.0, 1.0) } },
+        )
+    }
+
+    /** Goes on from [progress]. Just short of the end, so that a route still arrives by itself. */
+    fun goOn(progress: RouteProgress, speedMps: Double?): RouteFix {
+        val seconds = timeline?.let(::lapSeconds)?.takeIf { it.isFinite() && it > 0.0 }
+        if (speedMps != null || progress.time == null || seconds == null || totalMeters <= 0.0) {
+            return seek(progress.distance.coerceIn(0.0, ALMOST_THERE), speedMps)
+        }
+        finished = false
+        clock = progress.time.coerceIn(0.0, ALMOST_THERE) * seconds
+        return step(0.0, null)
+    }
+
+    private fun lapSeconds(line: Timeline): Double = when (loop) {
+        LoopMode.ONCE -> line.seconds
+        LoopMode.LOOP -> if (closing > 0.0) line.seconds + closing / (totalMeters / line.seconds) else line.seconds
+        LoopMode.PING_PONG -> line.seconds * 2
+    }
+
     private fun evaluate(targetPhase: Double, atEnd: Boolean, speedMps: Double?): Pair<RouteFix, Double?> {
         if (speedMps == null) {
             val line = checkNotNull(timeline) { "No timeline to follow" }
@@ -146,11 +179,7 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
                 return fixAt(0.0, 0.0, atEnd).copy(remainingSeconds = 0.0, activity = line.activityAt(0.0)) to 0.0
             }
             val average = totalMeters / end
-            val lapSeconds = when (loop) {
-                LoopMode.ONCE -> end
-                LoopMode.LOOP -> if (closing > 0.0) end + closing / average else end
-                LoopMode.PING_PONG -> end * 2
-            }
+            val lapSeconds = lapSeconds(line)
             val t = when {
                 targetPhase <= totalMeters -> line.secondsAt(targetPhase)
                 loop == LoopMode.PING_PONG -> 2 * end - line.secondsAt(2 * totalMeters - targetPhase)
@@ -212,11 +241,7 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
             return fix(0.0).copy(remainingSeconds = 0.0, activity = line.activityAt(0.0))
         }
         val average = totalMeters / end
-        val lapSeconds = when (loop) {
-            LoopMode.ONCE -> end
-            LoopMode.LOOP -> if (closing > 0.0) end + closing / average else end
-            LoopMode.PING_PONG -> end * 2
-        }
+        val lapSeconds = lapSeconds(line)
         var t = clock ?: when {
             phase <= totalMeters -> line.secondsAt(phase)
             loop == LoopMode.PING_PONG -> 2 * end - line.secondsAt(2 * totalMeters - phase)
@@ -303,3 +328,5 @@ class RouteSimulator(points: List<RoutePoint>, loop: LoopMode = LoopMode.ONCE, p
         return if (fa != null && fb != null) fa + (fb - fa) * t else fa ?: fb
     }
 }
+
+private const val ALMOST_THERE = 0.9999

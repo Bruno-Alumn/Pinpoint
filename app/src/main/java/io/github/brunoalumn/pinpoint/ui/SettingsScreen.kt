@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -137,7 +138,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 onPauseOrDispose { }
             }
             val hasScheduledRoutines = remember(library.routines) { library.routines.any { it.schedule?.on == true } }
-            Group("Setup") {
+            Group("Setup", topPadding = 8.dp) {
                 if (!allowed) SetupCard(vm.access, context, Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 SetupRows(
                     complete = allowed,
@@ -153,7 +154,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                         SetupItem("Exact alarms", if (exactAlarmsOk) "Allowed" else "Start scheduled routines on time", exactAlarmsOk) {
                             MockAccess.openExactAlarmSettings(context)
                         }.takeIf { Build.VERSION.SDK_INT >= 31 && hasScheduledRoutines },
-                        SetupItem("Unrestricted battery", if (batteryFree) "Allowed" else "Keep routes and routines going with the screen off", batteryFree) {
+                        SetupItem("Unrestricted battery", if (batteryFree) "Allowed" else "Keep going with the screen off", batteryFree) {
                             MockAccess.openAppSettings(context)
                         },
                     ),
@@ -192,7 +193,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     title = "Updates while moving",
                     options = listOf(1000L to "1 Hz", 500L to "2 Hz", 200L to "5 Hz"),
                     selected = settings.movingIntervalMs,
-                    detail = "Higher rates look smoother in other apps but use more battery",
+                    detail = "Faster is smoother but uses more battery",
                 ) { v -> set { it.copy(movingIntervalMs = v) } }
                 Line()
                 ChoiceRow(
@@ -286,7 +287,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 }
             }
 
-            Group("Storage & Offline Maps", Modifier.marks(SettingsSection.STORAGE)) {
+            Group("Offline maps", Modifier.marks(SettingsSection.STORAGE)) {
                 StorageAndOfflineContent(
                     vm = vm,
                     settings = settings,
@@ -359,7 +360,12 @@ private fun UpdateRow(vm: MainViewModel) {
             val session by vm.session.state.collectAsStateWithLifecycle()
             TextRow(
                 "Pinpoint ${state.update.version} ready",
-                if (session.injecting) "The mock location carries on once it is installed" else "Tap Install to update in place",
+                when {
+                    !session.injecting -> "Tap Install to update in place"
+                    // Before Android 11 there is no telling whether the update or the user ended the session.
+                    Build.VERSION.SDK_INT < 30 -> "Installing ends the mock location"
+                    else -> "The mock location carries on once it is installed"
+                },
             ) {
                 RowAction("Install", { updates.install(state.apk) })
             }
@@ -371,9 +377,9 @@ private fun UpdateRow(vm: MainViewModel) {
 }
 
 @Composable
-private fun Group(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+private fun Group(title: String, modifier: Modifier = Modifier, topPadding: Dp = 24.dp, content: @Composable ColumnScope.() -> Unit) {
     Text(
-        title, modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 4.dp).semantics { heading() },
+        title, modifier.padding(start = 16.dp, end = 16.dp, top = topPadding, bottom = 4.dp).semantics { heading() },
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
     )
     Column(Modifier.fillMaxWidth(), content = content)
@@ -383,14 +389,14 @@ private fun Group(title: String, modifier: Modifier = Modifier, content: @Compos
 private fun Line() = HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
 @Composable
-private fun TextRow(title: String, detail: String, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) = Row(
+private fun TextRow(title: String, detail: String?, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) = Row(
     Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
         .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     trailing()
 }
@@ -420,7 +426,9 @@ private fun ColumnScope.SetupRows(complete: Boolean, items: List<SetupItem>) {
     val turn by animateFloatAsState(if (expanded) 180f else 0f, label = "ready")
     TextRow(
         title = if (complete && open.isEmpty()) "All set" else "Ready",
-        detail = ready.mapIndexed { i, it -> if (i == 0) it.title else it.title.replaceFirstChar(Char::lowercase) }.joinToString(", "),
+        // Once open, the rows below say the same.
+        detail = ready.takeIf { !expanded }
+            ?.mapIndexed { i, it -> if (i == 0) it.title else it.title.replaceFirstChar(Char::lowercase) }?.joinToString(", "),
         onClick = { expanded = !expanded },
     ) {
         Icon(

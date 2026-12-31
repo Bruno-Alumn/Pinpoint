@@ -5,6 +5,7 @@ import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LoopMode
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import io.github.brunoalumn.pinpoint.core.TravelMode
 import io.github.brunoalumn.pinpoint.core.TripLeg
 import io.github.brunoalumn.pinpoint.core.toRoutePoint
@@ -49,8 +50,8 @@ interface Stage {
     val is24Hour: Boolean get() = true
     fun teleport(place: Place, linger: Boolean): Boolean
 
-    /** Only a [listed] route shows up in the history. */
-    fun play(route: SavedRoute, listed: Boolean = true): Boolean
+    /** Only a [listed] route shows up in the history. [along] is how much of it to skip. */
+    fun play(route: SavedRoute, listed: Boolean = true, along: RouteProgress? = null): Boolean
     fun stop()
     suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion>
 
@@ -71,8 +72,11 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
     private var job: Job? = null
     @Volatile private var generation = 0L
 
-    /** Runs up to the first wait before returning, so that Android sees the service start in time. */
-    fun start(routine: Routine, from: Int = 0, until: Long? = null, lap: Int = 0) {
+    /**
+     * Runs up to the first wait before returning, so that Android sees the service start in time.
+     * [along] is how much of the saved route in step [from] is already behind.
+     */
+    fun start(routine: Routine, from: Int = 0, until: Long? = null, lap: Int = 0, along: RouteProgress? = null) {
         cancel()
         if (from !in routine.steps.indices) return
         if (!routine.isReady) {
@@ -82,7 +86,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         val runId = synchronized(this) { ++generation }
         val launched = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                run(routine, from, until, lap, runId)
+                run(routine, from, until, lap, along, runId)
             } finally {
                 finish(runId)
             }
@@ -168,7 +172,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         }
     }
 
-    private suspend fun run(routine: Routine, from: Int, until: Long?, startLap: Int, runId: Long) = coroutineScope {
+    private suspend fun run(routine: Routine, from: Int, until: Long?, startLap: Int, startAlong: RouteProgress?, runId: Long) = coroutineScope {
         var index = from
         var deadline = until
         var plan: Plan? = null
@@ -176,6 +180,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         var spare: Plan? = null
         var before = stage.state.value.name
         var lap = startLap
+        var along = startAlong
         // Once mocking is on, stopping it or steering by hand means the user has taken over.
         var watch: Job? = null
         var watchingLoop = false
@@ -200,7 +205,11 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             var step = routine.steps[index]
             // The way back to the start is travelled like the last stretch.
             if (lap > 0 && index == 0) step = step.copy(by = routine.steps.last().by)
+            // A saved routine starts at its first place, whatever that step was before the steps were rearranged.
+            else if (index == 0 && routine.id.isNotEmpty()) step = step.copy(by = Travel.TELEPORT)
             if (deadline == null) {
+                // Looking up the way can take a while, and being cut off meanwhile must not lose the routine.
+                stage.remember(RoutineRun(routine, index, null, lap, stage.state.value.position))
                 if (plan == null) {
                     plan = plan(step, before, stage.now())
                     val found = plan
@@ -243,12 +252,13 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             }
             show(routine, index, if (plan == null) "At ${step.name}" else "On the way to ${step.name}")
             stage.remember(RoutineRun(routine, index, deadline, lap, stage.state.value.position))
-            if (!go(step, plan, resumed = deadline != null)) {
+            if (!go(step, plan, resumed = deadline != null, along)) {
                 watch?.cancel()
                 stage.failed(routine)
                 return@coroutineScope
             }
             watch(includeLoop = true)
+            along = null
             plan = null
             spare = null
             before = step.name
@@ -306,10 +316,10 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
 
     private class Plan(val from: LatLng, val route: SavedRoute, val departs: Long?, val quality: Quality = Quality.ASKED_FOR)
 
-    private fun go(step: Step, plan: Plan?, resumed: Boolean): Boolean {
+    private fun go(step: Step, plan: Plan?, resumed: Boolean, along: RouteProgress?): Boolean {
         val now = stage.state.value
         return when {
-            step.route != null && !resumed -> stage.play(step.route.copy(loop = LoopMode.ONCE, linger = step.linger))
+            step.route != null && !resumed -> stage.play(step.route.copy(loop = LoopMode.ONCE, linger = step.linger), along = along)
             step.route != null -> {
                 val end = step.route.path.lastOrNull() ?: return false
                 stage.teleport(Place("", step.name, end.latLng), step.linger)

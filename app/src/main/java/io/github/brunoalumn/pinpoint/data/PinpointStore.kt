@@ -6,6 +6,7 @@ import io.github.brunoalumn.pinpoint.auto.RoutineRun
 import io.github.brunoalumn.pinpoint.auto.RoutineTemplates
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.RouteProgress
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -293,7 +294,9 @@ class PinpointStore(
         synchronized(backupLock) {
             synchronized(libraryFile) {
                 synchronized(prefsFile) {
-                    libChanged = libraryFile.setLocked(snapshot.library)
+                    // Places visited since the restore stay in the history.
+                    val history = libraryFile.currentLocked().history
+                    libChanged = libraryFile.setLocked(snapshot.library.copy(history = history))
                     val prevPrefs = prefsFile.currentLocked()
                     prefsChanged = prefsFile.setLocked(prevPrefs.copy(settings = snapshot.settings))
                 }
@@ -522,6 +525,7 @@ class PinpointStore(
             val lastLinger = (root["lastLinger"] as? JsonPrimitive)?.booleanOrNull?.also { recovered = true } ?: false
             val lastPaused = (root["lastPaused"] as? JsonPrimitive)?.booleanOrNull?.also { recovered = true } ?: false
             val held = decodeField("held", Place.serializer()) { Geo.isValid(it.at.lat, it.at.lng) }
+            val heldAlong = decodeField("heldAlong", RouteProgress.serializer()) { held != null && it.isValid }
             val injecting = (root["mocking"] as? JsonPrimitive)?.booleanOrNull ?: false
             val run = decodeField("run", RoutineRun.serializer()) {
                 it.routine.isReady && it.step in it.routine.steps.indices
@@ -556,6 +560,7 @@ class PinpointStore(
                 lastLinger = lastLinger,
                 lastPaused = lastPaused,
                 held = held,
+                heldAlong = heldAlong,
                 injecting = injecting,
                 run = run,
                 camera = camera,
