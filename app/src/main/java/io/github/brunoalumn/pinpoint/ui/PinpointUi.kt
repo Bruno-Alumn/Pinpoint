@@ -29,17 +29,16 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
@@ -172,37 +171,12 @@ fun PinpointUi(
                 exit = PinpointMotion.screenExit(wide),
             ) {
                 CompositionLocalProvider(LocalInSideRail provides wide) {
-                    // Folding the phone moves it from one frame to the other as it is, with its scroll position, filters and open dialogs.
-                    val movable = remember(vm) {
-                        movableContentOf<Settings, RoutineEditorState> { settings, editor ->
-                            when (screen) {
-                                Screen.SEARCH -> SearchScreen(vm)
-                                Screen.LIBRARY -> LibraryScreen(vm, settings.units)
-                                Screen.ROUTINE -> RoutineScreen(vm, settings.units, editor)
-                                else -> SettingsScreen(vm, settings)
-                            }
-                        }
-                    }
-                    val content = @Composable { movable(settings, editor) }
-                    if (wide) {
-                        Panel(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
-                                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
-                            shape = MaterialTheme.shapes.extraLarge,
-                            useGlass = false,
-                            content = content,
-                        )
-                    } else {
-                        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                            Box(
-                                Modifier
-                                    .fillMaxSize()
-                                    .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal)),
-                            ) {
-                                content()
-                            }
+                    ScreenFrame(wide) {
+                        when (screen) {
+                            Screen.SEARCH -> SearchScreen(vm)
+                            Screen.LIBRARY -> LibraryScreen(vm, settings.units)
+                            Screen.ROUTINE -> RoutineScreen(vm, settings.units, editor)
+                            else -> SettingsScreen(vm, settings)
                         }
                     }
                 }
@@ -240,6 +214,35 @@ fun PinpointUi(
 
     if (vm.editingFavoriteId != null) FavoriteEditorHost(vm)
     if (vm.pendingBackup != null) BackupRestoreHost(vm, settings)
+}
+
+/**
+ * Fills the screen, or is a floating card on a [wide] one. One and the same layout for both, so that folding the
+ * phone keeps what is inside: scroll position, filters, open dialogs and the keyboard.
+ */
+@Composable
+private fun ScreenFrame(wide: Boolean, content: @Composable () -> Unit) {
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    Panel(
+        modifier = if (wide) {
+            Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(bars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)
+        } else {
+            Modifier.fillMaxSize()
+        },
+        shape = if (wide) MaterialTheme.shapes.extraLarge else RectangleShape,
+        useGlass = false,
+        floating = wide,
+    ) {
+        Box(
+            Modifier.fillMaxSize().then(if (wide) Modifier else Modifier.windowInsetsPadding(bars.only(WindowInsetsSides.Horizontal))),
+            propagateMinConstraints = wide,
+        ) {
+            content()
+        }
+    }
 }
 
 @Composable

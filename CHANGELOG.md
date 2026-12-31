@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.16
+
+Typing carries on when you fold the phone, and a late "Discard" leaves a new routine alone.
+
+### Reliability
+- **Foldables**: the keyboard stays open and typing continues while you fold or unfold the phone. Screens also keep their state when the two displays differ in density.
+- **Routine editor**: "Discard" on the "Your unsaved changes are back" message no longer clears another new routine that you started in the meantime.
+- **Offline map**: with 24 saved areas, the most Pinpoint keeps, you can still download missing parts of an area you saved, or replace it with a larger one.
+
 ## 1.15.15
 
 Folding or unfolding the phone leaves every screen as it was.

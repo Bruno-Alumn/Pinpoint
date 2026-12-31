@@ -69,7 +69,7 @@ class OfflineMapCacheTest {
 
     @Test
     fun satelliteIncludesImageryAndLabelsWhileTerrainUsesTopo() {
-        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
         val sat = OfflineRegionPlanner.plan(bounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW)
         val topo = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
 
@@ -87,7 +87,7 @@ class OfflineMapCacheTest {
     fun planAccountsForFreshCachedTilesAndReDownloadsStaleTiles() {
         val now = AtomicLong(1_000_000L)
         val cache = DiskTileCache(folder.newFolder("cache"), maxBytes = 10L * 1024 * 1024, clock = now::get)
-        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
 
         val initial = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
         assertEquals(0, initial.alreadyCached)
@@ -148,8 +148,8 @@ class OfflineMapCacheTest {
 
     @Test
     fun uniqueTilePathsPreservesSharedTilesWithOverlappingRegion() {
-        val b1 = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
-        val b2 = boundsAround(LatLng(40.422, -3.7038), zoom = 14.0, halfSpan = 0.0001)
+        val b1 = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
+        val b2 = boundsAround(LatLng(40.422, -3.7038), zoom = 14.0, halfSpan = 0.00005)
         val p1 = OfflineRegionPlanner.plan(b1, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
         val p2 = OfflineRegionPlanner.plan(b2, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
 
@@ -470,5 +470,34 @@ class OfflineMapCacheTest {
         assertFalse(OfflineRegionPlanner.isSaved(plan, listOf(region(MapLayer.STANDARD, OfflineDetail.STREETS, elsewhere))))
         val tooLarge = OfflineRegionPlanner.plan(bounds, MapLayer.STANDARD, OfflineDetail.STREETS, maxAllowedTiles = 1)
         assertFalse(OfflineRegionPlanner.isSaved(tooLarge, listOf(region(MapLayer.STANDARD, OfflineDetail.STREETS))))
+    }
+
+    @Test
+    fun withAllAreasTakenOnlyWhatTheyHoldCanBeSavedAgain() {
+        fun region(id: String, at: OfflineBounds, detail: OfflineDetail = OfflineDetail.OVERVIEW) =
+            OfflineRegion(id, id, MapLayer.TERRAIN, detail, at, 0, 0, 1, 100L, 1L)
+        fun plan(at: OfflineBounds, detail: OfflineDetail = OfflineDetail.OVERVIEW, layer: MapLayer = MapLayer.TERRAIN) =
+            OfflineRegionPlanner.plan(at, layer, detail)
+        val areas = List(OfflineMapCache.MAX_SAVED_REGIONS) { boundsAround(LatLng(-60.0 + 5 * it, 10.0), zoom = 14.0, halfSpan = 0.00005) }
+        val full = areas.mapIndexed { i, at -> region("r$i", at) }
+        val elsewhere = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
+
+        assertTrue(OfflineRegionPlanner.hasRoom(plan(elsewhere), full.drop(1)))
+        assertFalse("one too many", OfflineRegionPlanner.hasRoom(plan(elsewhere), full))
+        assertTrue("the same again", OfflineRegionPlanner.hasRoom(plan(areas[3]), full))
+        assertFalse("another layer", OfflineRegionPlanner.hasRoom(plan(areas[3], layer = MapLayer.SATELLITE), full))
+        assertTrue("more of the same place", OfflineRegionPlanner.hasRoom(plan(areas[3], OfflineDetail.STREETS), full))
+        val tooLarge = OfflineRegionPlanner.plan(areas[3], MapLayer.TERRAIN, OfflineDetail.STREETS, maxAllowedTiles = 1)
+        assertFalse(OfflineRegionPlanner.hasRoom(tooLarge, full))
+
+        val renewed = OfflineRegionPlanner.withRegion(full, region("new", areas[3], OfflineDetail.STREETS))
+        assertEquals(full.size, renewed.size)
+        assertEquals("new", renewed.first().id)
+        assertFalse(renewed.any { it.id == "r3" })
+        // Part of a saved area takes nothing's place, but is kept already.
+        val large = full.drop(1) + region("large", areas[3], OfflineDetail.STREETS)
+        assertTrue(OfflineRegionPlanner.hasRoom(plan(areas[3]), large.filterNot { it.id == "r3" } + region("x", elsewhere)))
+        val part = large.filterNot { it.id == "r3" } + region("x", elsewhere)
+        assertEquals(part, OfflineRegionPlanner.withRegion(part, region("part", areas[3])))
     }
 }

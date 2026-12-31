@@ -74,6 +74,7 @@ fun OfflineAreaSheetSection(
     val limitBytes = OfflineMapCache.limitBytes(limitMb)
     var plan by remember { mutableStateOf<OfflineRegionPlan?>(null) }
     var kept by remember { mutableStateOf(false) }
+    var room by remember { mutableStateOf(true) }
     var estimating by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) { vm.refreshCacheStats() }
@@ -82,6 +83,7 @@ fun OfflineAreaSheetSection(
             estimating = true
             val planned = vm.planOfflineArea(activeLayer, vm.offlineDetail)
             kept = planned != null && planned.toDownload == 0 && vm.isAreaSaved(planned, prefs.offlineRegions)
+            room = planned == null || vm.hasRoomFor(planned, prefs.offlineRegions)
             plan = planned
             estimating = false
         }
@@ -124,7 +126,7 @@ fun OfflineAreaSheetSection(
             val currentPlan = plan
             val complete = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0 && currentPlan.toDownload == 0
             val alreadySaved = complete && kept
-            val full = prefs.offlineRegions.size >= OfflineMapCache.MAX_SAVED_REGIONS
+            val full = !room
             if (full && !alreadySaved) {
                 Text(
                     "You have ${prefs.offlineRegions.size} saved areas, which is the most Pinpoint keeps. Remove one first.",

@@ -192,6 +192,8 @@ fun Panel(
     modifier: Modifier = Modifier,
     shape: Shape = MaterialTheme.shapes.large,
     useGlass: Boolean = true,
+    /** Otherwise it lies flat and is part of the background. */
+    floating: Boolean = true,
     content: @Composable () -> Unit,
 ) {
     val glass = LocalGlass.current
@@ -199,11 +201,11 @@ fun Panel(
     val dark = MaterialTheme.extra.dark
     val shade = Color.Black.copy(alpha = if (dark) 0.45f else 0.14f)
     Surface(
-        modifier = modifier.shadow(if (dark) 8.dp else 10.dp, shape, clip = false, ambientColor = shade, spotColor = shade),
+        modifier = if (floating) modifier.shadow(if (dark) 8.dp else 10.dp, shape, clip = false, ambientColor = shade, spotColor = shade) else modifier,
         shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (floating) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background,
+        contentColor = if (floating) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onBackground,
+        border = if (floating) BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant) else null,
         content = content,
     )
 }

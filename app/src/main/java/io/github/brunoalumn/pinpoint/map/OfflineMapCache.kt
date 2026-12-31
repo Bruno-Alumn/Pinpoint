@@ -301,12 +301,24 @@ object OfflineRegionPlanner {
         return sameTiles.isNotEmpty() && tilePaths(sameTiles).let { kept -> plan.tiles.all { it.path in kept } }
     }
 
-    /** The saved areas with [region] added, which takes the place of those it covers completely. */
+    /** Whether [plan] can still be saved. With as many areas as there can be, it has to renew what they hold or take the place of one. */
+    fun hasRoom(plan: OfflineRegionPlan, saved: List<OfflineRegion>): Boolean {
+        if (saved.size < OfflineMapCache.MAX_SAVED_REGIONS) return true
+        if (plan.tiles.isEmpty()) return false
+        return isSaved(plan, saved) || notCovered(saved, plan.layer, plan.tiles.mapTo(HashSet()) { it.path }).size < saved.size
+    }
+
+    /**
+     * The saved areas with [region] added, which takes the place of those it covers completely. With no room for
+     * another, they stay as they are: it was only let in because they hold it already.
+     */
     fun withRegion(saved: List<OfflineRegion>, region: OfflineRegion): List<OfflineRegion> {
-        val covered = tilePaths(listOf(region))
-        return listOf(region) + saved.filterNot {
-            OfflineMapCache.bucketFor(it.layer) == OfflineMapCache.bucketFor(region.layer) && covered.containsAll(tilePaths(listOf(it)))
-        }
+        val all = listOf(region) + notCovered(saved, region.layer, tilePaths(listOf(region)))
+        return if (all.size > OfflineMapCache.MAX_SAVED_REGIONS) saved else all
+    }
+
+    private fun notCovered(saved: List<OfflineRegion>, layer: MapLayer, paths: Set<String>): List<OfflineRegion> = saved.filterNot {
+        OfflineMapCache.bucketFor(it.layer) == OfflineMapCache.bucketFor(layer) && paths.containsAll(tilePaths(listOf(it)))
     }
 
     /** Returns the disk cache keys belonging exclusively to [region] and not covered by [remaining]. */

@@ -1711,8 +1711,10 @@ class MainViewModel(
         val fresh = existing ?: Routine()
         // Something shared with Pinpoint can open the map in the middle of an edit.
         if (left != null && routineEdited && left.id == fresh.id && left != fresh) {
+            val visit = editorVisit
             say("Your unsaved changes are back", "Discard") {
-                if (routine?.id == fresh.id) {
+                // Not once another routine was opened, as two new ones have the same id.
+                if (editorVisit == visit && routine?.id == fresh.id) {
                     loadRoutine(fresh)
                     editorVisit++
                 }
@@ -2126,12 +2128,12 @@ class MainViewModel(
     suspend fun isAreaSaved(plan: OfflineRegionPlan, regions: List<OfflineRegion>): Boolean =
         withContext(Dispatchers.Default) { OfflineRegionPlanner.isSaved(plan, regions) }
 
+    suspend fun hasRoomFor(plan: OfflineRegionPlan, regions: List<OfflineRegion>): Boolean =
+        withContext(Dispatchers.Default) { OfflineRegionPlanner.hasRoom(plan, regions) }
+
     fun startOfflineDownload(layer: MapLayer, detail: OfflineDetail) {
         if (offlineJob?.isActive == true) return
         val bounds = map.visibleBounds() ?: return
-        if (store.prefs.value.offlineRegions.size >= OfflineMapCache.MAX_SAVED_REGIONS) {
-            return
-        }
         offlineCancelSilent = false
         val gen = ++offlineGen
         offlineJob = viewModelScope.launch {
@@ -2143,7 +2145,7 @@ class MainViewModel(
                 say("This area is too large. Zoom in or choose less detail.")
                 return@launch
             }
-            if (plan.tiles.isEmpty()) return@launch
+            if (plan.tiles.isEmpty() || !hasRoomFor(plan, store.prefs.value.offlineRegions)) return@launch
             activeOfflinePaths = plan.tiles.mapTo(HashSet(plan.tiles.size)) { it.path }
             val fallbackName = Format.coordinates(bounds.center, digits = 3)
             val initialName = store.favoriteAt(bounds.center)?.name ?: fallbackName
