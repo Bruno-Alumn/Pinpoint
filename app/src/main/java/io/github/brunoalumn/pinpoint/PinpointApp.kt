@@ -62,11 +62,19 @@ class PinpointApp : Application() {
     val runner by lazy { RoutineRunner(automation, scope) }
     val tileCache by lazy {
         DiskTileCache(
-            File(cacheDir, "tiles"),
+            tileFolder(),
             maxBytes = OfflineMapCache.limitBytes(store.prefs.value.settings.mapCacheLimitMb),
             initiallySaved = { OfflineRegionPlanner.tilePaths(store.prefs.value.offlineRegions) },
         )
     }
+
+    /** Out of reach of Android, which empties the cache folder when storage runs low, saved areas included. */
+    private fun tileFolder(): File {
+        val folder = File(noBackupFilesDir, "tiles")
+        val before = File(cacheDir, "tiles")
+        return if (folder.exists() || !before.exists() || before.renameTo(folder)) folder else before
+    }
+
     private val tilesDelegate = lazy { TileLoader(tileCache) }
     val tiles by tilesDelegate
     val offlineDownloader by lazy { OfflineTileDownloader(tileCache) }

@@ -80,6 +80,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LingerConfig
@@ -195,13 +196,16 @@ private fun ActiveSession(vm: MainViewModel, session: DockSessionState, units: U
             "Finding building outline…"
         session.mode == MoveMode.LINGER -> {
             val movement = when {
-                session.lingerReturning -> "Returning to zone"
                 !session.moving -> "Resting"
-                session.hasBuilding -> "Walking inside"
                 else -> "Walking"
             }
-            val zone = session.lingerRadiusM?.let { Format.radius(it, units) }
-            listOfNotNull(session.modeLabel, zone, movement).joinToString(" · ")
+            val radius = session.lingerRadiusM
+            when {
+                session.lingerReturning -> if (session.hasBuilding) "Walking back inside" else "Walking back"
+                radius != null -> "$movement within ${Format.radius(radius, units)}"
+                session.hasBuilding -> "$movement inside"
+                else -> "$movement nearby"
+            }
         }
         session.formattedSpeed != null -> "${session.modeLabel} · ${session.formattedSpeed}"
         else -> session.modeLabel
@@ -243,7 +247,6 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                 onToggleOpen = { vm.lingerOptionsOpen = !vm.lingerOptionsOpen },
                 buildingLookup = session.buildingLookup,
                 hasBuilding = session.hasBuilding,
-                returning = session.lingerReturning,
                 paused = session.paused,
                 units = settings.units,
                 previewRadiusM = vm.lingerRadiusPreviewM,
@@ -271,7 +274,6 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                 onToggleOpen = { vm.lingerOptionsOpen = !vm.lingerOptionsOpen },
                 buildingLookup = session.buildingLookup,
                 hasBuilding = session.hasBuilding,
-                returning = session.lingerReturning,
                 paused = session.paused,
                 units = settings.units,
                 previewRadiusM = vm.lingerRadiusPreviewM,
@@ -406,7 +408,11 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
 /** Shown in place of the main action until Android accepts mock fixes from Pinpoint. */
 @Composable
 fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Modifier = Modifier) {
-    val developer = remember(access.allowed.collectAsStateWithLifecycle().value, context) { access.developerOptionsEnabled() }
+    var developer by remember { mutableStateOf(access.developerOptionsEnabled()) }
+    LifecycleResumeEffect(access) {
+        developer = access.developerOptionsEnabled()
+        onPauseOrDispose { }
+    }
     Column(modifier.fillMaxWidth().padding(4.dp)) {
         Text(
             if (developer) "One step before your first teleport" else "Step 1 of 2 · Enable Developer options",
@@ -576,7 +582,7 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
             TonalIconButton(Icons.Rounded.FileOpen, "Import route", { open.launch(arrayOf("*/*")) })
         }
     } else if (allowed) {
-        PrimaryButton("Start route", Icons.Rounded.PlayArrow, vm::play, Modifier.fillMaxWidth(), enabled = draft.playable && !vm.planning)
+        PrimaryButton("Start route", Icons.Rounded.PlayArrow, vm::playDraft, Modifier.fillMaxWidth(), enabled = draft.playable && !vm.planning)
     } else {
         SetupCard(vm.access, context)
     }
@@ -693,7 +699,8 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                 preview = vm.previewScrub(next.toDouble())
                 if (starting) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             },
-            label = "Route progress, ${(shownProgress * 100f).roundToInt()} percent",
+            label = "Route progress",
+            valueText = "${(shownProgress * 100f).roundToInt()} percent",
             modifier = Modifier.fillMaxWidth(),
             onDone = {
                 val target = scrubbing

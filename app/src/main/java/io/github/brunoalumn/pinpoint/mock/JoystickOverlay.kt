@@ -647,6 +647,7 @@ class JoystickOverlay(
                     value = JoystickSpeedPresets.toSlider(kmh),
                     onChange = { setSpeed(JoystickSpeedPresets.fromSlider(it, units)) },
                     label = "Speed",
+                    valueText = Format.speed(kmh, units),
                     modifier = Modifier.height(34.dp).padding(horizontal = 4.dp),
                     accentColor = accent,
                 )

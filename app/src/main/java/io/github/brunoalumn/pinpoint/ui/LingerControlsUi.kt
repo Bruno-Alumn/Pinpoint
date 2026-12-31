@@ -94,27 +94,22 @@ internal object LingerUiLogic {
         config: LingerConfig,
         buildingLookup: BuildingLookupState,
         hasBuilding: Boolean,
-        returning: Boolean,
         previewRadiusM: Double?,
         units: Units,
     ): String = when {
         config.mode == LingerMode.AREA -> {
-            val radius = Format.radius(previewRadiusM ?: config.radiusM, units)
-            if (returning) "Area  ·  $radius  ·  Returning"
-            else "Area  ·  $radius  ·  ${config.pace.label}"
+            "Stays within ${Format.radius(previewRadiusM ?: config.radiusM, units)}  ·  ${config.pace.label} pace"
         }
         buildingLookup == BuildingLookupState.SEARCHING ->
-            "Building  ·  Finding outline…"
-        hasBuilding && returning ->
-            "Building  ·  Returning inside"
+            "Looking for the building"
         hasBuilding ->
-            "Building  ·  ${config.pace.label}"
+            "Stays inside  ·  ${config.pace.label} pace"
         buildingLookup == BuildingLookupState.OFFLINE ->
-            "Offline  ·  Switch to Area"
+            "No connection  ·  Try an area"
         buildingLookup == BuildingLookupState.NOT_FOUND ->
-            "No building  ·  Switch to Area"
+            "No building here  ·  Try an area"
         else ->
-            "Nearby  ·  Switch to Area"
+            "Stays nearby  ·  Try an area"
     }
 
     /** Returns `(title, detail)` for an inline fallback banner when Building mode has no outline. */
@@ -126,7 +121,7 @@ internal object LingerUiLogic {
         if (config.mode != LingerMode.BUILDING || hasBuilding) return null
         return when (buildingLookup) {
             BuildingLookupState.OFFLINE ->
-                "Offline — building outlines unavailable" to "Area mode works fully offline."
+                "Building outlines need a connection" to "An area works without one."
             BuildingLookupState.NOT_FOUND ->
                 "No building outline at this spot" to "Wandering nearby, or switch to Area."
             BuildingLookupState.IDLE, BuildingLookupState.SEARCHING, BuildingLookupState.FOUND -> null
@@ -145,7 +140,6 @@ fun LingerControls(
     onToggleOpen: () -> Unit,
     buildingLookup: BuildingLookupState,
     hasBuilding: Boolean,
-    returning: Boolean,
     paused: Boolean,
     units: Units,
     previewRadiusM: Double?,
@@ -161,7 +155,6 @@ fun LingerControls(
         config = config,
         buildingLookup = buildingLookup,
         hasBuilding = hasBuilding,
-        returning = returning,
         previewRadiusM = previewRadiusM,
         units = units,
     )
@@ -418,7 +411,8 @@ private fun LingerRadiusPicker(
                 slider = next
                 onPreview(LingerConfig.sliderToRadius(next))
             },
-            label = "Wander radius, ${Format.radius(shownMeters, units)}",
+            label = "Wander radius",
+            valueText = Format.radius(shownMeters, units),
             modifier = Modifier.fillMaxWidth(),
             onDone = {
                 dragging = false

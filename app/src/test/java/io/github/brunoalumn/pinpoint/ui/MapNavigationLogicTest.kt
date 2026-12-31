@@ -279,7 +279,7 @@ class MapNavigationLogicTest {
                 skippedSettings = 1,
             ),
         )
-        assertTrue(requireNotNull(partial).contains("valid items can still be restored", ignoreCase = true))
+        assertTrue(requireNotNull(partial).contains("The rest can still be restored"))
     }
 
     @Test
@@ -615,5 +615,25 @@ class MapNavigationLogicTest {
         val transientLen = cachedRouteLengthMeters(cache, SavedRoute(id = "", name = "Temp", path = pathA))
         assertEquals(lenA1, transientLen, 1e-6)
         assertEquals(1, cache.size)
+    }
+
+    @Test
+    fun onlyRoutesChangedByHandCountAsUnsaved() {
+        fun drawn(vararg at: LatLng, id: String = "") = RouteDraft(id = id, stops = at.map { it.toRoutePoint() })
+        val saved = listOf(drawn(paris, lyon, id = "r").toRoute("Trip"))
+        assertFalse(isUnsaved(RouteDraft(), saved, null))
+        assertTrue(isUnsaved(drawn(paris, lyon), emptyList(), null))
+        assertFalse(isUnsaved(drawn(paris, lyon, id = "r"), saved, null))
+        assertTrue(isUnsaved(drawn(paris, lyon, marseille, id = "r"), saved, saved.single().toDraft()))
+        // Opened from history or a file and left as it was.
+        assertFalse(isUnsaved(drawn(paris, marseille), saved, drawn(paris, marseille)))
+    }
+
+    @Test
+    fun shortNamesAreSearchedWhereTwoLettersAreAWholeName() {
+        for (name in listOf("東京", "서울", "なら", "Oslo", "Ulm")) assertTrue(name, isWorthSearching(name, submitted = false))
+        for (name in listOf("", "O", "Au", "津")) assertFalse(name, isWorthSearching(name, submitted = false))
+        for (name in listOf("Au", "津", "Y")) assertTrue(name, isWorthSearching(name, submitted = true))
+        assertFalse(isWorthSearching("", submitted = true))
     }
 }

@@ -637,6 +637,7 @@ class DataStoreAndCacheTest {
             cache.keepSaved(emptySet())
             cache.put("clean/9/1/6", tile)
             cache.put("clean/9/1/7", tile)
+            cache.put("clean/9/1/8", tile)
             assertFalse(cache.contains("clean/5/0/0") && cache.contains("clean/5/0/1"))
             assertTrue(cache.sizeBytes <= 400)
         } finally {
@@ -657,5 +658,46 @@ class DataStoreAndCacheTest {
         assertEquals(listOf("Rue de Rivoli", "Dropped pin"), routines.getValue(auto.id).steps.map { it.name })
         assertEquals("Evenings", routines.getValue(own.id).name)
         assertEquals("Rue de Rivoli", routines.getValue(own.id).steps.single().name)
+    }
+
+    @Test
+    fun savedAreasStayWhenTheyFillTheCache() = runBlocking {
+        val dir = File.createTempFile("tiles", "full").apply { delete(); mkdirs() }
+        try {
+            val area = setOf("clean/1/0/0", "clean/1/0/1", "clean/1/1/0")
+            val cache = DiskTileCache(dir, maxBytes = 300, initiallySaved = { area })
+            val tile = ByteArray(100) { 1 }
+            area.forEach { cache.put(it, tile) }
+            // Nothing passing by finds a place, on disk either.
+            cache.put("clean/9/1/1", tile)
+            assertFalse(cache.contains("clean/9/1/1"))
+            assertFalse(File(dir, "clean/9/1/1").exists())
+            cache.keepingArriving(setOf("clean/5/0/0")) { cache.put("clean/5/0/0", tile) }
+            assertFalse(cache.contains("clean/5/0/0"))
+            // An area stays protected after its download, while it is being named.
+            cache.setMaxBytes(400)
+            cache.keepingArriving(setOf("clean/5/0/0")) {
+                cache.keepingArriving(setOf("clean/5/0/0")) { cache.put("clean/5/0/0", tile) }
+                cache.put("clean/9/1/1", tile)
+                assertTrue(cache.contains("clean/5/0/0"))
+            }
+            cache.setMaxBytes(100)
+            assertTrue(area.all(cache::contains))
+            assertEquals(300L, cache.stats().savedBytes)
+            // The same after a restart.
+            assertTrue(DiskTileCache(dir, maxBytes = 100, initiallySaved = { area }).let { again -> area.all(again::contains) })
+
+            cache.setMaxBytes(1000)
+            cache.put("clean/9/1/1", tile)
+            cache.put("topo/1/0/0", tile)
+            assertEquals(1, cache.clearPrefixes(setOf("clean")))
+            cache.clear()
+            assertEquals(3, cache.stats().tileCount)
+            cache.keepSaved(emptySet())
+            cache.clear()
+            assertEquals(0L, cache.sizeBytes)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

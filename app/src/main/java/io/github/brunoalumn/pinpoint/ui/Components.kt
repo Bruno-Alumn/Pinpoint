@@ -847,7 +847,7 @@ fun PaceControl(
             Modifier.fillMaxWidth(),
         )
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-            ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", Modifier.weight(1f), accentColor = accentColor)
+            ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", Format.speed(kmh, units), Modifier.weight(1f), accentColor = accentColor)
             Text(
                 Format.speed(kmh, units),
                 Modifier.padding(start = 12.dp).widthIn(min = 72.dp),
@@ -864,6 +864,8 @@ fun ThinSlider(
     value: Float,
     onChange: (Float) -> Unit,
     label: String,
+    /** The value in words. Without it, screen readers say how far along the slider is, in percent. */
+    valueText: String,
     modifier: Modifier = Modifier,
     range: ClosedFloatingPointRange<Float> = 0f..1f,
     onDone: (() -> Unit)? = null,
@@ -872,7 +874,10 @@ fun ThinSlider(
 ) = Slider(
     value = value,
     onValueChange = onChange,
-    modifier = modifier.height(40.dp).semantics { contentDescription = label },
+    modifier = modifier.height(40.dp).semantics {
+        contentDescription = label
+        stateDescription = valueText
+    },
     enabled = enabled,
     valueRange = range,
     onValueChangeFinished = onDone,

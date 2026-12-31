@@ -314,6 +314,7 @@ private fun JoystickPresetDialog(
                         speedText = formatInputSpeed(nextKmh, units)
                     },
                     label = "Preset speed",
+                    valueText = Format.speed(sliderKmh, units),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (canDelete) {

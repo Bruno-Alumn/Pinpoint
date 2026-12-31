@@ -549,7 +549,7 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
             )
         }
         val at = STAYS.indices.minBy { abs(STAYS[it] - step.minutes) }
-        ThinSlider(at.toFloat(), { v -> onChange { it.copy(minutes = STAYS[v.roundToInt()]) } }, "Length of stay", range = 0f..STAYS.lastIndex.toFloat())
+        ThinSlider(at.toFloat(), { v -> onChange { it.copy(minutes = STAYS[v.roundToInt()]) } }, "Length of stay", Format.duration(step.minutes * 60.0), range = 0f..STAYS.lastIndex.toFloat())
     }
     if (picking) TimeDialog("Stay until", until ?: (17 * 60), { picking = false }) { minute -> onChange { it.copy(until = minute) } }
 }

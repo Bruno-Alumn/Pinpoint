@@ -185,7 +185,13 @@ class Directions(
     }
 
     private fun pickEarliestLeg(body: String, minStartEpochSec: Long?): Itinerary? {
-        val candidates = JSON.decodeFromString<TransitAnswer>(body).itineraries.mapNotNull { itinerary ->
+        val answer = JSON.decodeFromString<TransitAnswer>(body)
+        // Stops close together have no ride between them, only the walk.
+        return earliest(answer.itineraries, minStartEpochSec) ?: earliest(answer.direct, minStartEpochSec)
+    }
+
+    private fun earliest(itineraries: List<Itinerary>, minStartEpochSec: Long?): Itinerary? {
+        val candidates = itineraries.mapNotNull { itinerary ->
             if (itinerary.legs.isEmpty() || !itinerary.legs.all { it.mode in MODES }) return@mapNotNull null
             val startSec = try {
                 Instant.parse(itinerary.startTime).epochSecond
@@ -393,7 +399,11 @@ class Directions(
     @Serializable private class Step(val intersections: List<Intersection> = emptyList())
     @Serializable private class Intersection(val location: List<Double> = emptyList(), val bearings: List<Int> = emptyList())
 
-    @Serializable private class TransitAnswer(val itineraries: List<Itinerary> = emptyList())
+    @Serializable private class TransitAnswer(
+        val itineraries: List<Itinerary> = emptyList(),
+        /** Ways without any ride. */
+        val direct: List<Itinerary> = emptyList(),
+    )
     @Serializable private class Itinerary(val startTime: String, val endTime: String, val legs: List<Leg> = emptyList())
     @Serializable private class Leg(
         val mode: String,

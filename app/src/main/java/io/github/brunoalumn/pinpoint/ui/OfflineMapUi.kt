@@ -119,7 +119,16 @@ fun OfflineAreaSheetSection(
             Spacer(Modifier.height(12.dp))
             val currentPlan = plan
             val alreadySaved = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0 && currentPlan.toDownload == 0
-            val canDownload = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.toDownload > 0
+            val full = prefs.offlineRegions.size >= OfflineMapCache.MAX_SAVED_REGIONS
+            if (full && !alreadySaved) {
+                Text(
+                    "You have ${prefs.offlineRegions.size} saved areas, which is the most Pinpoint keeps. Remove one first.",
+                    Modifier.padding(bottom = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.extra.paused,
+                )
+            }
+            val canDownload = !full && currentPlan != null && !currentPlan.exceedsLimit && currentPlan.toDownload > 0
             PrimaryButton(
                 text = if (alreadySaved) "Visible area saved" else "Download visible area",
                 icon = if (alreadySaved) Icons.Rounded.CheckCircle else Icons.Rounded.CloudDownload,
@@ -249,7 +258,11 @@ private fun OfflinePlanSummary(
             )
             if (stats.totalBytes + plan.estimatedDownloadBytes > limitBytes) {
                 Text(
-                    "This goes over the $limitMb MB limit, so older map parts will be removed. You can raise it in Settings.",
+                    if (stats.savedBytes + plan.estimatedDownloadBytes > limitBytes) {
+                        "Your saved areas leave too little of the $limitMb MB limit for all of this. Remove one or raise the limit in Settings."
+                    } else {
+                        "This goes over the $limitMb MB limit, so older map parts that are not saved will be removed."
+                    },
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = extra.paused,
                 )
@@ -308,7 +321,7 @@ fun StorageAndOfflineContent(
     settings: Settings,
     regions: List<OfflineRegion>,
     onClearBucket: (CacheBucket) -> Unit,
-    onClearAll: () -> Unit,
+    onClear: () -> Unit,
 ) {
     val stats = vm.cacheStats
     val limitMb = OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)
@@ -330,7 +343,7 @@ fun StorageAndOfflineContent(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            RowAction("Clear all", onClearAll, enabled = stats.totalBytes > 0L)
+            RowAction("Clear", onClear, enabled = stats.totalBytes > stats.savedBytes)
         }
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
@@ -367,7 +380,7 @@ fun StorageAndOfflineContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                RowAction("Clear", { onClearBucket(bucket) })
+                RowAction("Clear", { onClearBucket(bucket) }, enabled = bucketBytes > stats.savedBytesFor(bucket.prefixes))
             }
         }
     }
@@ -376,7 +389,8 @@ fun StorageAndOfflineContent(
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
         Text("Cache size limit", style = MaterialTheme.typography.bodyLarge)
         Text(
-            "Older map parts are removed when the cache reaches this limit",
+            if (regions.isEmpty()) "Older map parts make room for new ones"
+            else "Older map parts make room for new ones, but saved areas stay",
             Modifier.padding(top = 2.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

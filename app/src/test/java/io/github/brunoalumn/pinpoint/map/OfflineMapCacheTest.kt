@@ -164,6 +164,8 @@ class OfflineMapCacheTest {
         // Deleting r1 when identical r1Copy exists deletes zero tiles.
         val r1Copy = r1.copy(id = "r1-copy")
         assertTrue(OfflineRegionPlanner.uniqueTilePaths(r1, listOf(r1Copy)).isEmpty())
+        // Saving the same area again replaces it, but one next to it stays.
+        assertEquals(listOf(r1Copy, r2), OfflineRegionPlanner.withRegion(listOf(r1, r2), r1Copy))
     }
 
     @Test

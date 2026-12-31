@@ -1336,12 +1336,17 @@ class MainViewModel(
         }
     }
 
-    fun play() {
+    fun playDraft() {
+        if (!play()) say(NO_ACCESS)
+    }
+
+    private fun play(): Boolean {
         val route = draft.toRoute(draft.name ?: suggestedName())
-        if (!controller.playRoute(route)) return say("Choose Pinpoint as the mock location app first")
+        if (!controller.playRoute(route)) return false
         clearPin()
         map.flyTo(route.path.first().latLng, map.zoom.coerceAtLeast(15.0))
         following = true
+        return true
     }
 
     fun suggestedName(): String = "Route, ${Format.distance(draft.meters, settings.units)}"
@@ -1353,10 +1358,23 @@ class MainViewModel(
         say("Route saved")
     }
 
+    /** The draft as it was last opened, which can be opened again. */
+    private var opened: RouteDraft? = null
+
     /** Loads a saved route onto the map, ready to play or change. */
-    fun openRoute(route: SavedRoute, play: Boolean = false) {
+    fun openRoute(route: SavedRoute, play: Boolean = false, notice: String? = null) {
+        // The one under way is shown as it is, not ended.
+        val underWay = session.state.value.route
+        if (!play && underWay != null && (!underWay.finished || runner.status.value != null) && route.id.isNotEmpty() && underWay.route.id == route.id) {
+            screen = Screen.MAP
+            return focusMock()
+        }
+        val ended = routeActive && !play
+        val before = draft
+        val lost = isUnsaved(before, store.library.value.routes, opened)
+        val ending = if (runner.status.value != null) "Routine stopped" else "Route ended"
         // Looking at another route must not let the real location through.
-        if (routeActive && !play) controller.leaveRoute()
+        if (ended) controller.leaveRoute()
         planGen++
         elevationGen++
         planJob?.cancel()
@@ -1368,8 +1386,12 @@ class MainViewModel(
         choose(PanelTab.ROUTE)
         following = false
         draft = route.toDraft()
+        opened = draft
         persistSavedState()
-        if (play) play() else map.fit(route.path.map { it.latLng })
+        val playing = play && play()
+        if (!play) map.fit(route.path.map { it.latLng })
+        val text = notice ?: if (play && !playing) NO_ACCESS else if (ended && !lost) ending else null
+        if (lost) say(text ?: "Your earlier route was replaced", "Undo") { bringBack(before) } else if (text != null) say(text)
     }
 
     fun removeRoute(id: String) {
@@ -1747,12 +1769,12 @@ class MainViewModel(
                         loop = draft.loop,
                         speedKmh = draft.speedKmh,
                     ),
+                    notice = "Imported ${doc.path.size} points",
                 )
                 if (RouteProfileBuilder.hasElevation(doc.path)) {
                     profileMetric = ProfileMetric.ELEVATION
                     routeProfileOpen = true
                 }
-                say("Imported ${doc.path.size} points")
             } catch (e: GpxException) {
                 if (importGpxGen == gen) say(e.message ?: "This file is not a valid GPX, KML, or GeoJSON route.")
             } catch (_: IOException) {
@@ -1917,6 +1939,11 @@ class MainViewModel(
                         graph.tileCache.stats()
                     }
                     if (cacheStatsGen == statsGen) cacheStats = stats
+                    // The areas saved on this phone need more than the backup allows.
+                    if (stats.savedBytes > bytes && currentSettings.mapCacheLimitMb < previousCacheLimitMb) {
+                        updateSettings { it.copy(mapCacheLimitMb = previousCacheLimitMb) }
+                        withContext(Dispatchers.IO) { graph.tileCache.setMaxBytes(OfflineMapCache.limitBytes(previousCacheLimitMb)) }
+                    }
                 }
             }
         }
@@ -1924,20 +1951,25 @@ class MainViewModel(
 
     // Search
 
-    fun onQuery(text: String) {
+    fun onQuery(text: String) = lookUp(text, submitted = false)
+
+    /** For the search key, which also looks for names too short to be searched while typing. */
+    fun submitQuery() = lookUp(query, submitted = true)
+
+    private fun lookUp(text: String, submitted: Boolean) {
         query = text
         if (!restoring) UiStateBundle.saveQuery(savedState, text)
         val gen = ++searchGen
         searchJob?.cancel()
         val trimmed = text.trim()
         typedLocation = parseTypedQuery(trimmed)
-        if (typedLocation != null || trimmed.length < 3 || CoordinateParser.firstUrl(trimmed) != null) {
+        if (typedLocation != null || !isWorthSearching(trimmed, submitted) || CoordinateParser.firstUrl(trimmed) != null) {
             search = SearchState.Idle
             return
         }
         search = SearchState.Loading
         searchJob = viewModelScope.launch {
-            delay(350)
+            if (!submitted) delay(350)
             val result = try {
                 SearchState.Found(graph.geocoder.search(trimmed))
             } catch (_: SearchBusyException) {
@@ -1949,7 +1981,7 @@ class MainViewModel(
         }
     }
 
-    fun retrySearch() = onQuery(query)
+    fun retrySearch() = submitQuery()
 
     fun refreshCacheStats() {
         val statsGen = ++cacheStatsGen
@@ -1961,9 +1993,13 @@ class MainViewModel(
 
     fun updateMapCacheLimit(limitMb: Int) {
         val clamped = OfflineMapCache.clampCacheLimitMb(limitMb)
-        updateSettings { it.copy(mapCacheLimitMb = clamped) }
         viewModelScope.launch {
             cacheOpMutex.withLock {
+                val saved = withContext(Dispatchers.IO) { graph.tileCache.stats() }.savedBytes
+                if (clamped < settings.mapCacheLimitMb && saved > OfflineMapCache.limitBytes(clamped)) {
+                    return@withLock say("Your saved areas take up ${Format.bytes(saved)}. Remove one first.")
+                }
+                updateSettings { it.copy(mapCacheLimitMb = clamped) }
                 val statsGen = ++cacheStatsGen
                 val stats = withContext(Dispatchers.IO) {
                     graph.tileCache.setMaxBytes(OfflineMapCache.limitBytes(clamped))
@@ -1991,6 +2027,9 @@ class MainViewModel(
     fun startOfflineDownload(layer: MapLayer, detail: OfflineDetail) {
         if (offlineJob?.isActive == true) return
         val bounds = map.visibleBounds() ?: return
+        if (store.prefs.value.offlineRegions.size >= OfflineMapCache.MAX_SAVED_REGIONS) {
+            return
+        }
         offlineCancelSilent = false
         val gen = ++offlineGen
         offlineJob = viewModelScope.launch {
@@ -2019,15 +2058,18 @@ class MainViewModel(
                 }
             }
             try {
-                val result = graph.offlineDownloader.download(plan, initialName) { progress ->
-                    viewModelScope.launch(Dispatchers.Main.immediate) {
-                        if (offlineGen == gen) {
-                            val liveName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: progress.regionName
-                            offlineDownload = progress.copy(regionName = liveName)
+                val result = graph.tileCache.keepingArriving(activeOfflinePaths) {
+                    val answer = graph.offlineDownloader.download(plan, initialName) { progress ->
+                        viewModelScope.launch(Dispatchers.Main.immediate) {
+                            if (offlineGen == gen) {
+                                val liveName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: progress.regionName
+                                offlineDownload = progress.copy(regionName = liveName)
+                            }
                         }
                     }
+                    withTimeoutOrNull(1_500L) { resolvedNameJob.join() }
+                    answer
                 }
-                withTimeoutOrNull(1_500L) { resolvedNameJob.join() }
                 if (offlineGen != gen) return@launch
                 val finalName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: initialName
                 tiles.onDiskUpdated()
@@ -2099,16 +2141,9 @@ class MainViewModel(
         offlineDownload = null
     }
 
-    private fun recordOfflineRegion(region: OfflineRegion) {
-        val bucket = OfflineMapCache.bucketFor(region.layer)
-        store.updatePrefs { prefs ->
-            // Replace any earlier saved region covering almost the same spot & layer bucket.
-            val kept = prefs.offlineRegions.filterNot { existing ->
-                OfflineMapCache.bucketFor(existing.layer) == bucket &&
-                    Geo.distance(existing.bounds.center, region.bounds.center) < 350.0 &&
-                    kotlin.math.abs(existing.bounds.zoom - region.bounds.zoom) < 1.2
-            }
-            prefs.copy(offlineRegions = (listOf(region) + kept).take(OfflineMapCache.MAX_SAVED_REGIONS))
+    private suspend fun recordOfflineRegion(region: OfflineRegion) {
+        withContext(Dispatchers.IO) {
+            store.updatePrefs { it.copy(offlineRegions = OfflineRegionPlanner.withRegion(it.offlineRegions, region)) }
         }
     }
 
@@ -2118,6 +2153,9 @@ class MainViewModel(
         following = false
         if (region.layer == MapLayer.SATELLITE || region.layer == MapLayer.TERRAIN) {
             updateSettings { it.copy(layer = region.layer) }
+        } else if (settings.layer == MapLayer.SATELLITE || settings.layer == MapLayer.TERRAIN) {
+            // Saved for both light and dark, so the map can go back to following the app.
+            updateSettings { it.copy(layer = null) }
         }
         map.flyTo(region.bounds.center, region.bounds.zoom)
     }
@@ -2163,31 +2201,31 @@ class MainViewModel(
                 graph.tileCache.stats()
             }
             if (bucket == CacheBucket.ELEVATION) graph.elevation.clearMemory()
-            if (bucket.layers.isNotEmpty()) {
-                store.updatePrefs { prefs ->
-                    prefs.copy(offlineRegions = prefs.offlineRegions.filterNot { it.layer in bucket.layers })
-                }
-            }
             tiles.clearCache()
             tiles.refill()
             if (cacheStatsGen == statsGen) cacheStats = stats
         }
-        say("${bucket.label} cache cleared")
+        say(clearedNotice(store.prefs.value.offlineRegions.any { it.layer in bucket.layers }))
     }
 
     suspend fun clearMapCache() {
         cacheOpMutex.withLock {
             cancelOfflineDownload(silent = true)
             cacheStatsGen++
-            withContext(Dispatchers.IO) { graph.tileCache.clear() }
+            val stats = withContext(Dispatchers.IO) {
+                graph.tileCache.clear()
+                graph.tileCache.stats()
+            }
             graph.elevation.clearMemory()
-            store.updatePrefs { it.copy(offlineRegions = emptyList()) }
             tiles.clearCache()
             tiles.refill()
-            cacheStats = CacheStats.EMPTY
+            cacheStats = stats
         }
-        say("Map cache cleared")
+        say(clearedNotice(store.prefs.value.offlineRegions.isNotEmpty()))
     }
+
+    private fun clearedNotice(savedLeft: Boolean) =
+        if (savedLeft) "Map cache cleared. Saved areas are still here." else "Map cache cleared"
 
     // Updates
 
@@ -2212,6 +2250,7 @@ class MainViewModel(
 
     private companion object {
         const val UNNAMED = "Dropped pin"
+        const val NO_ACCESS = "Choose Pinpoint as the mock location app first"
         const val KEY_LAST_UPDATE_CHECK = "last_check_ms"
         const val MAX_SHARED_TEXT_CHARS = 8_192
         const val JSON_PEEK_BYTES = 2_048
@@ -2712,6 +2751,25 @@ internal fun reconcileMapFavoriteTag(favorites: List<Place>, activeTag: String?)
 }
 
 /** Parses direct coordinates, map URLs with coordinates, or prose containing embedded coordinates. */
+/** Whether [draft] holds something drawn or changed by hand that is neither in [saved] nor how it was [opened]. */
+internal fun isUnsaved(draft: RouteDraft, saved: List<SavedRoute>, opened: RouteDraft?): Boolean {
+    fun same(stops: List<RoutePoint>, track: List<RoutePoint>) =
+        stops.map { it.latLng } == draft.stops.map { it.latLng } && track.map { it.latLng } == draft.track.map { it.latLng }
+    return !draft.isEmpty && !(opened != null && same(opened.stops, opened.track)) &&
+        saved.none { it.id == draft.id && same(it.stops, it.track) }
+}
+
+/** Three letters are enough to look for while typing, and two in scripts that write a syllable or a word in each. */
+internal fun isWorthSearching(text: String, submitted: Boolean): Boolean = when {
+    submitted -> text.isNotEmpty()
+    text.length >= 3 -> true
+    else -> text.length == 2 && text.any { Character.UnicodeScript.of(it.code) in DENSE_SCRIPTS }
+}
+
+private val DENSE_SCRIPTS = setOf(
+    Character.UnicodeScript.HAN, Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HANGUL,
+)
+
 internal fun parseTypedQuery(text: String): ParsedLocation? {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return null

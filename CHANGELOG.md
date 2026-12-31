@@ -2,6 +2,27 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.7
+
+Saved map areas really stay, malls and museums count as buildings, and routes you drew are not lost by opening another.
+
+### Reliability
+- **Saved offline areas**: they are now kept even when they fill the whole map cache, when you clear it, and when Android frees up storage. Each one is removed only with its own bin. A cache limit smaller than your saved areas is no longer accepted, and at 24 areas Pinpoint asks you to remove one instead of dropping the oldest.
+- **Lingering in large buildings**: malls, museums and palaces that OpenStreetMap stores in several pieces, such as the Dubai Mall and the Louvre, were reported as "No building".
+- **Tapping the route under way** in the library shows it, instead of ending it along with its routine.
+- **Drawn routes**: opening or importing another route offers to bring back the one you had not saved.
+- **Backups**: adding a backup to a library in which you have since edited a routine no longer leaves two routines starting by themselves. The older one arrives with its schedule off.
+- **Transit with stops**: a trip with two stops close together no longer fails. You walk between them.
+
+### Design
+- **Short names**: places such as 東京 and 서울 can be searched, and the search key looks for names of any length.
+- **Coordinates in German and Dutch**: "O" is read as east on phones set to those languages.
+- **Setup**: the first step is ticked off as soon as you come back from turning on Developer options.
+- **Lingering**: plainer words for where you wander and how fast.
+- **Floating panel**: its shadow no longer ends in square corners.
+- **Saved light and dark areas** open on that map, even if you were looking at satellite or terrain.
+- **Screen readers**: sliders say their value, such as "5 km/h", instead of a percentage.
+
 ## 1.15.6
 
 Routes set off from where they should, routine edits are no longer lost, and saved map areas stay on the phone.

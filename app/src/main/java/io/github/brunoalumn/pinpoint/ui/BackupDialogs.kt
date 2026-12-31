@@ -53,9 +53,9 @@ internal fun backupSkippedWarning(document: BackupDocument): String? {
     if (!document.hasSkippedData) return null
     val summary = document.skippedSummary()
     return if (!summary.isNullOrBlank()) {
-        "$summary — valid items can still be restored."
+        "$summary. The rest can still be restored."
     } else {
-        "Some damaged entries were skipped — valid items can still be restored."
+        "Some damaged entries were skipped. The rest can still be restored."
     }
 }
 

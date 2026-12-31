@@ -545,10 +545,13 @@ object PinpointBackup {
                     val merged = routines.toMutableList()
                     val usedIds = merged.mapTo(HashSet()) { it.id }
                     for (incoming in backup.routines) {
-                        val exists = merged.any { existing -> sameRoutineContent(existing, incoming) }
+                        // An older version of a routine edited since. Both would start by themselves.
+                        val older = incoming.id.isNotBlank() && routines.any { it.id == incoming.id && !sameRoutineContent(it, incoming) }
+                        val added = if (older) incoming.copy(schedule = incoming.schedule?.copy(on = false)) else incoming
+                        val exists = merged.any { sameRoutineContent(it, incoming) || sameRoutineContent(it, added) }
                         if (!exists) {
                             val id = uniqueId(incoming.id, usedIds, newId)
-                            merged += incoming.copy(id = id)
+                            merged += added.copy(id = id)
                             routinesAdded++
                         }
                     }

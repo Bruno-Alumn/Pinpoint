@@ -293,7 +293,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     settings = settings,
                     regions = prefs.offlineRegions,
                     onClearBucket = { bucket -> scope.launch { vm.clearCacheBucket(bucket) } },
-                    onClearAll = { scope.launch { vm.clearMapCache() } },
+                    onClear = { scope.launch { vm.clearMapCache() } },
                 )
             }
 
@@ -456,7 +456,7 @@ private fun SliderRow(title: String, value: Float, range: ClosedFloatingPointRan
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Text(show(live), style = MaterialTheme.typography.titleSmall.tabular)
         }
-        ThinSlider(live, { live = it }, title, range = range, onDone = { onChange(live) })
+        ThinSlider(live, { live = it }, title, show(live), range = range, onDone = { onChange(live) })
     }
 }
 

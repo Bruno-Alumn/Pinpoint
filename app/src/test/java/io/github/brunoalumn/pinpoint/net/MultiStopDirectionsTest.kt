@@ -235,4 +235,25 @@ class MultiStopDirectionsTest {
         assertEquals("10:02", result.first().departs)
         assertEquals("10:20", result.first().arrives)
     }
+
+    @Test
+    fun transitMultiStopWalksBetweenStopsThatHaveNoRide() = runTest {
+        fun leg(mode: String, from: String, to: String, start: String, end: String) = """
+            {"startTime": "2026-12-25T$start:00Z", "endTime": "2026-12-25T$end:00Z", "legs": [{
+              "mode": "$mode", "from": {"name": "", $from, "tz": "UTC"}, "to": {"name": "", $to, "tz": "UTC"},
+              "startTime": "2026-12-25T$start:00Z", "endTime": "2026-12-25T$end:00Z", "legGeometry": {"points": "", "precision": 6}
+            }]}
+        """
+        val a1 = "\"lat\": 43.3183, \"lon\": -1.9812"
+        val b1 = "\"lat\": 43.3210, \"lon\": -1.9700"
+        val c1 = "\"lat\": 43.3250, \"lon\": -1.9100"
+        var calls = 0
+        val directions = Directions {
+            if (++calls == 1) """{"itineraries": [], "direct": [${leg("WALK", a1, b1, "10:00", "10:09")}]}"""
+            else """{"itineraries": [${leg("TRAM", b1, c1, "10:15", "10:25")}], "direct": []}"""
+        }
+        val found = directions.suggest(listOf(a, b, c), DirectionsMode.TRANSIT).single()
+        assertEquals(listOf(TravelMode.WALK, TravelMode.TRAM), found.planned.trip.legs.map { it.mode })
+        assertEquals("10:25", found.arrives)
+    }
 }

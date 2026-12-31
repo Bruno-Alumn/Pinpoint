@@ -137,7 +137,10 @@ fun SearchScreen(vm: MainViewModel) {
             matchingFavorites.isNotEmpty() -> matchingFavorites.first().let { vm.show(it.name, it.at) }
             matchingRecent.isNotEmpty() -> vm.openHistory(matchingRecent.first())
             state is SearchState.Found && state.results.isNotEmpty() -> state.results.first().let { vm.show(it.name, it.at) }
-            else -> keyboard.clearFocus()
+            else -> {
+                if (state is SearchState.Idle) vm.submitQuery()
+                keyboard.clearFocus()
+            }
         }
     }
     // Reads the clipboard only on explicit tap so Android 13+ never flashes an unsolicited paste toast.

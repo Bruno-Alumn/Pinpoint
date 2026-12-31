@@ -294,6 +294,14 @@ object OfflineRegionPlanner {
         plan(region.bounds, region.layer, region.detail, cache = null).tiles.map { it.path }
     }
 
+    /** The saved areas with [region] added, which takes the place of those it covers completely. */
+    fun withRegion(saved: List<OfflineRegion>, region: OfflineRegion): List<OfflineRegion> {
+        val covered = tilePaths(listOf(region))
+        return listOf(region) + saved.filterNot {
+            OfflineMapCache.bucketFor(it.layer) == OfflineMapCache.bucketFor(region.layer) && covered.containsAll(tilePaths(listOf(it)))
+        }
+    }
+
     /** Returns the disk cache keys belonging exclusively to [region] and not covered by [remaining]. */
     fun uniqueTilePaths(region: OfflineRegion, remaining: List<OfflineRegion>): Set<String> {
         val target = plan(region.bounds, region.layer, region.detail, cache = null).tiles.mapTo(HashSet()) { it.path }

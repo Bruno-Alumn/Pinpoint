@@ -888,4 +888,17 @@ class PinpointBackupTest {
             assertTrue(e.message.orEmpty(), e.message.orEmpty().contains("newer version"))
         }
     }
+
+    @Test fun `an older version of a routine edited since does not start by itself`() {
+        val daily = sampleRoutine("rt", "Commute").copy(schedule = Schedule(minute = 480, on = true))
+        val edited = daily.copy(name = "Commute, later", schedule = Schedule(minute = 540, on = true))
+        val backup = BackupDocument(format = PinpointBackup.FORMAT, version = 1, routines = listOf(daily))
+        fun merge(library: Library) = PinpointBackup.plan(library, Settings(), backup, BackupSelection(), BackupMode.MERGE)
+
+        val merged = merge(Library(routines = listOf(edited)))
+        assertEquals(listOf(true, false), merged.library.routines.map { it.schedule?.on })
+        assertFalse(merge(merged.library).hasChanges)
+        // Without the edited one there is nothing to clash with.
+        assertEquals(true, merge(Library()).library.routines.single().schedule?.on)
+    }
 }

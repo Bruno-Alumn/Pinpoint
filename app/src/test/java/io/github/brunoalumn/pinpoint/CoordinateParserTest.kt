@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint
 
+import java.util.Locale
 import io.github.brunoalumn.pinpoint.core.CoordinateParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -264,5 +265,19 @@ class CoordinateParserTest {
         val swappedLabeled = CoordinateParser.detectSwapped("lat: 139.6503, lon: 35.6762")!!
         assertEquals(35.6762, swappedLabeled.lat, 1e-9)
         assertEquals(139.6503, swappedLabeled.lng, 1e-9)
+    }
+
+    @Test fun `O is east in German and Dutch`() {
+        val before = Locale.getDefault()
+        try {
+            for (language in listOf("de", "nl")) {
+                Locale.setDefault(Locale.forLanguageTag(language))
+                check("52.5200° N, 13.4050° O", 52.52, 13.405)
+            }
+            Locale.setDefault(Locale.forLanguageTag("fr"))
+            check("48.3904° N, 4.4861° O", 48.3904, -4.4861)
+        } finally {
+            Locale.setDefault(before)
+        }
     }
 }

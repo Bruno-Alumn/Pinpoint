@@ -31,7 +31,8 @@ class Buildings(
 
     private suspend fun around(p: LatLng, meters: Int, limit: Int): List<Element> {
         val near = "around:$meters,${p.lat},${p.lng}"
-        val query = "[out:json][timeout:10];(way($near)[building];relation($near)[building];);out tags geom $limit;"
+        // "out tags geom" would leave out the walls of buildings drawn in several pieces.
+        val query = "[out:json][timeout:10];(way($near)[building];relation($near)[building];);out body geom $limit;"
         return ask("data=${Http.encode(query)}")
     }
 
@@ -90,8 +91,27 @@ class Buildings(
                 if (ring.any { !Geo.isValid(it.lat, it.lon) }) null
                 else ring.map { LatLng(it.lat, it.lon) }
             }
+            .let(::joinRings)
             .filter { it.size >= 4 && it.first() == it.last() }
             .map { it.dropLast(1) }
+
+    /** Large buildings are often drawn in several pieces, which share their ends. */
+    private fun joinRings(pieces: List<List<LatLng>>): List<List<LatLng>> {
+        val (open, rings) = pieces.filter { it.size > 1 }.partition { it.first() != it.last() }
+        val left = open.toMutableList()
+        val joined = rings.toMutableList()
+        while (left.isNotEmpty()) {
+            val line = left.removeAt(0).toMutableList()
+            while (line.first() != line.last()) {
+                val i = left.indexOfFirst { it.first() == line.last() || it.last() == line.last() }
+                if (i < 0) break
+                val next = left.removeAt(i)
+                line += (if (next.first() == line.last()) next else next.asReversed()).drop(1)
+            }
+            joined += line
+        }
+        return joined
+    }
 
     private fun lively(tags: Map<String, String>) = "shop" in tags || tags["tourism"] in setOf("museum", "gallery", "attraction") ||
         tags["building"] in setOf("retail", "supermarket", "train_station", "transportation", "commercial", "kiosk")

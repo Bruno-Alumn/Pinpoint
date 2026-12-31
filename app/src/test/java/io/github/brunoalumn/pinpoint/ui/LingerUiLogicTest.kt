@@ -14,105 +14,20 @@ import org.junit.Test
 
 class LingerUiLogicTest {
 
+    private fun summary(config: LingerConfig, lookup: BuildingLookupState = BuildingLookupState.IDLE, inside: Boolean = false, preview: Double? = null) =
+        LingerUiLogic.collapsedSummary(config, lookup, inside, preview, Units.METRIC)
+
     @Test
-    fun areaSummaryReflectsPreviewRadiusPaceAndReturningState() {
+    fun summarySaysWhereToStayAndHowFastInPlainWords() {
         val area = LingerConfig(mode = LingerMode.AREA, radiusM = 100.0, pace = LingerPace.NATURAL)
-        assertEquals(
-            "Area  ·  100 m  ·  Natural",
-            LingerUiLogic.collapsedSummary(
-                config = area,
-                buildingLookup = BuildingLookupState.IDLE,
-                hasBuilding = false,
-                returning = false,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
-        // Live drag preview overrides the displayed radius without changing persisted config.
-        assertEquals(
-            "Area  ·  500 m  ·  Natural",
-            LingerUiLogic.collapsedSummary(
-                config = area,
-                buildingLookup = BuildingLookupState.IDLE,
-                hasBuilding = false,
-                returning = false,
-                previewRadiusM = 500.0,
-                units = Units.METRIC,
-            ),
-        )
-        // Returning after shrinking the zone replaces pace with a clear returning cue.
-        assertEquals(
-            "Area  ·  100 m  ·  Returning",
-            LingerUiLogic.collapsedSummary(
-                config = area,
-                buildingLookup = BuildingLookupState.IDLE,
-                hasBuilding = false,
-                returning = true,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
-    }
-
-    @Test
-    fun buildingSummaryDistinguishesSearchingFoundOfflineNotFoundAndReturning() {
+        assertEquals("Stays within 100 m  ·  Natural pace", summary(area))
+        // Dragging the slider shows the new radius before it is saved.
+        assertEquals("Stays within 500 m  ·  Natural pace", summary(area, preview = 500.0))
         val building = LingerConfig(mode = LingerMode.BUILDING, pace = LingerPace.CALM)
-
-        assertEquals(
-            "Building  ·  Finding outline…",
-            LingerUiLogic.collapsedSummary(
-                config = building,
-                buildingLookup = BuildingLookupState.SEARCHING,
-                hasBuilding = false,
-                returning = false,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
-        assertEquals(
-            "Building  ·  Calm",
-            LingerUiLogic.collapsedSummary(
-                config = building,
-                buildingLookup = BuildingLookupState.FOUND,
-                hasBuilding = true,
-                returning = false,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
-        assertEquals(
-            "Building  ·  Returning inside",
-            LingerUiLogic.collapsedSummary(
-                config = building,
-                buildingLookup = BuildingLookupState.FOUND,
-                hasBuilding = true,
-                returning = true,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
-        assertEquals(
-            "Offline  ·  Switch to Area",
-            LingerUiLogic.collapsedSummary(
-                config = building,
-                buildingLookup = BuildingLookupState.OFFLINE,
-                hasBuilding = false,
-                returning = false,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
-        assertEquals(
-            "No building  ·  Switch to Area",
-            LingerUiLogic.collapsedSummary(
-                config = building,
-                buildingLookup = BuildingLookupState.NOT_FOUND,
-                hasBuilding = false,
-                returning = false,
-                previewRadiusM = null,
-                units = Units.METRIC,
-            ),
-        )
+        assertEquals("Stays inside  ·  Calm pace", summary(building, BuildingLookupState.FOUND, inside = true))
+        assertEquals("Looking for the building", summary(building, BuildingLookupState.SEARCHING))
+        assertEquals("No connection  ·  Try an area", summary(building, BuildingLookupState.OFFLINE))
+        assertEquals("No building here  ·  Try an area", summary(building, BuildingLookupState.NOT_FOUND))
     }
 
     @Test
@@ -123,8 +38,8 @@ class LingerUiLogicTest {
         val offlineBanner = requireNotNull(
             LingerUiLogic.buildingFallbackBanner(building, BuildingLookupState.OFFLINE, hasBuilding = false),
         )
-        assertTrue(offlineBanner.first.contains("Offline", ignoreCase = true))
-        assertTrue(offlineBanner.second.contains("offline", ignoreCase = true))
+        assertTrue(offlineBanner.first.contains("connection"))
+        assertTrue(offlineBanner.second.contains("area"))
 
         val notFoundBanner = requireNotNull(
             LingerUiLogic.buildingFallbackBanner(building, BuildingLookupState.NOT_FOUND, hasBuilding = false),

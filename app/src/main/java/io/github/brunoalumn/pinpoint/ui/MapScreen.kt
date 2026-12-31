@@ -585,7 +585,6 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 .padding(start = start + 12.dp, bottom = bottom + 12.dp)
                 .width(panelWidth)
                 .heightIn(max = dockMaxHeight(maxWidth, maxHeight, top, bottom, header, fold))
-                .animateContentSize(PinpointMotion.dockSizeSpec)
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {
@@ -639,6 +638,8 @@ private fun BottomDockContent(vm: MainViewModel, settings: Settings) {
     val mode = resolveDockMode(vm.directionsOpen, vm.tab, hasActiveRoute)
     AnimatedContent(
         targetState = mode,
+        // In here rather than on the panel, whose shadow it would cut off.
+        modifier = Modifier.animateContentSize(PinpointMotion.dockSizeSpec),
         transitionSpec = { PinpointMotion.modeCrossfade() },
         label = "bottomDockMode",
     ) { target ->

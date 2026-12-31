@@ -373,9 +373,12 @@ object CoordinateParser {
             val m = PLAIN_DMS.matchEntire(body) ?: return null
             degreesFromSlots(m.groupValues[1], m.groupValues[2], m.groupValues[3]) ?: return null
         }
-        val negative = letter == 'S' || letter == 'W' || letter == 'O'
+        val negative = letter == 'S' || letter == 'W' || (letter == 'O' && !oIsEast())
         return Half(if (negative) -value else value, letter == 'N' || letter == 'S')
     }
+
+    /** Ost and Oost in German and Dutch, but Oeste, Ouest and Ovest elsewhere. */
+    private fun oIsEast(): Boolean = Locale.getDefault().language in setOf("de", "nl")
 
     private fun parseSignedDegrees(text: String): LatLng? {
         val matches = SIGNED_DEGREES.findAll(text).toList()

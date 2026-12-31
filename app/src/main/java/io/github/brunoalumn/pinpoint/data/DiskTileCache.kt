@@ -6,7 +6,12 @@ import java.io.IOException
 
 /** Disk usage summary for one tile prefix (e.g. "clean", "imagery", "topo", "elevation"). */
 @Immutable
-data class PrefixStats(val bytes: Long = 0L, val count: Int = 0)
+data class PrefixStats(
+    val bytes: Long = 0L,
+    val count: Int = 0,
+    /** How much of [bytes] belongs to areas saved for offline use. */
+    val savedBytes: Long = 0L,
+)
 
 /** Snapshot of on-disk tile cache usage across all layers. */
 @Immutable
@@ -15,6 +20,9 @@ data class CacheStats(
     val tileCount: Int = 0,
     val byPrefix: Map<String, PrefixStats> = emptyMap(),
 ) {
+    val savedBytes: Long get() = byPrefix.values.sumOf { it.savedBytes }
+
+    fun savedBytesFor(prefixes: Set<String>): Long = prefixes.sumOf { byPrefix[it]?.savedBytes ?: 0L }
     fun bytesFor(prefixes: Set<String>): Long = prefixes.sumOf { byPrefix[it]?.bytes ?: 0L }
     fun countFor(prefixes: Set<String>): Int = prefixes.sumOf { byPrefix[it]?.count ?: 0 }
 
@@ -24,8 +32,9 @@ data class CacheStats(
 }
 
 /**
- * Map tiles on disk, bounded by size. The least recently used tiles go first, and those of areas
- * saved for offline use only once nothing else is left. [initiallySaved] is asked on first use.
+ * Map tiles on disk, bounded by size. The least recently used tiles go first. Those of areas saved
+ * for offline use stay until the area is deleted: once they fill the cache, nothing new is kept.
+ * [initiallySaved] is asked on first use.
  */
 class DiskTileCache(
     private val dir: File,
@@ -45,8 +54,8 @@ class DiskTileCache(
     private var total = 0L
     private var loaded = false
     private var saved: Set<String>? = null
-    /** An area on its way in, which is not among the saved ones yet. */
-    private var arriving: Set<String> = emptySet()
+    /** Areas on their way in, which are not among the saved ones yet. */
+    private val arriving = ArrayList<Set<String>>()
     private var generation = 0L
 
     val maxBytes: Long
@@ -63,7 +72,7 @@ class DiskTileCache(
             return size
         }
 
-    /** The keys of all areas saved for offline use, which are the last to go. */
+    /** The keys of all areas saved for offline use, which are never cleared to make room. */
     @Synchronized
     fun keepSaved(keys: Set<String>) {
         saved = keys
@@ -71,11 +80,11 @@ class DiskTileCache(
 
     /** Like [keepSaved], for an area while [download] fetches it. */
     suspend fun <T> keepingArriving(keys: Set<String>, download: suspend () -> T): T {
-        synchronized(this) { arriving = keys }
+        synchronized(this) { arriving += keys }
         try {
             return download()
         } finally {
-            synchronized(this) { if (arriving === keys) arriving = emptySet() }
+            synchronized(this) { arriving -= keys }
         }
     }
 
@@ -146,14 +155,17 @@ class DiskTileCache(
             if (metaByKey.isEmpty()) return@synchronized CacheStats.EMPTY
             val bytesByPrefix = HashMap<String, Long>()
             val countByPrefix = HashMap<String, Int>()
+            val savedByPrefix = HashMap<String, Long>()
+            val savedKeys = savedKeys()
             for ((key, meta) in metaByKey) {
                 val prefix = key.substringBefore('/')
                 bytesByPrefix[prefix] = (bytesByPrefix[prefix] ?: 0L) + meta.size
                 countByPrefix[prefix] = (countByPrefix[prefix] ?: 0) + 1
+                if (key in savedKeys) savedByPrefix[prefix] = (savedByPrefix[prefix] ?: 0L) + meta.size
             }
             val map = LinkedHashMap<String, PrefixStats>(bytesByPrefix.size)
             for ((prefix, bytes) in bytesByPrefix) {
-                map[prefix] = PrefixStats(bytes, countByPrefix[prefix] ?: 0)
+                map[prefix] = PrefixStats(bytes, countByPrefix[prefix] ?: 0, savedByPrefix[prefix] ?: 0L)
             }
             CacheStats(totalBytes = total, tileCount = metaByKey.size, byPrefix = map)
         }
@@ -251,7 +263,7 @@ class DiskTileCache(
                 lru[key] = true
                 total += actualLen
                 evictToLimit(keepKey = key, out = toDelete)
-                toDelete.removeAll { it == file }
+                if (key in metaByKey) toDelete.removeAll { it == file }
             }
         }
         deleteFiles(toDelete)
@@ -278,18 +290,21 @@ class DiskTileCache(
         return removed
     }
 
-    /** Removes every cached tile whose top-level prefix is in [prefixes]. */
-    fun clearPrefixes(prefixes: Set<String>): Int {
-        if (prefixes.isEmpty()) return 0
+    /** Removes the cached tiles whose top-level prefix is in [prefixes], except those of saved areas. */
+    fun clearPrefixes(prefixes: Set<String>): Int =
+        if (prefixes.isEmpty()) 0 else clearUnsaved { it.substringBefore('/') in prefixes }
+
+    private fun clearUnsaved(which: (String) -> Boolean): Int {
         val toDelete = ArrayList<File>()
         var removed = 0
         synchronized(this) {
             generation++
             ensureLoaded(toDelete)
+            val savedKeys = savedKeys()
             val it = metaByKey.entries.iterator()
             while (it.hasNext()) {
                 val (key, meta) = it.next()
-                if (key.substringBefore('/') in prefixes) {
+                if (key !in savedKeys && which(key)) {
                     lru.remove(key)
                     total = (total - meta.size).coerceAtLeast(0L)
                     toDelete += File(dir, key)
@@ -302,21 +317,31 @@ class DiskTileCache(
         return removed
     }
 
-    @Synchronized
+    /** Removes everything except the tiles of saved areas. */
     fun clear() {
-        generation++
-        dir.deleteRecursively()
-        metaByKey.clear()
-        lru.clear()
-        total = 0
-        loaded = true
+        val everything = synchronized(this) {
+            savedKeys().isEmpty().also {
+                if (it) {
+                    generation++
+                    dir.deleteRecursively()
+                    metaByKey.clear()
+                    lru.clear()
+                    total = 0
+                    loaded = true
+                }
+            }
+        }
+        if (!everything) clearUnsaved { true }
     }
+
+    private fun savedKeys(): Set<String> = saved ?: initiallySaved().also { saved = it }
 
     private fun evictToLimit(keepKey: String?, out: MutableList<File>) {
         if (total <= limitBytes) return
-        val savedKeys = saved ?: initiallySaved().also { saved = it }
-        evictToLimit(out) { it == keepKey || it in savedKeys || it in arriving }
-        evictToLimit(out) { it == keepKey }
+        val savedKeys = savedKeys()
+        evictToLimit(out) { it == keepKey || it in savedKeys || arriving.any { area -> it in area } }
+        // Only saved areas are left, so the new tile has to do without a place.
+        if (keepKey !in savedKeys) evictToLimit(out) { it != keepKey }
     }
 
     private inline fun evictToLimit(out: MutableList<File>, spare: (String) -> Boolean) {
