@@ -90,4 +90,10 @@ class GpxCodecTest {
     @Test fun `names are optional`() {
         assertNull(GpxCodec.parse(gpx("""<trk><trkseg><trkpt lat="1" lon="2"/><trkpt lat="3" lon="4"/></trkseg></trk>""")).name)
     }
+
+    @Test fun `a JSON file too large to be read in memory is refused`() {
+        val raw = """{"type":"LineString","coordinates":[[1,2],[3,4]]""" + " ".repeat(10 * 1024 * 1024) + "}"
+        val e = assertThrows(GpxException::class.java) { GpxCodec.parseGeoJson(raw) }
+        assertTrue(e.message.orEmpty().contains("10 MB"))
+    }
 }

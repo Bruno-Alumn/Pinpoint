@@ -17,6 +17,9 @@ import kotlin.math.roundToInt
 
 data class SearchResult(val name: String, val detail: String, val at: LatLng)
 
+/** The server is there, but has asked for a pause. */
+class SearchBusyException(cause: Throwable? = null) : IOException("Search is busy", cause)
+
 /** Place search on OpenStreetMap's Nominatim, held to its limit of one request per second. */
 class Geocoder(
     private val fetch: suspend (String) -> String = {
@@ -50,7 +53,7 @@ class Geocoder(
         val key = trimmed.lowercase(Locale.ROOT)
         cache[key]?.let { return it }
         val url = "$BASE/search?format=jsonv2&limit=12&q=${Http.encode(trimmed)}"
-        val results = decode<List<Hit>>(request(url)).mapNotNull(::toResult).distinctBy { it.name to it.detail }
+        val results = decode<List<Hit>>(request(url, patient = false)).mapNotNull(::toResult).distinctBy { it.name to it.detail }
         // Do not permanently cache empty answers from transient Nominatim hiccups.
         if (results.isNotEmpty()) cache[key] = results
         return results
@@ -63,7 +66,7 @@ class Geocoder(
         reverseCache[key]?.let { return it }
         return try {
             val url = "$BASE/reverse?format=jsonv2&zoom=17&lat=${at.lat}&lon=${at.lng}"
-            val name = decode<Hit>(request(url)).let(::toResult)?.name
+            val name = decode<Hit>(request(url, patient = true)).let(::toResult)?.name
             if (name != null) reverseCache[key] = name
             name
         } catch (_: IOException) {
@@ -78,15 +81,24 @@ class Geocoder(
         return (latCell.toLong() shl 32) or (lngCell.toLong() and 0xFFFFFFFFL)
     }
 
-    /** Reserves a monotonic 1 req/s slot without holding the mutex across the network round-trip. */
-    private suspend fun request(url: String): String {
+    /**
+     * Reserves a monotonic 1 req/s slot without holding the mutex across the network round-trip.
+     * Someone who is typing a search is told at once that it is busy; a name in the background can wait.
+     */
+    private suspend fun request(url: String, patient: Boolean): String {
         for (attempt in 0..1) {
-            gate.withLock {
-                val now = nanoClock()
-                val waitMs = ((nextAllowedNs - now) / 1_000_000L).coerceAtLeast(0L)
-                if (waitMs > 0L) delay(waitMs)
-                val after = maxOf(nanoClock(), nextAllowedNs)
-                nextAllowedNs = after + minIntervalMs * 1_000_000L
+            while (true) {
+                val longWaitMs = gate.withLock {
+                    val waitMs = ((nextAllowedNs - nanoClock()) / 1_000_000L).coerceAtLeast(0L)
+                    if (waitMs > MAX_INLINE_RETRY_MS) return@withLock waitMs
+                    if (waitMs > 0L) delay(waitMs)
+                    nextAllowedNs = maxOf(nanoClock(), nextAllowedNs) + minIntervalMs * 1_000_000L
+                    0L
+                }
+                if (longWaitMs == 0L) break
+                if (!patient) throw SearchBusyException()
+                // Not while holding the gate, or a search would have to wait as well.
+                delay(longWaitMs)
             }
             try {
                 return fetch(url)
@@ -96,7 +108,7 @@ class Geocoder(
                     val cooldownEndNs = nanoClock() + cooldownMs * 1_000_000L
                     if (cooldownEndNs > nextAllowedNs) nextAllowedNs = cooldownEndNs
                 }
-                if (attempt > 0 || cooldownMs > MAX_INLINE_RETRY_MS) throw e
+                if (attempt > 0 || cooldownMs > MAX_INLINE_RETRY_MS) throw SearchBusyException(e)
             }
         }
         throw IOException("Geocoder request failed")

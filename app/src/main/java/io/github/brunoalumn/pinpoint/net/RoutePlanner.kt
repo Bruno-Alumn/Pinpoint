@@ -61,7 +61,7 @@ class RoutePlanner(
 
     companion object {
         private const val MAX_STOPS = 100
-        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        private const val MAX_RESPONSE_BYTES = 12 * 1024 * 1024
         private val JSON = Json { ignoreUnknownKeys = true }
 
         // The project-osrm.org demo server only knows car routes: it accepts foot and bike in

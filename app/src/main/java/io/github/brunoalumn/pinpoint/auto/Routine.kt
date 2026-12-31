@@ -99,7 +99,11 @@ data class RoutineRun(
     val lap: Int = 0,
     /** Where the way to [step] began. */
     val at: LatLng? = null,
-)
+) {
+    /** The name of the place before [step], or empty if it is the first. */
+    val origin: String
+        get() = (routine.steps.getOrNull(step - 1) ?: routine.steps.lastOrNull().takeIf { lap > 0 })?.name.orEmpty()
+}
 
 private fun localTime(minute: Int): LocalTime {
     val normalized = Math.floorMod(minute, 24 * 60)

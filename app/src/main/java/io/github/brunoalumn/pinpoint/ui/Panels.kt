@@ -970,7 +970,10 @@ fun rememberExporter(vm: MainViewModel): (SavedRoute) -> Unit {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gpx+xml")) { uri ->
         val route = pending
         pending = null
-        if (uri != null && route != null) vm.exportGpx(uri, route)
+        if (uri != null) {
+            // The route is gone if Android ended Pinpoint while the picker was open.
+            if (route != null) vm.exportGpx(uri, route) else vm.abandonExport(uri)
+        }
     }
     return { route ->
         pending = route

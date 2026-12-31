@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.auto
 
+import android.app.ApplicationExitInfo
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerConfig
@@ -617,7 +618,7 @@ class AutomationCoreTest {
             AlarmReceiver.classifySystemAction("android.intent.action.BOOT_COMPLETED"),
         )
         assertEquals(
-            AlarmReceiver.SystemEvent.RESET_AND_RESCHEDULE,
+            AlarmReceiver.SystemEvent.RESTORE_AND_RESCHEDULE,
             AlarmReceiver.classifySystemAction("android.intent.action.MY_PACKAGE_REPLACED"),
         )
         assertEquals(
@@ -764,5 +765,17 @@ class AutomationCoreTest {
             assertEquals("RoutineRunner and RoutinePreview must agree on DST leaveAt", expectedLeaveMs, baseStage.run?.until)
             runner.cancel()
         }
+    }
+
+    @Test fun `only a session that the update itself cut off is brought back`() {
+        val at = 1_000_000L
+        val updated = ApplicationExitInfo.REASON_PACKAGE_UPDATED
+        val requested = ApplicationExitInfo.REASON_USER_REQUESTED
+        assertTrue(AlarmReceiver.isUpdateExit(updated, at, at + 800, sdk = 36))
+        assertFalse("force stopped just before", AlarmReceiver.isUpdateExit(requested, at, at + 800, sdk = 36))
+        assertFalse("an earlier update", AlarmReceiver.isUpdateExit(updated, at, at + 3_600_000, sdk = 36))
+        assertTrue("before Android 14", AlarmReceiver.isUpdateExit(requested, at, at + 800, sdk = 33))
+        assertFalse("force stopped long before", AlarmReceiver.isUpdateExit(requested, at, at + 60_000, sdk = 33))
+        assertFalse(AlarmReceiver.isUpdateExit(ApplicationExitInfo.REASON_CRASH, at, at, sdk = 33))
     }
 }

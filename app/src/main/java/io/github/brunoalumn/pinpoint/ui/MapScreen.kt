@@ -875,6 +875,8 @@ private fun LayerSheet(
                 favorites.isEmpty() -> "Save places to see tappable stars on the map"
                 !settings.showFavoritesOnMap -> "Hidden · ${favorites.size} saved"
                 activeTag != null -> "Showing $filteredCount tagged $activeTag"
+                // The tags below carry the numbers.
+                tagSummaries.isNotEmpty() -> null
                 else -> "Showing ${favorites.size} saved ${if (favorites.size == 1) "place" else "places"}"
             }
             PinpointSwitchRow(

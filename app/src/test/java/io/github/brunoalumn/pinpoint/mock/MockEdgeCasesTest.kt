@@ -92,11 +92,11 @@ class MockEdgeCasesTest {
         assertEquals(home, session.tick(-10.0)!!.position)
         assertEquals(home, session.tick(Double.POSITIVE_INFINITY)!!.position)
 
-        // Doze wake dt clamping caps joystick/linger steps to <= 2s while preserving route wall-clock time.
+        // Doze wake dt clamping caps joystick steps to <= 2s while preserving route wall-clock time.
         assertEquals(0.0, MockLocationService.clampTickDt(Double.NaN, MoveMode.JOYSTICK), 0.0)
         assertEquals(0.0, MockLocationService.clampTickDt(-5.0, MoveMode.ROUTE), 0.0)
         assertEquals(2.0, MockLocationService.clampTickDt(3600.0, MoveMode.JOYSTICK), 0.0)
-        assertEquals(2.0, MockLocationService.clampTickDt(3600.0, MoveMode.LINGER), 0.0)
+        assertEquals(3600.0, MockLocationService.clampTickDt(3600.0, MoveMode.LINGER), 0.0)
         assertEquals(3600.0, MockLocationService.clampTickDt(3600.0, MoveMode.ROUTE), 0.0)
 
         session.showJoystick(true)

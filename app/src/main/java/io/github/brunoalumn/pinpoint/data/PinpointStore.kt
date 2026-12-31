@@ -522,7 +522,7 @@ class PinpointStore(
             val lastLinger = (root["lastLinger"] as? JsonPrimitive)?.booleanOrNull?.also { recovered = true } ?: false
             val lastPaused = (root["lastPaused"] as? JsonPrimitive)?.booleanOrNull?.also { recovered = true } ?: false
             val held = decodeField("held", Place.serializer()) { Geo.isValid(it.at.lat, it.at.lng) }
-            val injecting = (root["injecting"] as? JsonPrimitive)?.booleanOrNull ?: false
+            val injecting = (root["mocking"] as? JsonPrimitive)?.booleanOrNull ?: false
             val run = decodeField("run", RoutineRun.serializer()) {
                 it.routine.isReady && it.step in it.routine.steps.indices
             }

@@ -71,12 +71,18 @@ class DiskTileCache(
     }
 
     /** Age in milliseconds of a cached key without reading its file or changing LRU order, or null if absent. */
-    fun ageMs(key: String): Long? {
+    fun ageMs(key: String): Long? = ageMs(key, use = false)
+
+    /** Like [ageMs], but the key counts as just used, so that it is among the last to go. */
+    fun touch(key: String): Long? = ageMs(key, use = true)
+
+    private fun ageMs(key: String, use: Boolean): Long? {
         if (!isSafeKey(key)) return null
         val toDelete = ArrayList<File>()
         val age = synchronized(this) {
             ensureLoaded(toDelete)
             val meta = metaByKey[key] ?: return@synchronized null
+            if (use) lru[key] = true
             (clock() - meta.storedAt).coerceAtLeast(0L)
         }
         if (toDelete.isNotEmpty()) deleteFiles(toDelete)

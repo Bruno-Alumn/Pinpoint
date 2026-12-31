@@ -855,7 +855,7 @@ class MockSession {
                 return MockFix(r.position, r.bearing, r.speedMps, r.elevation)
             }
             now.mode == MoveMode.LINGER && activeLinger != null -> activeLinger.run {
-                step(dt)
+                advance(dt)
                 returningNow = returning
                 MockFix(this.position, bearing, speedMps, null, indoors)
             }

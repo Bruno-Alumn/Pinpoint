@@ -59,6 +59,8 @@ import io.github.brunoalumn.pinpoint.data.OfflineDetail
 import io.github.brunoalumn.pinpoint.data.OfflineRegion
 import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.PinpointBackup
+import io.github.brunoalumn.pinpoint.data.discardIfEmpty
+import io.github.brunoalumn.pinpoint.data.fillDocument
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.SavedRoute
 import io.github.brunoalumn.pinpoint.data.Settings
@@ -76,6 +78,7 @@ import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SearchResult
 import io.github.brunoalumn.pinpoint.net.Suggestion
 import java.io.File
+import io.github.brunoalumn.pinpoint.net.SearchBusyException
 import java.io.IOException
 import java.util.Locale
 import java.util.UUID
@@ -207,6 +210,7 @@ sealed interface SearchState {
     data object Idle : SearchState
     data object Loading : SearchState
     data object Offline : SearchState
+    data object Busy : SearchState
     @Immutable
     data class Found(val results: List<SearchResult>) : SearchState
 }
@@ -705,6 +709,8 @@ class MainViewModel(
                 val found = graph.shares.resolve(safeText)
                 if (openGen != gen) return@launch
                 if (found != null) show(found.label, found.latLng, zoom = requestedZoom) else say("No location found in that text")
+            } catch (_: SearchBusyException) {
+                if (openGen == gen) say("Search is busy. Try again in a minute.", "Retry") { openText(safeText) }
             } catch (_: IOException) {
                 if (openGen == gen) say("Opening this link needs a connection", "Retry") { openText(safeText) }
             } finally {
@@ -1663,9 +1669,9 @@ class MainViewModel(
     fun exportGpx(uri: Uri, route: SavedRoute) = viewModelScope.launch {
         try {
             withContext(Dispatchers.IO) {
-                graph.contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write(GpxCodec.write(route.name, route.path, route.stops).toByteArray(Charsets.UTF_8))
-                } ?: throw IOException()
+                graph.contentResolver.fillDocument(uri) { open ->
+                    open().use { it.write(GpxCodec.write(route.name, route.path, route.stops).toByteArray(Charsets.UTF_8)) }
+                }
             }
             say("Exported ${route.name}")
         } catch (_: IOException) {
@@ -1679,10 +1685,19 @@ class MainViewModel(
         }
     }
 
+    /** For a file that was picked, but has nothing to go into it any more. */
+    fun abandonExport(uri: Uri) = viewModelScope.launch {
+        withContext(Dispatchers.IO) { graph.contentResolver.discardIfEmpty(uri) }
+        say("The file could not be saved. Try again.")
+    }
+
     // Backup & Restore
 
     fun exportBackup(uri: Uri, selection: BackupSelection) = viewModelScope.launch {
-        if (backupBusy) return@launch
+        if (backupBusy) {
+            abandonExport(uri)
+            return@launch
+        }
         backupBusy = true
         try {
             val doc = PinpointBackup.create(
@@ -1692,7 +1707,7 @@ class MainViewModel(
                 selection = selection,
             )
             withContext(Dispatchers.IO) {
-                PinpointBackup.write(doc) { graph.contentResolver.openOutputStream(uri, "wt") ?: throw IOException() }
+                graph.contentResolver.fillDocument(uri) { open -> PinpointBackup.write(doc, open) }
             }
             say("Backup exported (${PinpointBackup.documentSummary(doc)})")
         } catch (e: BackupException) {
@@ -1824,6 +1839,8 @@ class MainViewModel(
             delay(350)
             val result = try {
                 SearchState.Found(graph.geocoder.search(trimmed))
+            } catch (_: SearchBusyException) {
+                SearchState.Busy
             } catch (_: IOException) {
                 SearchState.Offline
             }

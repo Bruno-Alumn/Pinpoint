@@ -46,6 +46,9 @@ data class GpxDocument(
 
 object GpxCodec {
     private const val MAX_BYTES = 32 * 1024 * 1024
+
+    /** JSON is read as a whole, which takes many times its size in memory. */
+    private const val MAX_JSON_BYTES = 10 * 1024 * 1024
     internal const val MAX_POINTS = 200_000
     internal const val MAX_XML_DEPTH = 64
     internal const val MAX_JSON_DEPTH = 64
@@ -94,7 +97,6 @@ object GpxCodec {
         parseGeoJson(text.toByteArray(StandardCharsets.UTF_8), hintName)
 
     fun parseGeoJson(bytes: ByteArray, hintName: String? = null): GpxDocument {
-        if (bytes.size > MAX_BYTES) throw GpxException("This GeoJSON file is larger than 32 MB.")
         return parseGeoJsonStream(ByteArrayInputStream(bytes), hintName)
     }
 
@@ -182,10 +184,11 @@ object GpxCodec {
                 val n = clean.read(buf)
                 if (n < 0) break
                 out.write(buf, 0, n)
+                if (out.size() > MAX_JSON_BYTES) throw GpxException("This GeoJSON file is larger than 10 MB.")
             }
             out.toString(charset.name())
         } catch (e: TooLargeException) {
-            throw GpxException("This GeoJSON file is larger than 32 MB.", e)
+            throw GpxException("This GeoJSON file is larger than 10 MB.", e)
         } catch (e: IOException) {
             throw GpxException("This file could not be read.", e)
         }

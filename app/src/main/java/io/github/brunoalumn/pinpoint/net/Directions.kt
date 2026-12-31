@@ -326,7 +326,8 @@ class Directions(
 
     companion object {
         private const val TRANSIT = "https://api.transitous.org/api/v5/plan"
-        internal const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        /** Across a continent, with its alternatives, an answer has 5 to 7 MB. */
+        internal const val MAX_RESPONSE_BYTES = 12 * 1024 * 1024
         internal const val MAX_POLYLINE_POINTS = 100_000
         internal const val MIN_ROAD_SPEED_MPS = 0.2
         internal const val MAX_ROAD_SPEED_MPS = 80.0

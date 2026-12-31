@@ -172,11 +172,12 @@ object PinpointBackup {
 
     /** Looking for the intact entries of a damaged file takes many times its size in memory. */
     private const val MAX_SALVAGE_CHARS = 10 * 1024 * 1024
+    private val LEADING_VERSION = Regex("""^\s*\{\s*"format"\s*:\s*"pinpoint-backup"\s*,\s*"version"\s*:\s*(\d{1,9})""")
     internal const val MAX_JSON_DEPTH = 64
-    internal const val MAX_FAVORITES = 2_000
-    internal const val MAX_ROUTES = 500
-    internal const val MAX_ROUTINES = 200
-    internal const val MAX_STEPS_PER_ROUTINE = 100
+    internal const val MAX_FAVORITES = 20_000
+    internal const val MAX_ROUTES = 5_000
+    internal const val MAX_ROUTINES = 2_000
+    internal const val MAX_STEPS_PER_ROUTINE = 1_000
     internal const val MAX_POINTS_PER_ROUTE = GpxCodec.MAX_POINTS
 
     private const val SAME_PLACE_M = 5.0
@@ -298,7 +299,11 @@ object PinpointBackup {
         }
         checkJsonDepth(cleanRaw.length, MAX_JSON_DEPTH) { cleanRaw[it] }
         decodeIntact { DECODE_JSON.decodeFromString(BackupDocument.serializer(), cleanRaw) }?.let { return usable(it) }
-        if (cleanRaw.length > MAX_SALVAGE_CHARS) throw BackupException("This file is not a valid Pinpoint backup.")
+        if (cleanRaw.length > MAX_SALVAGE_CHARS) {
+            // Too large to look at closely, but Pinpoint writes its version first.
+            val version = LEADING_VERSION.find(cleanRaw.take(256))?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            throw BackupException(if (version > CURRENT_VERSION) "This backup needs a newer version of Pinpoint." else "This file is not a valid Pinpoint backup.")
+        }
         val root = try {
             DECODE_JSON.parseToJsonElement(cleanRaw) as? JsonObject
         } catch (e: SerializationException) {

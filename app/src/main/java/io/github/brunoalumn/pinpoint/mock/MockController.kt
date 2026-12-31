@@ -3,6 +3,7 @@ package io.github.brunoalumn.pinpoint.mock
 import android.content.Context
 import androidx.core.content.ContextCompat
 import android.content.Intent
+import io.github.brunoalumn.pinpoint.auto.RoutineRun
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerConfig
@@ -46,6 +47,57 @@ class MockController(
         if (listed) store.recordRoute(route)
         store.updatePrefs { it.copy(lastPlace = Place("last", route.name, firstValid.latLng), lastLinger = false, held = null) }
         startService()
+    }
+
+    /** Brings back what was mocked when the app was cut off. False if there is nothing to bring back, or it is not allowed. */
+    fun restoreSession(resume: (RoutineRun) -> Unit): Boolean = synchronized(controlLock) {
+        if (session.state.value.active) return@synchronized true
+        if (!access.refresh()) return@synchronized false
+        val prefs = store.prefs.value
+        session.setJoystickSpeed(prefs.joystick.speedKmh)
+        val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) && MockLocationService.outlivesRestart(prefs) }
+        if (held != null) {
+            // The route itself is gone, but the position it had got to has to stay mocked.
+            store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, lastPaused = false) }
+            session.teleport(held.name, held.at, lingerConfig = prefs.settings.linger)
+        } else if (prefs.run != null) {
+            if (!prefs.lastPaused) {
+                // On the way somewhere, it goes on from where it had got to.
+                val anchor = prefs.held?.takeIf { prefs.run.until == null && Geo.isValid(it.at.lat, it.at.lng) }
+                    ?: MockLocationService.stickyRoutineAnchor(prefs.run, prefs.lastPlace)
+                anchor?.let {
+                    session.teleport(it.name, it.at, lingerConfig = prefs.settings.linger)
+                }
+                resume(prefs.run)
+            }
+        } else if (MockLocationService.shouldRestoreStickyPlace(prefs.lastPlace, prefs.lastPaused)) {
+            prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger, prefs.settings.linger) }
+        }
+        session.state.value.active
+    }
+
+    /**
+     * Carries on after an update of the app, which ends the process without Android restarting the service.
+     * Android allows a start from the background for this. Otherwise forgets what was going on.
+     * [cutOff] is whether the update ended the process, and not the user or a reboot some time before.
+     */
+    fun restoreAfterUpdate(cutOff: Boolean, resume: (RoutineRun) -> Unit) = synchronized(controlLock) {
+        if (session.state.value.active) return@synchronized
+        if (cutOff && store.prefs.value.injecting && restoreSession(resume)) {
+            if (startService()) return@synchronized
+            onManual()
+        }
+        forgetSession()
+    }
+
+    /** So that no later restart brings back what a reboot has ended. The news of one can arrive late, when mocking goes on again. */
+    fun forgetSession() = synchronized(controlLock) {
+        if (!session.state.value.active) store.updatePrefs { it.copy(run = null, held = null, injecting = false) }
+    }
+
+    /** Notes that nothing is mocked, once Pinpoint has started and there was no session to bring back. */
+    fun settle() = synchronized(controlLock) {
+        if (!session.state.value.active) store.updatePrefs { if (it.injecting) it.copy(injecting = false) else it }
     }
 
     /** Used by the Quick Settings tile. */

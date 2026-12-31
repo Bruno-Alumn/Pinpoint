@@ -441,9 +441,9 @@ fun LingerSettingsContent(
             Text("Wander zone", style = MaterialTheme.typography.bodyLarge)
             Text(
                 if (config.mode == LingerMode.BUILDING) {
-                    "Wanders inside the nearest OpenStreetMap building with indoor signal drift"
+                    "Stays inside the nearest building"
                 } else {
-                    "Wanders outdoors within a custom circular radius—works fully offline"
+                    "Stays within a circle you set, and works offline"
                 },
                 Modifier.padding(top = 2.dp),
                 style = MaterialTheme.typography.bodySmall,
@@ -484,7 +484,7 @@ fun LingerSettingsContent(
             Text(
                 when (config.pace) {
                     LingerPace.CALM -> "Gentle stroll with longer rests"
-                    LingerPace.NATURAL -> "Balanced walking and natural pauses"
+                    LingerPace.NATURAL -> "Walks a little, rests a little"
                     LingerPace.ACTIVE -> "Brisk walking with brief stops"
                 },
                 Modifier.padding(top = 2.dp),

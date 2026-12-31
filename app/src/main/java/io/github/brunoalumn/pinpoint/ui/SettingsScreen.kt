@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -23,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -120,79 +123,41 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 .then(if (inRail) Modifier else Modifier.navigationBarsPadding())
                 .padding(bottom = if (inRail) 16.dp else 24.dp),
         ) {
+            var overlay by remember { mutableStateOf(vm.access.canDrawOverlays()) }
+            var notificationsOk by remember { mutableStateOf(vm.access.canPostNotifications()) }
+            var exactAlarmsOk by remember { mutableStateOf(vm.access.canScheduleExactAlarms()) }
+            var batteryFree by remember { mutableStateOf(vm.access.isBatteryUnrestricted()) }
+            var widgetCount by remember { mutableIntStateOf(PinpointWidget.activeCount(context)) }
+            LifecycleResumeEffect(Unit) {
+                overlay = vm.access.canDrawOverlays()
+                notificationsOk = vm.access.canPostNotifications()
+                exactAlarmsOk = vm.access.canScheduleExactAlarms()
+                batteryFree = vm.access.isBatteryUnrestricted()
+                widgetCount = PinpointWidget.activeCount(context)
+                onPauseOrDispose { }
+            }
+            val hasScheduledRoutines = remember(library.routines) { library.routines.any { it.schedule?.on == true } }
             Group("Setup") {
-                if (allowed) {
-                    StatusRow("Mock location app", "Pinpoint is selected", true) { MockAccess.openDeveloperOptions(context) }
-                } else {
-                    SetupCard(vm.access, context, Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                }
-                Line()
-                var overlay by remember { mutableStateOf(vm.access.canDrawOverlays()) }
-                var notificationsOk by remember { mutableStateOf(vm.access.canPostNotifications()) }
-                var exactAlarmsOk by remember { mutableStateOf(vm.access.canScheduleExactAlarms()) }
-                var batteryFree by remember { mutableStateOf(vm.access.isBatteryUnrestricted()) }
-                var widgetCount by remember { mutableIntStateOf(PinpointWidget.activeCount(context)) }
-                val widgetPinSupported = remember { PinpointWidget.isPinSupported(context) }
-                val hasScheduledRoutines = remember(library.routines) { library.routines.any { it.schedule?.on == true } }
-                LifecycleResumeEffect(Unit) {
-                    overlay = vm.access.canDrawOverlays()
-                    notificationsOk = vm.access.canPostNotifications()
-                    exactAlarmsOk = vm.access.canScheduleExactAlarms()
-                    batteryFree = vm.access.isBatteryUnrestricted()
-                    widgetCount = PinpointWidget.activeCount(context)
-                    onPauseOrDispose { }
-                }
-                StatusRow("Floating joystick", if (overlay) "Allowed over other apps" else "Needs \"Display over other apps\"", overlay) {
-                    MockAccess.openOverlaySettings(context)
-                }
-                if (Build.VERSION.SDK_INT >= 33) {
-                    Line()
-                    StatusRow(
-                        "Notifications",
-                        if (notificationsOk) "Allowed for active mock status and alerts" else "Turn on so active mock status stays visible",
-                        notificationsOk,
-                    ) {
-                        MockAccess.openNotificationSettings(context)
-                    }
-                }
-                if (Build.VERSION.SDK_INT >= 31 && hasScheduledRoutines) {
-                    Line()
-                    StatusRow(
-                        "Exact alarms",
-                        if (exactAlarmsOk) "Allowed for scheduled routines" else "Allow exact alarms so routines start on time",
-                        exactAlarmsOk,
-                    ) {
-                        MockAccess.openExactAlarmSettings(context)
-                    }
-                }
-                Line()
-                StatusRow(
-                    "Battery unrestricted",
-                    if (batteryFree) "Allowed for screen-off routes and scheduled routines" else "Set battery use to unrestricted for reliable routes and routines",
-                    batteryFree,
-                ) {
-                    MockAccess.openAppSettings(context)
-                }
-                Line()
-                val widgetDetail = when {
-                    widgetCount == 1 -> "1 widget on your home screen"
-                    widgetCount > 1 -> "$widgetCount widgets on your home screen"
-                    widgetPinSupported -> "Quick teleport and live Pause/Stop controls on your home screen"
-                    else -> "Add Pinpoint Quick Control from your launcher's widgets menu"
-                }
-                TextRow(
-                    title = "Home screen widget",
-                    detail = widgetDetail,
-                    onClick = if (widgetPinSupported) vm::pinHomeWidget else null,
-                ) {
-                    when {
-                        widgetPinSupported -> RowAction(
-                            if (widgetCount > 0) "Add another" else "Add",
-                            vm::pinHomeWidget,
-                        )
-                        widgetCount > 0 -> Icon(Icons.Rounded.CheckCircle, "Ready", Modifier.size(22.dp), tint = MaterialTheme.extra.live)
-                    }
-                }
+                if (!allowed) SetupCard(vm.access, context, Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                SetupRows(
+                    complete = allowed,
+                    listOfNotNull(
+                        SetupItem("Mock location app", "Pinpoint is selected", true) { MockAccess.openDeveloperOptions(context) }
+                            .takeIf { allowed },
+                        SetupItem("Floating joystick", if (overlay) "Allowed over other apps" else "Needs \"Display over other apps\"", overlay) {
+                            MockAccess.openOverlaySettings(context)
+                        },
+                        SetupItem("Notifications", if (notificationsOk) "Allowed" else "Show what is being mocked, with Pause and Stop", notificationsOk) {
+                            MockAccess.openNotificationSettings(context)
+                        }.takeIf { Build.VERSION.SDK_INT >= 33 },
+                        SetupItem("Exact alarms", if (exactAlarmsOk) "Allowed" else "Start scheduled routines on time", exactAlarmsOk) {
+                            MockAccess.openExactAlarmSettings(context)
+                        }.takeIf { Build.VERSION.SDK_INT >= 31 && hasScheduledRoutines },
+                        SetupItem("Unrestricted battery", if (batteryFree) "Allowed" else "Keep routes and routines going with the screen off", batteryFree) {
+                            MockAccess.openAppSettings(context)
+                        },
+                    ),
+                )
             }
 
             Group("Location") {
@@ -234,7 +199,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     title = "Updates while still",
                     options = listOf(5000L to "5 s", 2000L to "2 s", 1000L to "1 s"),
                     selected = settings.stillIntervalMs,
-                    detail = "How often a pinned location is refreshed while stationary",
+                    detail = "How often apps hear from a place you stay at",
                 ) { v -> set { it.copy(stillIntervalMs = v) } }
             }
 
@@ -266,6 +231,20 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     options = listOf(Units.METRIC to "Metric", Units.IMPERIAL to "Imperial"),
                     selected = settings.units,
                 ) { v -> set { it.copy(units = v) } }
+                Line()
+                val widgetPinSupported = remember { PinpointWidget.isPinSupported(context) }
+                TextRow(
+                    title = "Home screen widget",
+                    detail = when {
+                        widgetCount == 1 -> "1 widget on your home screen"
+                        widgetCount > 1 -> "$widgetCount widgets on your home screen"
+                        widgetPinSupported -> "Teleport, pause and stop without opening Pinpoint"
+                        else -> "Add it from your launcher's list of widgets"
+                    },
+                    onClick = if (widgetPinSupported) vm::pinHomeWidget else null,
+                ) {
+                    if (widgetPinSupported) RowAction(if (widgetCount > 0) "Add another" else "Add", vm::pinHomeWidget)
+                }
             }
 
             Group("Automation") {
@@ -324,7 +303,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                     title = "Check for updates",
                     checked = settings.autoCheckUpdates,
                     onCheckedChange = { v -> set { it.copy(autoCheckUpdates = v) } },
-                    detail = "Checks GitHub Releases quietly once a day",
+                    detail = "Asks GitHub once a day",
                 )
                 Line()
                 UpdateRow(vm)
@@ -380,7 +359,7 @@ private fun UpdateRow(vm: MainViewModel) {
             val session by vm.session.state.collectAsStateWithLifecycle()
             TextRow(
                 "Pinpoint ${state.update.version} ready",
-                if (session.active) "Installing stops the mock location" else "Tap Install to update in place",
+                if (session.injecting) "The mock location carries on once it is installed" else "Tap Install to update in place",
             ) {
                 RowAction("Install", { updates.install(state.apk) })
             }
@@ -422,6 +401,42 @@ private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () ->
         Icon(Icons.Rounded.CheckCircle, "Ready", Modifier.size(22.dp), tint = MaterialTheme.extra.live)
     } else {
         Text("Set up", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+    }
+}
+
+private class SetupItem(val title: String, val detail: String, val ok: Boolean, val open: () -> Unit)
+
+/** What is still to be done stays in view. The rest is one line until someone wants to change it. */
+@Composable
+private fun ColumnScope.SetupRows(complete: Boolean, items: List<SetupItem>) {
+    val (ready, open) = items.partition { it.ok }
+    open.forEachIndexed { i, item ->
+        if (i > 0) Line()
+        StatusRow(item.title, item.detail, false, item.open)
+    }
+    if (ready.isEmpty()) return
+    if (open.isNotEmpty()) Line()
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (expanded) 180f else 0f, label = "ready")
+    TextRow(
+        title = if (complete && open.isEmpty()) "All set" else "Ready",
+        detail = ready.mapIndexed { i, it -> if (i == 0) it.title else it.title.replaceFirstChar(Char::lowercase) }.joinToString(", "),
+        onClick = { expanded = !expanded },
+    ) {
+        Icon(
+            Icons.Rounded.ExpandMore,
+            if (expanded) "Hide" else "Show",
+            Modifier.size(22.dp).rotate(turn),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    AnimatedVisibility(visible = expanded, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
+        Column {
+            for (item in ready) {
+                Line()
+                StatusRow(item.title, item.detail, true, item.open)
+            }
+        }
     }
 }
 

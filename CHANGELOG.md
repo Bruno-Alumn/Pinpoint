@@ -2,6 +2,28 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.4
+
+From this version on, your location stays mocked when Pinpoint updates, and offline maps, long routes and links work where they used to fail.
+
+### Privacy
+- **Updates no longer end the session**: installing a new version of Pinpoint used to bring your real location back without a word. From this version on, a pin, wandering or a routine carries on by itself, usually within a few seconds. A route holds the position it had got to, at most 30 seconds earlier. Needs Android 11 or later.
+
+### Reliability
+- **Resting goes by the clock**: with "Updates while still" at 5 seconds, or with the screen off, rests while lingering lasted much longer than meant.
+- **Offline maps**: downloading an area could push out parts of the same area and still say it was saved. Those parts are kept now, and whatever does not fit is reported.
+- **Routes across a continent**: driving from Lisbon to Moscow, or walking from Madrid to Paris, failed with "Check your connection".
+- **Older map links**: shared links that start with http:// open again.
+- **Busy search**: when the search service asks for a longer pause, Pinpoint says so at once instead of searching for up to a minute.
+- **Routines after a restart**: if Android restarts Pinpoint on the way to a place, the routine looks up the way from where it had got to. A step that follows a saved route still starts that route again.
+- **Exports**: an export that fails, or a backup that is too large, no longer leaves an empty file behind.
+- **Backups**: libraries of more than 500 routes or 2,000 favorites are restored in full, and a large backup from a newer version is recognized as such.
+- **Large GeoJSON files**: files over 10 MB, which could run out of memory, are refused with a clear message.
+
+### Design
+- **Shorter settings**: permissions that are in order take one line, so what is still to be done stands out. The home screen widget moved to Display.
+- **Plainer words** in Settings and the map layer sheet.
+
 ## 1.15.3
 
 Opening another route no longer gives your real location away, and large libraries and backups stay safe.

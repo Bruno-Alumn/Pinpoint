@@ -307,4 +307,29 @@ class LingerTest {
         assertNull(s.state.value.route)
         assertFalse(s.tick(1.0)!!.indoors)
     }
+
+    @Test fun `rests go by the clock however rarely the phone looks, without jumps`() {
+        val often = Linger(hall, o, Random(4))
+        val rarely = Linger(hall, o, Random(4))
+        repeat(8 * 3600) { often.advance(1.0) }
+        var resting = 0.0
+        var before = rarely.position
+        repeat(8 * 3600 / 60) {
+            rarely.advance(60.0)
+            assertTrue(Geo.distance(before, rarely.position) <= 3.0)
+            before = rarely.position
+            if (rarely.speedMps == 0.0) resting++
+        }
+        assertTrue("gets going again, resting $resting of 480", resting in 100.0..470.0)
+        assertTrue(Geo.distance(o, often.position) < 30)
+    }
+
+    @Test fun `a rest that ends while the phone sleeps is over when it wakes`() {
+        val l = Linger(hall, o, Random(1))
+        while (l.speedMps > 0.0 || l.position == o) l.advance(1.0)
+        val here = l.position
+        l.advance(3_600.0)
+        assertTrue("sets off", l.speedMps > 0.0)
+        assertTrue("without a jump", Geo.distance(here, l.position) <= 3.0)
+    }
 }

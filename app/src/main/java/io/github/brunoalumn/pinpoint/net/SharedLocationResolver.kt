@@ -32,6 +32,8 @@ class SharedLocationResolver(
         var url = URL_TOKEN.findAll(input)
             .map { it.value.trimEnd('.', ',', ')', '>', ';', ']', '"', '\'') }
             .firstOrNull(::isMapHost)
+            // Android refuses plain http, and all of these hosts answer to https.
+            ?.replaceFirst(PLAIN_HTTP, "https://")
             ?: return null
         val visited = hashSetOf(url)
         unwrapConsentUrl(url)?.let { unwrapped ->
@@ -87,6 +89,7 @@ class SharedLocationResolver(
         val GOOGLE = Regex("""(?:[a-z0-9-]+\.)*google\.[a-z]{2,3}(?:\.[a-z]{2})?""")
         val CONSENT_GOOGLE = Regex("""consent\.google\.[a-z]{2,3}(?:\.[a-z]{2})?""")
         val URL_TOKEN = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        val PLAIN_HTTP = Regex("^http://", RegexOption.IGNORE_CASE)
         val GEO_URI = Regex("""geo:\S.*""", RegexOption.IGNORE_CASE)
 
         internal fun isMapHost(url: String): Boolean {

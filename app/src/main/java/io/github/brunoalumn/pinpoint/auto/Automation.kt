@@ -1,12 +1,16 @@
 package io.github.brunoalumn.pinpoint.auto
 
+import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.AlarmManager
+import android.app.ApplicationExitInfo
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
@@ -36,6 +40,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import kotlin.math.abs
 
 /** Connects routines to the app, and to Android's alarms so they run on a sleeping phone. */
 class Automation(private val app: PinpointApp) : Stage {
@@ -81,7 +86,8 @@ class Automation(private val app: PinpointApp) : Stage {
         val prefs = app.store.prefs.value
         if (run.until == null) {
             val last = prefs.lastPlace
-            (run.at ?: last?.at)?.let { app.session.teleport(last?.name.orEmpty(), it, lingerConfig = prefs.settings.linger) }
+            // How far it had got lately, or else where it set out.
+            (prefs.held?.at ?: run.at ?: last?.at)?.let { app.session.teleport(run.origin, it, lingerConfig = prefs.settings.linger) }
         }
         app.runner.start(run.routine, run.step, run.until, run.lap)
     }
@@ -268,8 +274,10 @@ class AlarmReceiver : BroadcastReceiver() {
                 val work: () -> Unit = {
                     try {
                         if (event == SystemEvent.RESET_AND_RESCHEDULE) {
-                            // Clear any stale pre-reboot/pre-upgrade run so a future sticky restart cannot resurrect it.
-                            app.store.updatePrefs { it.copy(run = null, held = null) }
+                            app.controller.forgetSession()
+                        }
+                        if (event == SystemEvent.RESTORE_AND_RESCHEDULE) {
+                            app.controller.restoreAfterUpdate(endedByUpdate(app), app.automation::resume)
                         }
                         if (event == SystemEvent.WAKE_AND_RESCHEDULE) {
                             // Wake any staying routine so its deadline and alarm re-sync to the new wall clock.
@@ -285,6 +293,20 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 if (pending != null) app.runInBackground(work) else work()
             }
+        }
+    }
+
+    /** Whether the last thing to end Pinpoint was the update itself. Android 10 and older cannot tell. */
+    private fun endedByUpdate(app: PinpointApp): Boolean {
+        if (Build.VERSION.SDK_INT < 30) return false
+        return try {
+            val exit = app.getSystemService(ActivityManager::class.java).getHistoricalProcessExitReasons(null, 0, 1).firstOrNull()
+            val updatedAt = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+            exit != null && isUpdateExit(exit.reason, exit.timestamp, updatedAt, Build.VERSION.SDK_INT)
+        } catch (_: RuntimeException) {
+            false
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
         }
     }
 
@@ -306,6 +328,7 @@ class AlarmReceiver : BroadcastReceiver() {
 
     internal enum class SystemEvent {
         RESET_AND_RESCHEDULE,
+        RESTORE_AND_RESCHEDULE,
         WAKE_AND_RESCHEDULE,
         RESCHEDULE_ONLY,
         IGNORE,
@@ -315,10 +338,19 @@ class AlarmReceiver : BroadcastReceiver() {
         const val ACTION_EXACT_ALARM_CHANGED = "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
         private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+        /** Android 14 names updates as the reason. Before, they looked like a force stop, but for the time. */
+        @SuppressLint("InlinedApi")
+        internal fun isUpdateExit(reason: Int, exitAt: Long, updatedAt: Long, sdk: Int): Boolean = when {
+            abs(updatedAt - exitAt) > UPDATE_EXIT_WINDOW_MS -> false
+            sdk >= 34 -> reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED
+            else -> reason == ApplicationExitInfo.REASON_USER_REQUESTED
+        }
+
+        private const val UPDATE_EXIT_WINDOW_MS = 20_000L
+
         internal fun classifySystemAction(action: String?): SystemEvent = when (action) {
-            Intent.ACTION_BOOT_COMPLETED,
-            Intent.ACTION_MY_PACKAGE_REPLACED,
-            -> SystemEvent.RESET_AND_RESCHEDULE
+            Intent.ACTION_BOOT_COMPLETED -> SystemEvent.RESET_AND_RESCHEDULE
+            Intent.ACTION_MY_PACKAGE_REPLACED -> SystemEvent.RESTORE_AND_RESCHEDULE
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
             -> SystemEvent.WAKE_AND_RESCHEDULE

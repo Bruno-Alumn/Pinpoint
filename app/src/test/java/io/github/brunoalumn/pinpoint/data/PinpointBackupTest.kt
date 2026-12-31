@@ -872,4 +872,15 @@ class PinpointBackupTest {
             assertTrue(e.message.orEmpty().contains("32 MB"))
         }
     }
+
+    @Test fun `a large backup from a newer version says so`() {
+        val head = """{"format":"pinpoint-backup","version":7,"favorites":{"""
+        val raw = head + "\"x\":1" + " ".repeat(11 * 1024 * 1024) + "}}"
+        try {
+            PinpointBackup.parse(raw.byteInputStream())
+            fail("Expected the version to be refused")
+        } catch (e: BackupException) {
+            assertTrue(e.message.orEmpty(), e.message.orEmpty().contains("newer version"))
+        }
+    }
 }

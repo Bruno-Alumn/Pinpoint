@@ -232,6 +232,17 @@ class Linger(
         if (rest <= 0.0) walkTo(next(), preserveHeading = true)
     }
 
+    /**
+     * Like [step], for steps as long as the phone slept in between: the whole time counts towards a rest,
+     * but no walk is longer than [MAX_WALK_S], which would look like a jump.
+     */
+    fun advance(elapsedSeconds: Double) {
+        if (!elapsedSeconds.isFinite() || elapsedSeconds <= 0.0) return
+        val rested = if (goal == null && inside(x, y)) min(rest, elapsedSeconds) else 0.0
+        step(rested)
+        step(min(elapsedSeconds - rested, MAX_WALK_S))
+    }
+
     fun step(dtSeconds: Double) {
         if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return
         // After a long sleep only the last stretch matters.
@@ -567,6 +578,7 @@ class Linger(
     companion object {
         private const val METERS_PER_DEGREE = 111_320.0
         private const val MAX_LAT = 89.0
+        private const val MAX_WALK_S = 2.0
         private const val OPEN_RADIUS_M = 10.0
         private const val MIN_BUILDING_AREA_M2 = 1.0
         private const val WALL_M = 1.5

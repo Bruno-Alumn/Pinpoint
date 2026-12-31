@@ -389,6 +389,12 @@ class RoutineTest {
         assertNull("steering still takes over", runner.status.value)
     }
 
+    @Test fun `a resumed way is named after the place before it`() {
+        assertEquals("Home", RoutineRun(commute, step = 1).origin)
+        assertEquals("nothing came before", "", RoutineRun(commute, step = 0).origin)
+        assertEquals("the round starts over", "Gym", RoutineRun(commute, step = 0, lap = 1).origin)
+    }
+
     @Test fun `steering away while waiting to leave ends the routine`() = day { stage, runner ->
         stage.busAt = monday.plusMinutes(40).toInstant().toEpochMilli()
         stage.session.teleport("Here", home.at)

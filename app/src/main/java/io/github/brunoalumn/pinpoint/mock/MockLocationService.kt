@@ -92,26 +92,9 @@ class MockLocationService : Service() {
         val isStickyRestart = intent == null
         // After a restart by the system the session is gone; bring back the last place if still allowed.
         if (isStickyRestart && !session.state.value.active) {
-            if (!app.access.refresh()) {
+            if (!app.controller.restoreSession(app.automation::resume)) {
                 shutDown(force = true)
                 return START_NOT_STICKY
-            }
-            val prefs = app.store.prefs.value
-            session.setJoystickSpeed(prefs.joystick.speedKmh)
-            val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) && outlivesRestart(prefs) }
-            if (held != null) {
-                // The route itself is gone, but the position it had got to has to stay mocked.
-                app.store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, lastPaused = false) }
-                session.teleport(held.name, held.at, lingerConfig = prefs.settings.linger)
-            } else if (prefs.run != null) {
-                if (!prefs.lastPaused) {
-                    stickyRoutineAnchor(prefs.run, prefs.lastPlace)?.let { anchor ->
-                        session.teleport(anchor.name, anchor.at, lingerConfig = prefs.settings.linger)
-                    }
-                    app.automation.resume(prefs.run)
-                }
-            } else if (shouldRestoreStickyPlace(prefs.lastPlace, prefs.lastPaused)) {
-                prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger, prefs.settings.linger) }
             }
         }
         when (intent?.action) {
@@ -787,7 +770,8 @@ class MockLocationService : Service() {
 
         internal fun clampTickDt(dtSeconds: Double, mode: MoveMode): Double {
             if (!dtSeconds.isFinite() || dtSeconds <= 0.0) return 0.0
-            return if (mode == MoveMode.ROUTE) dtSeconds else dtSeconds.coerceAtMost(MAX_LOCAL_STEP_SECONDS)
+            // Lingering takes care of long steps itself, as its rests go by the clock.
+            return if (mode == MoveMode.ROUTE || mode == MoveMode.LINGER) dtSeconds else dtSeconds.coerceAtMost(MAX_LOCAL_STEP_SECONDS)
         }
 
         internal fun notificationMinGapMs(structural: Boolean, screenOn: Boolean): Long = when {

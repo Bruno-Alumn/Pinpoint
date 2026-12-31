@@ -26,6 +26,7 @@ import java.net.UnknownHostException
 import java.nio.file.Files
 import java.time.Instant
 import java.util.Locale
+import org.junit.Assert.fail
 
 class NetClientsTest {
 
@@ -713,15 +714,15 @@ class NetClientsTest {
         var threw429 = false
         try {
             throttled.search("RateLimited")
-        } catch (e: HttpStatusException) {
-            threw429 = e.code == 429
+        } catch (e: SearchBusyException) {
+            threw429 = (e.cause as? HttpStatusException)?.code == 429
         }
         assertTrue(threw429)
         assertEquals(1, longCalls)
         assertEquals(t0, currentTime) // failed fast without stalling 30s
 
-        // Launch and cancel a search during the 30s cooldown: must not send any request or push cooldown further.
-        val cancelledJob = launch { throttled.search("CancelledDuringCooldown") }
+        // Launch and cancel a lookup during the 30s cooldown: must not send any request or push cooldown further.
+        val cancelledJob = launch { throttled.nameOf(LatLng(10.0, 10.0)) }
         advanceTimeBy(5_000L)
         runCurrent()
         cancelledJob.cancel()
@@ -917,5 +918,32 @@ class NetClientsTest {
         } finally {
             Locale.setDefault(original)
         }
+    }
+
+    @Test
+    fun aSharedMapLinkWithoutEncryptionIsOpenedWithIt() = runTest {
+        val opened = ArrayList<String>()
+        val resolver = SharedLocationResolver(Geocoder(minIntervalMs = 0L)) { opened += it; "geo:43.3183,-1.9812" }
+        assertNotNull(resolver.resolve("HTTP://goo.gl/maps/abc"))
+        assertEquals(listOf("https://goo.gl/maps/abc"), opened)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun aSearchDoesNotWaitOutALongPauseTheServerAskedFor() = runTest {
+        var calls = 0
+        val geocoder = Geocoder(
+            fetch = { calls++; throw HttpStatusException(429, retryAfterMs = 60_000L) },
+            nanoClock = { currentTime * 1_000_000L },
+        )
+        for (attempt in 1..3) {
+            try {
+                geocoder.search("Madrid $attempt")
+                fail("Expected the search to be refused")
+            } catch (_: SearchBusyException) {
+            }
+        }
+        assertEquals("the server is left alone", 1, calls)
+        assertEquals("and nobody waits", 0L, currentTime)
     }
 }

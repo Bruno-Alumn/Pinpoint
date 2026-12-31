@@ -422,4 +422,34 @@ class OfflineMapCacheTest {
         assertEquals(2, rateAttempts.get())
         assertEquals(listOf(2_500L), sleeps)
     }
+
+    @Test
+    fun aDownloadKeepsThePartsOfItsAreaThatWereThereBefore() = runBlocking {
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) + ByteArray(92)
+        val area = List(6) { TileKey(TileSource.IMAGERY, 14, 100 + it, 200) }
+        val plan = OfflineRegionPlan(
+            layer = MapLayer.SATELLITE,
+            detail = OfflineDetail.OVERVIEW,
+            bounds = OfflineBounds(0.5, 0.5, 0.501, 0.501, LatLng(0.0, 0.0), 14.0),
+            minZoom = 14,
+            maxZoom = 14,
+            totalTiles = area.size,
+            alreadyCached = 0,
+            toDownload = area.size,
+            estimatedDownloadBytes = 600L,
+            exceedsLimit = false,
+            tiles = area,
+        )
+        val disk = DiskTileCache(folder.newFolder("own-area"), maxBytes = 800L)
+        // Three parts of the area first, so that they are the oldest, then other places.
+        area.take(3).forEach { disk.put(it.path, png) }
+        List(5) { TileKey(TileSource.IMAGERY, 14, 900 + it, 200) }.forEach { disk.put(it.path, png) }
+        val fits = OfflineTileDownloader(disk, Dispatchers.IO, concurrency = 1, fetch = { png }).download(plan, "Area") {}
+        assertEquals(0, fits.failed)
+        assertTrue(area.all { disk.contains(it.path) })
+
+        val small = DiskTileCache(folder.newFolder("too-small"), maxBytes = 400L)
+        val cut = OfflineTileDownloader(small, Dispatchers.IO, concurrency = 1, fetch = { png }).download(plan, "Area") {}
+        assertEquals("what no longer fits is reported missing", 2, cut.failed)
+    }
 }

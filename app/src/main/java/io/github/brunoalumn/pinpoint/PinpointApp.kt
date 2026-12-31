@@ -88,6 +88,7 @@ class PinpointApp : Application() {
             // A service that Android restarts takes the providers over at once, with no real fix in between.
             if (store.prefs.value.injecting) delay(RESTART_GRACE_MS)
             MockProviders(this@PinpointApp).clearLeftovers { !session.state.value.active }
+            controller.settle()
         }
         scope.launch {
             store.library.map { it.routines }.distinctUntilChanged().collect(automation::schedule)

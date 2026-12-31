@@ -8,6 +8,7 @@ import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.core.Trip
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -200,7 +201,11 @@ data class Prefs(
     val lastPaused: Boolean = false,
     /** Where a paused route holds its position, or how far a route or the joystick had got lately. Null while [lastPlace] is still right. */
     val held: Place? = null,
-    /** Whether other apps were last being given a mock position. */
+    /**
+     * Whether other apps were last being given a mock position. Cleared when Pinpoint starts without a session to
+     * bring back. Up to 1.15.3 it was not, and stored as "injecting", so that name is not to be trusted.
+     */
+    @SerialName("mocking")
     val injecting: Boolean = false,
     /** The routine under way, if any. */
     val run: RoutineRun? = null,

@@ -20,8 +20,8 @@ android {
         applicationId = "io.github.brunoalumn.pinpoint"
         minSdk = 26
         targetSdk = 36
-        versionCode = 23
-        versionName = "1.15.3"
+        versionCode = 24
+        versionName = "1.15.4"
     }
 
     signingConfigs {

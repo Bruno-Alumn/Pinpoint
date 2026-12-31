@@ -422,7 +422,7 @@ class DataStoreAndCacheTest {
               },
               "lastPlace": {"id": "last", "name": "Donostia", "at": {"lat": 43.3183, "lng": -1.9812}},
               "lastPaused": true,
-              "injecting": true,
+              "mocking": true,
               "held": {"id": "last", "name": "Trip", "at": {"lat": 1.5, "lng": 2.5}},
               "camera": "not-an-object",
               "offlineRegions": [

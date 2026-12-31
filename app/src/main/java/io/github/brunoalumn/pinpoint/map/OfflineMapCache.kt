@@ -18,6 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -417,6 +418,7 @@ class OfflineTileDownloader(
         val bytesDownloaded = AtomicLong(0L)
         val consecutiveNetFailures = AtomicInteger(0)
         val abortedOffline = AtomicBoolean(false)
+        val kept = Collections.synchronizedList(ArrayList<String>(total))
         val lastEmitMs = AtomicLong(0L)
 
         fun snapshot(active: Boolean, cancelled: Boolean = false): OfflineDownloadProgress = OfflineDownloadProgress(
@@ -458,8 +460,10 @@ class OfflineTileDownloader(
                                     val index = cursor.getAndIncrement()
                                     if (index >= tiles.size) break
                                     val tile = tiles[index]
-                                    val age = disk.ageMs(tile.path)
+                                    // Used now, or the new tiles would push out the rest of the same area.
+                                    val age = disk.touch(tile.path)
                                     if (age != null && age < OfflineMapCache.FRESH_MS) {
+                                        kept += tile.path
                                         skipped.incrementAndGet()
                                         completed.incrementAndGet()
                                         maybeEmit()
@@ -476,6 +480,7 @@ class OfflineTileDownloader(
                                             if (validate(tile.source, bytes)) {
                                                 disk.put(tile.path, bytes)
                                                 if (disk.ageMs(tile.path) != null) {
+                                                    kept += tile.path
                                                     bytesDownloaded.addAndGet(bytes.size.toLong())
                                                     downloaded.incrementAndGet()
                                                     consecutiveNetFailures.set(0)
@@ -549,6 +554,8 @@ class OfflineTileDownloader(
                     coroutineContext.ensureActive()
                 }
             }
+            // An area larger than the space for maps pushes out its own first tiles.
+            failed.addAndGet(withContext(dispatcher) { kept.count { !disk.contains(it) } })
             snapshot(active = false).also(onProgress)
         } catch (e: CancellationException) {
             snapshot(active = false, cancelled = true).also(onProgress)

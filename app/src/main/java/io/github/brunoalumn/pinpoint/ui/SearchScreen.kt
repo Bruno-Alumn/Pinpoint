@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CenterFocusWeak
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Link
@@ -348,17 +349,18 @@ fun SearchScreen(vm: MainViewModel) {
                                 key = { i, r -> "$i:${r.at.lat},${r.at.lng}:${r.name}" },
                             ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm) }
                         }
-                        SearchState.Offline -> item {
+                        SearchState.Offline, SearchState.Busy -> item {
+                            val busy = state == SearchState.Busy
                             Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
                                 if (!hasLocalMatches) {
                                     EmptyState(
-                                        Icons.Rounded.CloudOff,
-                                        "Search needs a connection",
-                                        "Coordinates, favorites and history work offline.",
+                                        if (busy) Icons.Rounded.HourglassEmpty else Icons.Rounded.CloudOff,
+                                        if (busy) "Search is busy" else "Search needs a connection",
+                                        if (busy) "Try again in a minute." else "Coordinates, favorites and history work offline.",
                                         action = { SecondaryButton("Try again", vm::retrySearch) },
                                     )
                                 } else {
-                                    SectionLabel("Online search unavailable")
+                                    SectionLabel(if (busy) "Search is busy" else "Online search unavailable")
                                     SecondaryButton("Try again", vm::retrySearch, Modifier.fillMaxWidth().padding(horizontal = 16.dp))
                                 }
                             }
