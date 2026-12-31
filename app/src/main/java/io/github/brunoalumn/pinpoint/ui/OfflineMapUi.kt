@@ -73,13 +73,16 @@ fun OfflineAreaSheetSection(
     val limitMb = OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)
     val limitBytes = OfflineMapCache.limitBytes(limitMb)
     var plan by remember { mutableStateOf<OfflineRegionPlan?>(null) }
+    var kept by remember { mutableStateOf(false) }
     var estimating by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) { vm.refreshCacheStats() }
-    LaunchedEffect(activeLayer, vm.offlineDetail, download?.active) {
+    LaunchedEffect(activeLayer, vm.offlineDetail, download?.active, prefs.offlineRegions) {
         if (download?.active != true) {
             estimating = true
-            plan = vm.planOfflineArea(activeLayer, vm.offlineDetail)
+            val planned = vm.planOfflineArea(activeLayer, vm.offlineDetail)
+            kept = planned != null && vm.isAreaSaved(planned, prefs.offlineRegions)
+            plan = planned
             estimating = false
         }
     }
@@ -111,6 +114,7 @@ fun OfflineAreaSheetSection(
             Spacer(Modifier.height(12.dp))
             OfflinePlanSummary(
                 plan = plan,
+                kept = kept,
                 estimating = estimating,
                 stats = stats,
                 limitMb = limitMb,
@@ -118,7 +122,8 @@ fun OfflineAreaSheetSection(
             )
             Spacer(Modifier.height(12.dp))
             val currentPlan = plan
-            val alreadySaved = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0 && currentPlan.toDownload == 0
+            val complete = currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0 && currentPlan.toDownload == 0
+            val alreadySaved = complete && kept
             val full = prefs.offlineRegions.size >= OfflineMapCache.MAX_SAVED_REGIONS
             if (full && !alreadySaved) {
                 Text(
@@ -128,9 +133,13 @@ fun OfflineAreaSheetSection(
                     color = MaterialTheme.extra.paused,
                 )
             }
-            val canDownload = !full && currentPlan != null && !currentPlan.exceedsLimit && currentPlan.toDownload > 0
+            val canDownload = !full && !alreadySaved && currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0
             PrimaryButton(
-                text = if (alreadySaved) "Visible area saved" else "Download visible area",
+                text = when {
+                    alreadySaved -> "Visible area saved"
+                    complete -> "Save visible area"
+                    else -> "Download visible area"
+                },
                 icon = if (alreadySaved) Icons.Rounded.CheckCircle else Icons.Rounded.CloudDownload,
                 onClick = { vm.startOfflineDownload(activeLayer, vm.offlineDetail) },
                 modifier = Modifier.fillMaxWidth(),
@@ -202,6 +211,7 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
 @Composable
 private fun OfflinePlanSummary(
     plan: OfflineRegionPlan?,
+    kept: Boolean,
     estimating: Boolean,
     stats: CacheStats,
     limitMb: Int,
@@ -241,7 +251,7 @@ private fun OfflinePlanSummary(
         )
 
         plan.toDownload == 0 -> Text(
-            "Available without a connection",
+            if (kept) "Available without a connection" else "Already on this phone. Save it, or it is removed when newer map parts need the room.",
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -2,6 +2,7 @@ package io.github.brunoalumn.pinpoint.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,10 +54,11 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.auto.AtEnd
 import io.github.brunoalumn.pinpoint.auto.Automation
+import io.github.brunoalumn.pinpoint.auto.Routine
 import io.github.brunoalumn.pinpoint.auto.Schedule
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.auto.Travel
@@ -111,29 +114,43 @@ internal fun expandedStep(steps: List<Step>, current: Int?, countBefore: Int, mi
     }
 }
 
+/** Where someone is in the routine editor: which step is open, and how far down. */
+@Stable
+class RoutineEditorState(open: Int?, private var countBefore: Int, private var missingBefore: Int, scroll: Int = 0) {
+    var open by mutableStateOf(open)
+    val scroll = ScrollState(scroll)
+
+    /** Opens the step that was just added, or the next one to fill in. */
+    fun onStepsChanged(steps: List<Step>) {
+        open = expandedStep(steps, open, countBefore, missingBefore)
+        countBefore = steps.size
+        missingBefore = steps.count { !it.hasTarget }
+    }
+
+    companion object {
+        fun of(routine: Routine?): RoutineEditorState {
+            val steps = routine?.steps.orEmpty()
+            val firstMissing = steps.indexOfFirst { !it.hasTarget }
+            return RoutineEditorState(
+                open = if (steps.isEmpty()) null else firstMissing.coerceAtLeast(0),
+                countBefore = steps.size,
+                missingBefore = steps.count { !it.hasTarget },
+            )
+        }
+
+        val Saver = listSaver<RoutineEditorState, Int>(
+            save = { listOf(it.open ?: -1, it.countBefore, it.missingBefore, it.scroll.value) },
+            restore = { (open, count, missing, scroll) -> RoutineEditorState(open.takeIf { it >= 0 }, count, missing, scroll) },
+        )
+    }
+}
+
 @Composable
-fun RoutineScreen(vm: MainViewModel, units: Units) {
+fun RoutineScreen(vm: MainViewModel, units: Units, editor: RoutineEditorState) {
     val routine = vm.routine ?: return
     val library by vm.store.library.collectAsStateWithLifecycle()
     var routesOpen by rememberSaveable { mutableStateOf(false) }
-    var expandedIndex by rememberSaveable(routine.id) {
-        mutableStateOf(
-            when {
-                routine.steps.isEmpty() -> null
-                routine.steps.any { !it.hasTarget } -> routine.steps.indexOfFirst { !it.hasTarget }
-                routine.id.isEmpty() && routine.steps.size == 1 -> 0
-                else -> 0
-            },
-        )
-    }
-    // Picking a place leaves this screen, so what was there before has to outlast that.
-    var countBefore by rememberSaveable(routine.id) { mutableIntStateOf(routine.steps.size) }
-    var missingBefore by rememberSaveable(routine.id) { mutableIntStateOf(routine.missingStepCount) }
-    LaunchedEffect(routine.steps.size, routine.missingStepCount) {
-        expandedIndex = expandedStep(routine.steps, expandedIndex, countBefore, missingBefore)
-        countBefore = routine.steps.size
-        missingBefore = routine.missingStepCount
-    }
+    LaunchedEffect(editor, routine.steps.size, routine.missingStepCount) { editor.onStepsChanged(routine.steps) }
 
     val inRail = LocalInSideRail.current
     Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
@@ -145,7 +162,7 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
         }
         Column(
             Modifier
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(editor.scroll)
                 .padding(horizontal = 16.dp)
                 .then(if (inRail) Modifier else Modifier.navigationBarsPadding())
                 .padding(bottom = if (inRail) 16.dp else 24.dp),
@@ -165,7 +182,7 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                 Column(Modifier.fillMaxWidth()) {
                     routine.steps.forEachIndexed { i, step ->
                         val last = i == routine.steps.lastIndex
-                        val expanded = expandedIndex == i
+                        val expanded = editor.open == i
                         TimelineStepRow(
                             vm = vm,
                             index = i,
@@ -173,28 +190,28 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                             step = step,
                             expanded = expanded,
                             showStay = !last || routine.atEnd != AtEnd.STAY,
-                            onToggleExpand = { expandedIndex = if (expanded) null else i },
+                            onToggleExpand = { editor.open = if (expanded) null else i },
                             onUp = if (i == 0) null else ({
                                 vm.routine = routine.copy(steps = routine.steps.toMutableList().apply { add(i - 1, removeAt(i)) })
-                                expandedIndex = when (expandedIndex) {
+                                editor.open = when (editor.open) {
                                     i -> i - 1
                                     i - 1 -> i
-                                    else -> expandedIndex
+                                    else -> editor.open
                                 }
                             }),
                             onDown = if (last) null else ({
                                 vm.routine = routine.copy(steps = routine.steps.toMutableList().apply { add(i + 1, removeAt(i)) })
-                                expandedIndex = when (expandedIndex) {
+                                editor.open = when (editor.open) {
                                     i -> i + 1
                                     i + 1 -> i
-                                    else -> expandedIndex
+                                    else -> editor.open
                                 }
                             }),
                             onRemove = {
-                                val current = expandedIndex
+                                val current = editor.open
                                 val nextSize = routine.steps.size - 1
                                 vm.routine = routine.copy(steps = routine.steps.filterIndexed { k, _ -> k != i })
-                                expandedIndex = when {
+                                editor.open = when {
                                     nextSize <= 0 -> null
                                     current == i -> i.coerceAtMost(nextSize - 1)
                                     current != null && current > i -> current - 1
@@ -234,21 +251,21 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                         }
                         if (firstMissing >= 0) {
                             AccentTextButton("Pick next", {
-                                expandedIndex = firstMissing
+                                editor.open = firstMissing
                                 vm.pickStep(firstMissing)
                             })
                         }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LeadRow(Modifier.fillMaxWidth()) {
                 SecondaryButton(
                     if (routine.steps.isEmpty()) "Choose where to start" else "Add a place",
                     { vm.pickStep(null) },
-                    Modifier.weight(1f),
-                    Icons.Rounded.Add,
+                    icon = Icons.Rounded.Add,
+                    maxLines = 2,
                 )
-                if (library.routes.isNotEmpty()) Box {
+                if (library.routes.isNotEmpty()) Box(propagateMinConstraints = true) {
                     SecondaryButton("Route", { routesOpen = true }, icon = Icons.Rounded.Route)
                     PinpointMenu(routesOpen, { routesOpen = false }) {
                         for (route in library.routes) MenuItem(route.name, Icons.Rounded.Route) {
@@ -278,7 +295,7 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
                     routine = routine,
                     units = units,
                     onPickMissingStep = { idx ->
-                        expandedIndex = idx
+                        editor.open = idx
                         vm.pickStep(idx)
                     },
                 )

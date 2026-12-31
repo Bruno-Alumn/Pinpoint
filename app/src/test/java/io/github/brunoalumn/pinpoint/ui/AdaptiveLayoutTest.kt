@@ -192,4 +192,12 @@ class AdaptiveLayoutTest {
         assertEquals(200, evenWidth(available = 200, gap = 8, needs = listOf(200)))
         assertEquals(200, evenWidth(available = 200, gap = 8, needs = emptyList()))
     }
+
+    @Test
+    fun theFirstButtonGoesAboveTheOthersBeforeItIsCutOff() {
+        assertEquals(132, leadWidth(available = 200, gap = 8, needs = listOf(132, 60)))
+        assertNull("it would be cut off", leadWidth(available = 200, gap = 8, needs = listOf(133, 60)))
+        assertEquals("on its own", 200, leadWidth(available = 200, gap = 8, needs = listOf(300)))
+        assertEquals(200, leadWidth(available = 200, gap = 8, needs = emptyList()))
+    }
 }

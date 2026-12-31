@@ -454,4 +454,21 @@ class OfflineMapCacheTest {
         val cut = OfflineTileDownloader(small, Dispatchers.IO, concurrency = 1, fetch = { png }).download(plan, "Area") {}
         assertEquals("what no longer fits is reported missing", 2, cut.failed)
     }
+
+    @Test
+    fun onlySavedAreasCountAsSaved() {
+        val bounds = boundsAround(madrid, zoom = 15.0)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.STANDARD, OfflineDetail.STREETS)
+        fun region(layer: MapLayer, detail: OfflineDetail, at: OfflineBounds = bounds) =
+            OfflineRegion("r", "A", layer, detail, at, plan.minZoom, plan.maxZoom, plan.totalTiles, 100L, 1L)
+        // Whether it was browsed, and so is on the phone for now, makes no difference.
+        assertFalse(OfflineRegionPlanner.isSaved(plan.copy(alreadyCached = plan.totalTiles, toDownload = 0), emptyList()))
+        assertTrue(OfflineRegionPlanner.isSaved(plan, listOf(region(MapLayer.STANDARD, OfflineDetail.STREETS))))
+        assertTrue("light and dark share theirs", OfflineRegionPlanner.isSaved(plan, listOf(region(MapLayer.DARK, OfflineDetail.STREETS))))
+        assertFalse(OfflineRegionPlanner.isSaved(plan, listOf(region(MapLayer.TERRAIN, OfflineDetail.STREETS))))
+        val elsewhere = boundsAround(LatLng(48.86, 2.33), zoom = 15.0)
+        assertFalse(OfflineRegionPlanner.isSaved(plan, listOf(region(MapLayer.STANDARD, OfflineDetail.STREETS, elsewhere))))
+        val tooLarge = OfflineRegionPlanner.plan(bounds, MapLayer.STANDARD, OfflineDetail.STREETS, maxAllowedTiles = 1)
+        assertFalse(OfflineRegionPlanner.isSaved(tooLarge, listOf(region(MapLayer.STANDARD, OfflineDetail.STREETS))))
+    }
 }

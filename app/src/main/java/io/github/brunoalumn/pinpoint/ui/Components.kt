@@ -418,6 +418,33 @@ internal fun evenWidth(available: Int, gap: Int, needs: List<Int>): Int? {
     return each.takeIf { needs.all { it <= each } }
 }
 
+/** The first child takes the room the others leave it, or they all go below each other when it would be cut off. */
+@Composable
+fun LeadRow(modifier: Modifier = Modifier, spacing: Dp = 8.dp, content: @Composable () -> Unit) = Layout(content, modifier) { items, constraints ->
+    val gap = spacing.roundToPx()
+    val needs = items.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+    val total = if (constraints.hasBoundedWidth) constraints.maxWidth else needs.sum() + gap * (needs.size - 1).coerceAtLeast(0)
+    val lead = leadWidth(total, gap, needs)
+    val placed = items.mapIndexed { i, item ->
+        item.measure(Constraints.fixedWidth(if (lead == null) total else if (i == 0) lead else needs[i]))
+    }
+    val height = if (lead == null) placed.sumOf { it.height } + gap * (placed.size - 1) else placed.maxOfOrNull { it.height } ?: 0
+    layout(total, constraints.constrainHeight(height)) {
+        var at = 0
+        for (item in placed) {
+            if (lead == null) item.placeRelative(0, at) else item.placeRelative(at, 0)
+            at += gap + if (lead == null) item.height else item.width
+        }
+    }
+}
+
+/** How wide the first child gets next to the others, or null if it [needs] more. On its own it takes everything. */
+internal fun leadWidth(available: Int, gap: Int, needs: List<Int>): Int? {
+    if (needs.size < 2) return available
+    val left = available - needs.drop(1).sumOf { it + gap }
+    return left.takeIf { it >= needs[0] }
+}
+
 /** The first of [texts], from long to short, that fits on one line. */
 @Composable
 fun FittingText(texts: List<String>, modifier: Modifier = Modifier, color: Color, style: TextStyle) = BoxWithConstraints(modifier) {
@@ -665,6 +692,7 @@ fun SecondaryButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    maxLines: Int = 1,
 ) = Button(
     onClick = onClick,
     modifier = modifier.heightIn(min = 48.dp),
@@ -680,7 +708,7 @@ fun SecondaryButton(
     ),
 ) {
     if (icon != null) Icon(icon, null, Modifier.padding(end = 7.dp).size(18.dp))
-    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = if (maxLines > 1) TextAlign.Center else null)
 }
 
 /** A text button in the accent shade that stays readable on both light and dark surfaces. */

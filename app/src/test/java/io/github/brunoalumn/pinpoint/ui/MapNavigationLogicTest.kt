@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import androidx.compose.runtime.saveable.SaverScope
 import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import androidx.compose.ui.unit.dp
@@ -711,10 +712,9 @@ class MapNavigationLogicTest {
     fun aPinGoesAlongWithTheFavoriteItShows() {
         val old = LatLng(40.0, -3.0)
         val home = Place("f1", "Home", LatLng(40.1, -3.1))
-        assertEquals(Pin(home.at, "Home", "f1"), Pin(old, "Some street 5", "f1").following(home))
-        val other = Pin(old, "Some street 5", "f2")
-        assertEquals(other, other.following(home))
-        assertEquals(Pin(old), Pin(old).following(home))
+        val before = home.copy(name = "Flat", at = old)
+        assertEquals(Pin(home.at, "Home", "f1"), Pin(old, "Some street 5", "f1").following(before, home))
+        assertEquals("only the tags", Pin(home.at, "Home", "f1"), Pin(home.at, null, "f1").following(home, home))
     }
 
     @Test
@@ -744,5 +744,64 @@ class MapNavigationLogicTest {
         assertEquals("the last was removed", 1, expandedStep(listOf(done, done), 2, countBefore = 3, missingBefore = 0))
         assertNull(expandedStep(emptyList(), 0, countBefore = 1, missingBefore = 0))
         assertNull("all closed", expandedStep(listOf(done, done), null, countBefore = 2, missingBefore = 0))
+    }
+
+    @Test
+    fun aPinFromASearchKeepsItsNameUntilTheFavoriteIsRenamedOrMoved() {
+        val at = LatLng(48.86, 2.33)
+        val before = Place("f1", "Work", at)
+        val searched = Pin(at, "Musée du Louvre")
+        assertEquals("only the tags", searched, searched.following(before, before.copy(tags = listOf("Paris"))))
+        assertEquals(Pin(at, "Museum", "f1"), searched.following(before, before.copy(name = "Museum")))
+        val moved = LatLng(48.87, 2.34)
+        assertEquals(Pin(moved, "Work", "f1"), searched.following(before, before.copy(at = moved)))
+    }
+
+    @Test
+    fun aPinShowsItsOwnFavoriteBeforeOneThatLiesThere() {
+        val at = LatLng(48.86, 2.33)
+        val own = Place("f1", "Home", at)
+        val there = Place("f2", "Work", at)
+        assertEquals(own, Pin(at, null, "f1").favoriteIn(listOf(there, own), there))
+        assertEquals(there, Pin(at, "Musée").favoriteIn(listOf(own, there), there))
+        assertEquals("its own was removed", there, Pin(at, null, "f1").favoriteIn(listOf(there), there))
+        assertNull(Pin(at).favoriteIn(listOf(own), null))
+    }
+
+    @Test
+    fun aWayForAnotherKindOfTravelIsLookedUpAgain() {
+        val a = LatLng(40.0, -3.0).toRoutePoint()
+        val b = LatLng(40.1, -3.0).toRoutePoint()
+        val walk = RouteDraft(stops = listOf(a, b), snap = true, speedKmh = 5.0, path = listOf(a, b))
+        val drive = walk.copy(speedKmh = 60.0)
+        assertFalse("footpaths are no way to drive", stillAnswers(walk, drive))
+        assertTrue("a little faster on foot", stillAnswers(walk, walk.copy(speedKmh = 5.5)))
+        assertTrue(needsNewWay(walk, drive))
+        // Back on foot, but what was found meanwhile had been turned down.
+        assertTrue(needsNewWay(walk, walk))
+        val found = walk.copy(path = listOf(a, LatLng(40.05, -3.1).toRoutePoint(), b), snapped = true)
+        assertFalse(needsNewWay(found, found))
+        assertTrue(needsNewWay(found, found.copy(loop = LoopMode.LOOP)))
+        assertFalse("straight lines stay as they are", needsNewWay(walk.copy(snap = false), drive.copy(snap = false)))
+    }
+
+    @Test
+    fun theRoutineEditorIsLeftAndFoundAtTheSamePlace() {
+        val done = Step(Place("", "Home", LatLng(40.0, -3.0)))
+        val editor = RoutineEditorState.of(Routine(steps = List(3) { done }))
+        assertEquals(0, editor.open)
+        editor.onStepsChanged(List(4) { done })
+        assertEquals("the one just added", 3, editor.open)
+
+        val saved = with(RoutineEditorState.Saver) { SaverScope { true }.save(editor) }!!
+        val again = RoutineEditorState.Saver.restore(saved)!!
+        again.onStepsChanged(List(4) { done })
+        assertEquals("nothing changed while folding", 3, again.open)
+
+        again.open = null
+        val closed = RoutineEditorState.Saver.restore(with(RoutineEditorState.Saver) { SaverScope { true }.save(again) }!!)!!
+        assertNull(closed.open)
+        assertNull(RoutineEditorState.of(null).open)
+        assertEquals("the first to fill in", 1, RoutineEditorState.of(Routine(steps = listOf(done, Step()))).open)
     }
 }

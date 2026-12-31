@@ -2,6 +2,19 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.14
+
+The routine editor keeps its place on foldables, and map areas only count as saved once you save them.
+
+### Reliability
+- **Offline map**: an area you only looked at is no longer shown as saved. One tap keeps it, without downloading it again.
+- **Favorites**: renaming or moving a favorite also updates a pin that you opened there from a search or a link.
+- **Routes along roads**: changing the speed to another way of travelling while the way is still being looked up no longer brings back the old way.
+
+### Design
+- **Routine editor**: folding or unfolding the phone keeps the open step and how far you had scrolled. So does "Continue editing".
+- **Large text**: "Add a place" and "Route" stand below each other in the routine editor where they do not fit side by side.
+
 ## 1.15.13
 
 Pinpoint stays where you left it: the open pin, the way it found, the map and the routine you are editing.

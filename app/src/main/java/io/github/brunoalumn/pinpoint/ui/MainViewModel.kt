@@ -162,8 +162,15 @@ internal fun resolveDirectionsEnds(
 
 @Immutable
 data class Pin(val at: LatLng, val name: String? = null, val favoriteId: String? = null) {
-    /** The pin once [place] was edited, which it goes along with if it stands for it. */
-    fun following(place: Place): Pin = if (favoriteId == place.id) Pin(place.at, place.name, place.id) else this
+    /**
+     * The pin once the favorite it shows was edited from [before] to [after]. One that only lies there under a
+     * name of its own, as from a search, keeps that name while nothing but the tags changed.
+     */
+    fun following(before: Place, after: Place): Pin =
+        if (favoriteId != after.id && before.name == after.name && before.at == after.at) this else Pin(after.at, after.name, after.id)
+
+    /** The one of [favorites] it stands for, or else the one that lies [there]. */
+    fun favoriteIn(favorites: List<Place>, there: Place?): Place? = favorites.firstOrNull { it.id == favoriteId } ?: there
 }
 
 /** A route being drawn. */
@@ -232,8 +239,12 @@ internal fun samePlaces(a: List<RoutePoint>, b: List<RoutePoint>): Boolean =
 
 /** Whether the way looked up for [asked] is still the one [now] needs. Going there and back takes the same way as going once. */
 internal fun stillAnswers(asked: RouteDraft, now: RouteDraft): Boolean =
-    now.stops == asked.stops && now.track == asked.track && now.snap == asked.snap &&
+    now.stops == asked.stops && now.track == asked.track && now.snap == asked.snap && (!now.snap || now.profile == asked.profile) &&
         (now.loop == LoopMode.LOOP) == (asked.loop == LoopMode.LOOP)
+
+/** Whether [now] still needs a way looked up, after it was changed from how it was [planned] while being played. */
+internal fun needsNewWay(planned: RouteDraft, now: RouteDraft): Boolean =
+    (now.loop == LoopMode.LOOP) != (planned.loop == LoopMode.LOOP) || now.snap && now.profile != planned.profile || lacksWay(now)
 
 /** Whether both would be planned alike: between the same stops, along the same kind of roads. */
 private fun sameWay(a: RouteDraft, b: RouteDraft): Boolean =
@@ -402,6 +413,10 @@ class MainViewModel(
     /** Whether [routine] has changes that were not saved. */
     private var routineEdited = false
 
+    /** Goes up with every routine opened in the editor, which then starts from the top. */
+    var editorVisit by mutableIntStateOf(0)
+        private set
+
     /** Opens [value] in the editor as it is. */
     private fun loadRoutine(value: Routine, edited: Boolean = false) {
         _routine = value
@@ -535,7 +550,8 @@ class MainViewModel(
             _shelf = restored.shelf
             _mapFavoriteTag = reconcileMapFavoriteTag(store.library.value.favorites, restored.mapFavoriteTag)
             pin = restored.pin?.let { p ->
-                if (p.name == null) Pin(p.at, store.favoriteAt(p.at)?.name) else p
+                val favorite = if (p.name == null) p.favoriteIn(store.library.value.favorites, store.favoriteAt(p.at)) else null
+                if (favorite != null) Pin(p.at, favorite.name, favorite.id) else p
             }
             query = restored.query
             typedLocation = parseTypedQuery(restored.query.trim())
@@ -966,12 +982,17 @@ class MainViewModel(
 
     /** Changes a favorite, along with the pin that shows it. */
     fun editFavorite(id: String, name: String, at: LatLng, tags: List<String>) {
+        val favorites = store.library.value.favorites
+        val before = favorites.firstOrNull { it.id == id } ?: return
+        val shown = pin?.let { it.favoriteIn(favorites, store.favoriteAt(it.at)) }
         store.updateFavorite(id, name, at, tags)
         val edited = store.library.value.favorites.firstOrNull { it.id == id } ?: return
-        if (pin?.favoriteId != id) return
+        if (shown?.id != id) return
+        val moved = pin?.following(before, edited)
+        if (moved == pin) return
         // A name still being looked up is no longer wanted.
         nameJob?.cancel()
-        pin = pin?.following(edited)
+        pin = moved
         persistSavedState()
     }
 
@@ -1275,8 +1296,7 @@ class MainViewModel(
         replanJob = viewModelScope.launch {
             session.state.first { it.route == null }
             val now = draft
-            val changed = (now.loop == LoopMode.LOOP) != (planned.loop == LoopMode.LOOP) || now.snap && now.profile != planned.profile
-            if (changed && sameRoute(now, planned)) replan()
+            if (needsNewWay(planned, now) && sameRoute(now, planned)) replan()
         }
     }
     private var plannedAs: RouteDraft? = null
@@ -1695,6 +1715,7 @@ class MainViewModel(
         } else {
             offerToContinue("Earlier changes not saved")
             loadRoutine(fresh)
+            editorVisit++
         }
         screen = Screen.ROUTINE
     }
@@ -1709,6 +1730,8 @@ class MainViewModel(
         say(notice, "Continue editing") {
             offerToContinue(notice)
             picking = null
+            // Otherwise it goes on where it was left.
+            if (routine != left) editorVisit++
             loadRoutine(left, edited = true)
             screen = Screen.ROUTINE
         }
@@ -1719,6 +1742,7 @@ class MainViewModel(
         val draft = RoutineTemplates.instantiate(template, store.library.value.favorites)
         val offered = offerToContinue("Earlier changes not saved")
         loadRoutine(draft.routine, edited = true)
+        editorVisit++
         screen = Screen.ROUTINE
         // The offer would be replaced before anyone could read it.
         if (!offered && draft.matchedPlaces.isNotEmpty()) {
@@ -2094,6 +2118,9 @@ class MainViewModel(
         }
     }
 
+    suspend fun isAreaSaved(plan: OfflineRegionPlan, regions: List<OfflineRegion>): Boolean =
+        withContext(Dispatchers.Default) { OfflineRegionPlanner.isSaved(plan, regions) }
+
     fun startOfflineDownload(layer: MapLayer, detail: OfflineDetail) {
         if (offlineJob?.isActive == true) return
         val bounds = map.visibleBounds() ?: return
@@ -2115,6 +2142,7 @@ class MainViewModel(
             activeOfflinePaths = plan.tiles.mapTo(HashSet(plan.tiles.size)) { it.path }
             val fallbackName = Format.coordinates(bounds.center, digits = 3)
             val initialName = store.favoriteAt(bounds.center)?.name ?: fallbackName
+            var foundName: String? = null
             val resolvedNameJob = viewModelScope.launch {
                 val geoName = try {
                     graph.geocoder.nameOf(bounds.center)
@@ -2124,6 +2152,7 @@ class MainViewModel(
                     null
                 }
                 if (!geoName.isNullOrBlank() && offlineGen == gen) {
+                    foundName = geoName
                     offlineDownload = offlineDownload?.copy(regionName = geoName)
                 }
             }
@@ -2132,8 +2161,7 @@ class MainViewModel(
                     val answer = graph.offlineDownloader.download(plan, initialName) { progress ->
                         viewModelScope.launch(Dispatchers.Main.immediate) {
                             if (offlineGen == gen) {
-                                val liveName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: progress.regionName
-                                offlineDownload = progress.copy(regionName = liveName)
+                                offlineDownload = progress.copy(regionName = foundName ?: progress.regionName)
                             }
                         }
                     }
@@ -2141,7 +2169,7 @@ class MainViewModel(
                     answer
                 }
                 if (offlineGen != gen) return@launch
-                val finalName = offlineDownload?.regionName?.takeIf { it.isNotBlank() } ?: initialName
+                val finalName = foundName ?: initialName
                 tiles.onDiskUpdated()
                 val statsGen = ++cacheStatsGen
                 val (updatedStats, regionBytes) = withContext(Dispatchers.IO) {
@@ -2172,7 +2200,7 @@ class MainViewModel(
                     )
                     when {
                         result.downloaded == 0 && result.failed == 0 ->
-                            say("$finalName is already saved offline")
+                            say("Saved $finalName offline")
                         result.failed > 0 ->
                             say("Saved $finalName, but some parts are missing")
                         else ->

@@ -294,6 +294,13 @@ object OfflineRegionPlanner {
         plan(region.bounds, region.layer, region.detail, cache = null).tiles.map { it.path }
     }
 
+    /** Whether the [saved] areas together hold all of [plan]. What was only looked at is removed to make room for newer parts. */
+    fun isSaved(plan: OfflineRegionPlan, saved: List<OfflineRegion>): Boolean {
+        if (plan.tiles.isEmpty()) return false
+        val sameTiles = saved.filter { OfflineMapCache.bucketFor(it.layer) == OfflineMapCache.bucketFor(plan.layer) }
+        return sameTiles.isNotEmpty() && tilePaths(sameTiles).let { kept -> plan.tiles.all { it.path in kept } }
+    }
+
     /** The saved areas with [region] added, which takes the place of those it covers completely. */
     fun withRegion(saved: List<OfflineRegion>, region: OfflineRegion): List<OfflineRegion> {
         val covered = tilePaths(listOf(region))
