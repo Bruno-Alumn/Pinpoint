@@ -350,7 +350,7 @@ fun SearchScreen(vm: MainViewModel) {
                             itemsIndexed(
                                 state.results,
                                 key = { i, r -> "$i:${r.at.lat},${r.at.lng}:${r.name}" },
-                            ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm) }
+                            ) { _, r -> PlaceRow(r.name, detail(r.detail, origin, r.at, units), r.at, vm, detailLines = 2) }
                         }
                         SearchState.Offline, SearchState.Busy -> item {
                             val busy = state == SearchState.Busy
@@ -391,6 +391,7 @@ private fun PlaceRow(
     at: LatLng,
     vm: MainViewModel,
     star: Boolean = false,
+    detailLines: Int = 1,
 ) = ListRow(
     icon = if (star) Icons.Rounded.Star else Icons.Rounded.Place,
     title = name,
@@ -398,6 +399,7 @@ private fun PlaceRow(
     onClick = { vm.show(name, at) },
     tint = if (star) MaterialTheme.extra.star else MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel = "Show on map",
+    detailLines = detailLines,
 ) {
     if (vm.picking == null) PlainIconButton(Icons.Rounded.NearMe, "Teleport to $name", { vm.teleportTo(name, at) }, tint = MaterialTheme.colorScheme.secondary)
 }

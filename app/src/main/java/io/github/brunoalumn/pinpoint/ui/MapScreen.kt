@@ -128,6 +128,7 @@ import io.github.brunoalumn.pinpoint.map.MapMarkers
 import io.github.brunoalumn.pinpoint.map.MapView
 import io.github.brunoalumn.pinpoint.map.RealMarker
 import io.github.brunoalumn.pinpoint.map.WanderZone
+import io.github.brunoalumn.pinpoint.map.background
 import io.github.brunoalumn.pinpoint.map.credits
 import io.github.brunoalumn.pinpoint.map.isDark
 import io.github.brunoalumn.pinpoint.map.label
@@ -566,15 +567,17 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
             Modifier
                 .align(Alignment.BottomStart)
                 .padding(
-                    start = if (wide) mapStart + 12.dp else start + 20.dp,
-                    bottom = creditsBottom,
-                    end = 68.dp,
-                ),
+                    start = if (wide) mapStart + 6.dp else start + 14.dp,
+                    bottom = (creditsBottom - 2.dp).coerceAtLeast(0.dp),
+                    end = 62.dp,
+                )
+                // Keeps the names of places underneath from running through the words.
+                .background(layer.background.copy(alpha = if (layer == MapLayer.SATELLITE) 0f else 0.9f), RoundedCornerShape(6.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             style = TextStyle(
                 fontSize = 10.sp,
                 lineHeight = 13.sp,
                 color = if (layer.isDark) Color(0xFFB5BCC9) else Color(0xFF565B65),
-                // Readable on any map without a box behind it.
                 shadow = Shadow(scrim, blurRadius = if (layer == MapLayer.SATELLITE) 8f else 6f),
             ),
         )

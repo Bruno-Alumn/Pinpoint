@@ -237,7 +237,7 @@ private fun OfflinePlanSummary(
             "This area is too large to download. Zoom in or choose less detail.",
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodyMedium,
-            color = extra.paused,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
         plan.toDownload == 0 -> Text(

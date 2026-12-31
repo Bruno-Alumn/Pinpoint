@@ -2,6 +2,19 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.10
+
+Scheduled routines hold up when the clock changes, and more text is readable where space is short.
+
+### Reliability
+- **Scheduled routines and clock changes**: setting the clock back up to half an hour no longer keeps the next start from running, or runs a routine a second time when two were due close together.
+- **Joystick**: taking away the permission to appear over other apps now ends it. A locked joystick used to vanish and keep walking.
+
+### Design
+- **Map credits** no longer run into the names of places beneath them.
+- **Search results and recent routes** show their details on two lines where one is too short.
+- **Areas too large to download** are pointed out calmly, not as a warning.
+
 ## 1.15.9
 
 Shared directions lead to the right place, late routines still run, and routes and widgets keep what they show.

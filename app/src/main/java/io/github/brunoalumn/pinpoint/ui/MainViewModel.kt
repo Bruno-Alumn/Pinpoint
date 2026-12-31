@@ -206,7 +206,7 @@ internal fun SavedRoute.toDraft() = RouteDraft(
     // It may have been saved before its way along roads was found.
 ).let { it.copy(snapped = snap && stops.size > 1 && (trip != null || path.size != straightPath(it).size)) }
 
-/** The points of a route to connect, in order. */
+/** The points of a route to connect, in order, including the way back when looping. */
 private fun legs(d: RouteDraft): List<RoutePoint> {
     val open = listOfNotNull(d.track.lastOrNull()) + d.stops
     val start = d.track.firstOrNull() ?: d.stops.firstOrNull() ?: return open
@@ -218,6 +218,13 @@ private fun legs(d: RouteDraft): List<RoutePoint> {
 private fun straightPath(d: RouteDraft): List<RoutePoint> =
     // The first leg starts on the track's last point, which is already in the line.
     d.track + RoutePlanner.straight(legs(d)).drop(if (d.track.isEmpty()) 0 else 1)
+
+/** Whether the way along roads was still being looked up. A path of its own is left alone, as offline it could not be found again. */
+internal fun lacksWay(d: RouteDraft): Boolean =
+    d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
+
+/** Whether it is too large for saved instance state, and has to go to a file. */
+internal fun needsFile(d: RouteDraft): Boolean = d.track.isNotEmpty() || d.stops.size > UiStateBundle.MAX_SAVED_DRAFT_STOPS
 
 @Immutable
 sealed interface SearchState {
@@ -550,7 +557,7 @@ class MainViewModel(
         val current = draft
         val last = storedTrack
         if (last?.first === current) return
-        if (current.track.isEmpty() && current.stops.size <= UiStateBundle.MAX_SAVED_DRAFT_STOPS) {
+        if (!needsFile(current)) {
             if (last != null) graph.updateDraftTrack { clear() }
             storedTrack = null
             return
@@ -1300,11 +1307,6 @@ class MainViewModel(
         persistSavedState()
         replan()
     }
-
-    /** The stops the planner has to connect, including the way back when looping. */
-    /** Whether the way along roads was still being looked up. A path of its own is left alone, as offline it could not be found again. */
-    private fun lacksWay(d: RouteDraft): Boolean =
-        d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
 
     private fun replan() {
         val gen = ++planGen

@@ -396,7 +396,7 @@ internal suspend fun framesFor(durationNs: Long, clock: () -> Long = System::nan
     } while (!over)
 }
 
-private val MapLayer.background: Color
+internal val MapLayer.background: Color
     get() = when (this) {
         MapLayer.STANDARD -> Color(Palette.LIGHT.ground)
         MapLayer.DARK -> Color(Palette.DARK.ground)

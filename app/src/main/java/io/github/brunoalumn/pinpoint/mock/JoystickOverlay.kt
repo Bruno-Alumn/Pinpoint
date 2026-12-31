@@ -1,11 +1,14 @@
 package io.github.brunoalumn.pinpoint.mock
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Rect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -162,6 +165,8 @@ class JoystickOverlay(
     private val store: PinpointStore,
 ) {
     private val windows = context.getSystemService(WindowManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    private val ops = context.getSystemService(AppOpsManager::class.java)
     private var view: ComposeView? = null
     private var owner: OverlayOwner? = null
     private var miniAnchor: Pair<Int, Int>? = null
@@ -180,6 +185,17 @@ class JoystickOverlay(
         if (Build.VERSION.SDK_INT >= 28) {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+    }
+
+    /** Withdrawing the permission only hides the window. Without this, a locked stick would go on moving with nothing to stop it. */
+    private val permissionWatch = AppOpsManager.OnOpChangedListener { _, _ ->
+        main.post(::endWithoutPermission)
+    }
+
+    private fun endWithoutPermission() {
+        if (view == null || Settings.canDrawOverlays(context)) return
+        hide()
+        session.showJoystick(false)
     }
 
     fun show() {
@@ -223,6 +239,7 @@ class JoystickOverlay(
                 override fun onViewDetachedFromWindow(v: View) {
                     if (this@JoystickOverlay.view === v) {
                         this@JoystickOverlay.view = null
+                        ops.stopWatchingMode(permissionWatch)
                         this@JoystickOverlay.owner?.stop()
                         this@JoystickOverlay.owner = null
                         miniAnchor = null
@@ -242,11 +259,15 @@ class JoystickOverlay(
         }
         this.view = view
         this.owner = owner
+        ops.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, context.packageName, permissionWatch)
+        // In case it was withdrawn just before the watch began.
+        endWithoutPermission()
     }
 
     fun hide() {
         val view = view ?: return
         this.view = null
+        ops.stopWatchingMode(permissionWatch)
         miniAnchor = null
         draggedWhileExpanded = false
         try {

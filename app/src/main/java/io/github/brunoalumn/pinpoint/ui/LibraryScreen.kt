@@ -439,7 +439,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             if (route == null) Icons.Rounded.Place else Icons.Rounded.Route,
                             entry.name,
                             "${ago(entry.usedAt)}  ·  ${route?.let { describe(it, units, routeLengthCache) } ?: Format.coordinates(entry.at, 5)}",
-                            { vm.openHistory(entry) }, Modifier.animateItem(), clickLabel = "Show on map",
+                            { vm.openHistory(entry) }, Modifier.animateItem(), clickLabel = "Show on map", detailLines = 2,
                         ) {
                             PlainIconButton(
                                 if (route == null) Icons.Rounded.NearMe else Icons.Rounded.PlayArrow,

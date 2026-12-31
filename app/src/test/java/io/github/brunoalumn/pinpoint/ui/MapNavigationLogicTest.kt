@@ -649,4 +649,23 @@ class MapNavigationLogicTest {
         // Closed loops have one more leg.
         assertFalse(saved.copy(path = RoutePlanner.straight(stops + stops.first()), loop = LoopMode.LOOP).toDraft().snapped)
     }
+
+    @Test
+    fun aRouteWaitingForItsRoadsLooksForThemAgain() {
+        val stops = listOf(paris.toRoutePoint(), lyon.toRoutePoint())
+        val straight = RoutePlanner.straight(stops)
+        val saved = SavedRoute(id = "r", name = "Trip", stops = stops, path = straight, snap = true)
+        assertTrue(lacksWay(saved.toDraft()))
+        assertFalse("found", lacksWay(saved.copy(path = straight + stops.last()).toDraft()))
+        assertFalse("meant to be straight", lacksWay(saved.copy(snap = false).toDraft()))
+        assertFalse("nothing to connect", lacksWay(RouteDraft(stops = stops.take(1))))
+    }
+
+    @Test
+    fun routesTooLargeForSavedStateGoToAFile() {
+        val many = List(UiStateBundle.MAX_SAVED_DRAFT_STOPS + 1) { paris.toRoutePoint() }
+        assertTrue(needsFile(RouteDraft(stops = many)))
+        assertFalse(needsFile(RouteDraft(stops = many.drop(1))))
+        assertTrue(needsFile(RouteDraft(track = many.take(2))))
+    }
 }

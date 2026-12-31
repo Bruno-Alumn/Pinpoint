@@ -95,51 +95,27 @@ class Automation(private val app: PinpointApp) : Stage {
         app.runner.start(run.routine, run.step, run.until, run.lap, along = saved.heldAlong)
     }
 
+    private val starts = StartSchedule(object : StartSchedule.Phone {
+        override val zone: ZoneId get() = this@Automation.zone
+        override val routines: List<Routine> get() = app.store.library.value.routines
+        override var alarmAt: Long?
+            get() = app.store.prefs.value.alarmAt
+            set(value) = app.store.updatePrefs { it.copy(alarmAt = value) }
+        override val isAlarmPending: Boolean get() = alarmIntent(ACTION_START, null, spare = false) != null
+        override fun now(): Long = this@Automation.now()
+        override fun elapsed(): Long = SystemClock.elapsedRealtime()
+        override fun setAlarm(time: Long?) = alarm(ACTION_START, time)
+        override fun start(routine: Routine) = app.runner.start(routine)
+    })
+
     /** Reconciles any active routine against [routines] and sets the alarm for whichever routine is due next. */
     fun schedule(routines: List<Routine>) {
         app.runner.syncLibrary(routines)
-        synchronized(dueLock) {
-            val late = app.store.prefs.value.alarmAt?.takeIf { isRunningLate(it, lastDue, now()) }
-            // An alarm still to come goes off at once when set again. Setting the next one instead would skip this one.
-            // Android drops them when the phone is off or the app was stopped by force, and those are not made up for.
-            if (late != null && alarmIntent(ACTION_START, null, spare = false) != null) alarm(ACTION_START, late)
-            else schedule(routines, ZonedDateTime.now())
-        }
+        starts.schedule(routines)
     }
 
-    /** Sets the alarm for whichever routine is due next after [from]. */
-    fun schedule(routines: List<Routine>, from: ZonedDateTime) {
-        val next = nextScheduledTime(routines, from)?.toInstant()?.toEpochMilli()
-        app.store.updatePrefs { if (it.alarmAt == next) it else it.copy(alarmAt = next) }
-        alarm(ACTION_START, next)
-    }
-
-    /** Both alarms for a time may arrive together after a long sleep. */
-    @Volatile private var lastDue = 0L
-    private var lastDueElapsed = 0L
-    private val dueLock = Any()
-
-    /** Runs whatever was due at [time] unless the alarm arrived outside the valid due window. */
-    fun startDue(time: Long, spare: Boolean = false): Unit = synchronized(dueLock) {
-        val elapsed = SystemClock.elapsedRealtime()
-        // The clock being set back can bring the same time round again. That is not another start, but the next one still has to be set.
-        val repeated = lastDue == time && (spare || elapsed - lastDueElapsed < MAX_STALE_ALARM_MS)
-        if (!repeated) {
-            lastDue = time
-            lastDueElapsed = elapsed
-        }
-        val routines = app.store.library.value.routines
-        val nowMs = now()
-        if (!repeated) pickDueRoutine(routines, time, nowMs, zone)?.let(app.runner::start)
-        val nowZoned = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowMs), zone)
-        val afterDue = if (time > 0L && time - nowMs <= MAX_EARLY_ALARM_MS) {
-            val due = ZonedDateTime.ofInstant(Instant.ofEpochMilli(time), zone)
-            if (due.isAfter(nowZoned)) due else nowZoned
-        } else {
-            nowZoned
-        }
-        schedule(routines, from = afterDue)
-    }
+    /** Runs whatever was due at [time]. */
+    fun startDue(time: Long) = starts.onAlarm(time)
 
     /** Keeps the phone awake long enough to get going. Safe across overlapping broadcasts. */
     fun stayAwake(timeoutMs: Long = 30_000) {
@@ -225,7 +201,7 @@ class Automation(private val app: PinpointApp) : Stage {
     private fun alarmIntent(action: String, time: Long?, spare: Boolean): PendingIntent? = PendingIntent.getBroadcast(
         app,
         if (spare) 1 else 0,
-        Intent(app, AlarmReceiver::class.java).setAction(action).putExtra(EXTRA_TIME, time ?: 0).putExtra(EXTRA_SPARE, spare),
+        Intent(app, AlarmReceiver::class.java).setAction(action).putExtra(EXTRA_TIME, time ?: 0),
         PendingIntent.FLAG_IMMUTABLE or if (time == null) PendingIntent.FLAG_NO_CREATE else PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
@@ -233,7 +209,6 @@ class Automation(private val app: PinpointApp) : Stage {
         const val ACTION_WAKE = "io.github.brunoalumn.pinpoint.WAKE"
         const val ACTION_START = "io.github.brunoalumn.pinpoint.START_DUE"
         const val EXTRA_TIME = "time"
-        const val EXTRA_SPARE = "spare"
         private const val SPARE_ALARM_DELAY_MS = 60_000L
         internal const val MAX_STALE_ALARM_MS = 30 * 60_000L
         internal const val MAX_EARLY_ALARM_MS = 5 * 60_000L
@@ -241,8 +216,8 @@ class Automation(private val app: PinpointApp) : Stage {
         private const val NOTIFICATION_ID = 2
 
         /** Whether the alarm set for [alarmAt] should have gone off by now, but not so long ago that it no longer counts. */
-        internal fun isRunningLate(alarmAt: Long, lastDue: Long, nowMs: Long): Boolean =
-            alarmAt != lastDue && nowMs - alarmAt in 0..MAX_STALE_ALARM_MS
+        internal fun isRunningLate(alarmAt: Long, nowMs: Long): Boolean =
+            nowMs - alarmAt in 0..MAX_STALE_ALARM_MS
 
         internal fun nextScheduledTime(routines: List<Routine>, from: ZonedDateTime): ZonedDateTime? =
             routines.asSequence()
@@ -261,15 +236,18 @@ class Automation(private val app: PinpointApp) : Stage {
             scheduledTimeMs: Long,
             nowMs: Long,
             zone: ZoneId,
-        ): Routine? {
-            if (scheduledTimeMs <= 0L) return null
-            if (scheduledTimeMs - nowMs > MAX_EARLY_ALARM_MS) return null
+        ): Routine? = dueRoutines(routines, scheduledTimeMs, nowMs, zone).maxByOrNull { it.second }?.first
+
+        /** Every ready routine that [pickDueRoutine] chooses from, and when each was due. */
+        internal fun dueRoutines(routines: List<Routine>, scheduledTimeMs: Long, nowMs: Long, zone: ZoneId): List<Pair<Routine, Long>> {
+            if (scheduledTimeMs <= 0L) return emptyList()
+            if (scheduledTimeMs - nowMs > MAX_EARLY_ALARM_MS) return emptyList()
             val before = ZonedDateTime.ofInstant(Instant.ofEpochMilli(maxOf(scheduledTimeMs, nowMs - MAX_STALE_ALARM_MS) - 1L), zone)
             val latest = maxOf(scheduledTimeMs, nowMs)
             return routines.mapNotNull { routine ->
                 val due = routine.takeIf { it.isReady }?.schedule?.next(before)?.toInstant()?.toEpochMilli()
                 due?.takeIf { it <= latest }?.let { routine to it }
-            }.maxByOrNull { it.second }?.first
+            }
         }
 
         /** The other routine of [routines] that starts at the same time as [routine] on some day, if any. */
@@ -299,13 +277,12 @@ class AlarmReceiver : BroadcastReceiver() {
             }
             Automation.ACTION_START -> {
                 val scheduledTime = intent.getLongExtra(Automation.EXTRA_TIME, 0)
-                val spare = intent.getBooleanExtra(Automation.EXTRA_SPARE, false)
                 // Acquire WakeLock synchronously before onReceive() returns so Doze cannot sleep before IO starts.
                 app.automation.stayAwake(20_000)
                 val pending = goAsync()
                 if (pending == null) {
                     try {
-                        app.automation.startDue(scheduledTime, spare)
+                        app.automation.startDue(scheduledTime)
                     } finally {
                         app.automation.releaseWakeLock()
                     }
@@ -313,7 +290,7 @@ class AlarmReceiver : BroadcastReceiver() {
                 }
                 receiverScope.launch {
                     try {
-                        app.automation.startDue(scheduledTime, spare)
+                        app.automation.startDue(scheduledTime)
                         if (!app.session.state.value.active && app.runner.status.value != null) {
                             withTimeoutOrNull(8_000) {
                                 app.session.state.first { it.active }
