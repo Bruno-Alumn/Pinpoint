@@ -246,14 +246,30 @@ class WidgetStateTest {
         assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(180, 72))
         assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(320, 96))
         assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(160, 140))
-        assertEquals(0, WidgetState.visibleFavoriteCount(320, 96))
+        assertEquals(0, WidgetState.visibleFavoriteCount(320, WidgetState.layoutMode(320, 96)))
 
         assertEquals(WidgetLayoutMode.MEDIUM, WidgetState.layoutMode(250, 120))
-        assertEquals(2, WidgetState.visibleFavoriteCount(250, 120))
-        assertEquals(3, WidgetState.visibleFavoriteCount(310, 120))
+        assertEquals(2, WidgetState.visibleFavoriteCount(250, WidgetState.layoutMode(250, 120)))
+        assertEquals(3, WidgetState.visibleFavoriteCount(310, WidgetState.layoutMode(310, 120)))
 
-        assertEquals(WidgetLayoutMode.TALL, WidgetState.layoutMode(280, 180))
-        assertEquals(4, WidgetState.visibleFavoriteCount(280, 180))
+        assertEquals(WidgetLayoutMode.TALL, WidgetState.layoutMode(280, 190))
+        assertEquals(4, WidgetState.visibleFavoriteCount(280, WidgetState.layoutMode(280, 190)))
+    }
+
+    @Test
+    fun `a layout is only used where its rows fit`() {
+        // A second row of favorites would be cut to half its height here.
+        assertEquals(WidgetLayoutMode.MEDIUM, WidgetState.layoutMode(280, 170))
+        assertEquals(WidgetLayoutMode.COMPACT, WidgetState.layoutMode(280, 108))
+        // Larger text takes more room.
+        assertEquals(WidgetLayoutMode.TALL, WidgetState.layoutMode(280, 215))
+        assertEquals(WidgetLayoutMode.MEDIUM, WidgetState.layoutMode(280, 215, fontScale = 1.3f))
+        // A route's bar never takes the place of the favorites.
+        assertFalse(WidgetState.roomForProgress(WidgetLayoutMode.MEDIUM, 120))
+        assertTrue(WidgetState.roomForProgress(WidgetLayoutMode.MEDIUM, 126))
+        assertFalse(WidgetState.roomForProgress(WidgetLayoutMode.TALL, 195))
+        assertTrue(WidgetState.roomForProgress(WidgetLayoutMode.TALL, 202))
+        assertFalse(WidgetState.roomForProgress(WidgetLayoutMode.COMPACT, 300))
     }
 
     @Test
@@ -300,7 +316,7 @@ class WidgetStateTest {
         )
 
         val returning = area100.copy(lingerReturning = true)
-        assertEquals("Returning to zone · 100 m", WidgetState.snapshot(returning, Prefs(), sampleFavorites).subtitle)
+        assertEquals("Walking back · 100 m", WidgetState.snapshot(returning, Prefs(), sampleFavorites).subtitle)
         assertNotEquals(
             WidgetState.syncKey(area100, Prefs(), sampleFavorites),
             WidgetState.syncKey(returning, Prefs(), sampleFavorites),
@@ -376,8 +392,8 @@ class WidgetStateTest {
         assertEquals("Central Park North", snap.title)
         assertEquals("My Spot", snap.favorites.first().name)
         assertEquals("Work HQ", snap.favorites.first().tag)
-        assertEquals("Returning · 100 m", WidgetState.subtitleForWidth(snap, 160))
-        assertEquals("Returning to zone · 100 m", WidgetState.subtitleForWidth(snap, 280))
+        assertEquals("Walking back · 100 m", WidgetState.subtitleForWidth(snap, 160))
+        assertEquals("Walking back · 100 m", WidgetState.subtitleForWidth(snap, 280))
 
         val idleArea = WidgetState.snapshot(
             MockState(),

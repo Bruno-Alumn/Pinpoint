@@ -448,7 +448,8 @@ private fun TravelConnectorRow(
             if (seconds > 0.0) append(" · ${Format.duration(seconds)}")
             if (meters >= 40.0) append(" · ${Format.distance(meters, units)}")
         }
-        travel == Travel.TELEPORT || seconds <= 0.0 -> "Jump"
+        travel == Travel.TELEPORT -> "Jump"
+        seconds <= 0.0 -> travel.label
         else -> buildString {
             append(travel.label)
             append(if (estimated) " · ~${Format.duration(seconds)}" else " · ${Format.duration(seconds)}")

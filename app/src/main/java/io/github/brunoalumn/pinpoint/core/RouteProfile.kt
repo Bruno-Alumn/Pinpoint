@@ -232,21 +232,11 @@ object RouteProfileBuilder {
         val elevationSummary = if (hasEle) {
             var minM = Double.POSITIVE_INFINITY
             var maxM = Double.NEGATIVE_INFINITY
-            var gainM = 0.0
-            var lossM = 0.0
-            var prevEle: Double? = null
             for ((_, e) in knownEle) {
                 if (e < minM) minM = e
                 if (e > maxM) maxM = e
-                val prev = prevEle
-                if (prev != null) {
-                    val delta = e - prev
-                    if (delta.isFinite()) {
-                        if (delta > 0.0) gainM += delta else lossM += -delta
-                    }
-                }
-                prevEle = e
             }
+            val (gainM, lossM) = climb(knownEle.map { it.second })
             ElevationSummary(minM = minM, maxM = maxM, gainM = gainM, lossM = lossM)
         } else {
             null
@@ -331,4 +321,42 @@ object RouteProfileBuilder {
             }
         }
     }
+
+    /**
+     * Total climb and descent in metres. Only turns of [CLIMB_STEP_M] or more count, as the small
+     * errors of a recorded track would otherwise add up to hundreds of metres on flat ground.
+     */
+    internal fun climb(elevations: List<Double>): Pair<Double, Double> {
+        var gain = 0.0
+        var loss = 0.0
+        var from = elevations.firstOrNull() ?: return 0.0 to 0.0
+        var furthest = from
+        var direction = 0
+        fun close() {
+            if (direction > 0) gain += furthest - from else loss += from - furthest
+        }
+        var low = from
+        var high = from
+        for (e in elevations) {
+            if (direction == 0) {
+                low = minOf(low, e)
+                high = maxOf(high, e)
+                if (high - low < CLIMB_STEP_M) continue
+                direction = if (e == high) 1 else -1
+                from = if (direction > 0) low else high
+                furthest = e
+            } else if ((e - furthest) * direction >= 0) {
+                furthest = e
+            } else if ((furthest - e) * direction >= CLIMB_STEP_M) {
+                close()
+                from = furthest
+                furthest = e
+                direction = -direction
+            }
+        }
+        if (direction != 0) close()
+        return gain to loss
+    }
+
+    private const val CLIMB_STEP_M = 3.0
 }

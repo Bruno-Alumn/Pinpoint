@@ -294,4 +294,13 @@ class RoutineTemplatesAndPreviewTest {
         assertFalse(timeline.steps[0].lateForUntil)
         assertEquals(30.0 * 60.0, timeline.steps[0].staySeconds, 1e-6)
     }
+
+    @Test
+    fun templatesOnlyPickFavoritesNamedByAWholeWord() {
+        val workday = RoutineTemplates.all.first { it.id == "workday" }
+        fun picks(vararg names: String) =
+            RoutineTemplates.instantiate(workday, names.mapIndexed { i, n -> Place("f$i", n, LatLng(40.0 + i, -3.0)) }).matchedPlaces
+        assertEquals(emptyList<String>(), picks("Network Rail", "Homestead Lane"))
+        assertEquals(setOf("My home", "The Office, Madrid"), picks("My home", "The Office, Madrid").toSet())
+    }
 }

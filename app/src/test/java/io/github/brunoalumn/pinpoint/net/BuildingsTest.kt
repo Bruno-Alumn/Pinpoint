@@ -42,4 +42,20 @@ class BuildingsTest {
     fun anOutlineWithAPieceMissingIsLeftOut() = runTest {
         assertNull(Buildings { mall(line(sw, nw), line(nw, ne), line(ne, se)) }.at(middle))
     }
+
+    @Test
+    fun theHallAroundYouWinsOverAKioskInsideIt() = runTest {
+        val kiosk = """{"type":"way","tags":{"building":"kiosk","name":"Kiosk"},"geometry":${line(
+            25.1976 to 55.2791, 25.1977 to 55.2791, 25.1977 to 55.2792, 25.1976 to 55.2792, 25.1976 to 55.2791,
+        )}}"""
+        val hall = mall(line(sw, nw, ne, se, sw))
+        var calls = 0
+        assertEquals("Mall", Buildings { if (++calls == 1) """{"elements":[$kiosk]}""" else hall }.at(middle)?.name)
+        assertEquals(2, calls)
+        // Out in the open, or when the second search fails, the one near by has to do.
+        for (second in listOf<() -> String>({ """{"elements":[]}""" }, { throw java.io.IOException() })) {
+            calls = 0
+            assertEquals("Kiosk", Buildings { if (++calls == 1) """{"elements":[$kiosk]}""" else second() }.at(middle)?.name)
+        }
+    }
 }

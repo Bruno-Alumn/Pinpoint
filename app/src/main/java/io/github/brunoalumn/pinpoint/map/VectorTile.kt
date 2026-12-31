@@ -246,3 +246,11 @@ private class Proto(private val b: ByteArray, private var at: Int, private val e
     fun string() = String(b, start, stop - start, Charsets.UTF_8)
     fun sub() = Proto(b, start, stop)
 }
+
+/** The language as the map names it. Older Android versions still use codes that have since been replaced. */
+internal fun nameLanguage(code: String): String = when (code) {
+    "iw" -> "he"
+    "in" -> "id"
+    "ji" -> "yi"
+    else -> code
+}

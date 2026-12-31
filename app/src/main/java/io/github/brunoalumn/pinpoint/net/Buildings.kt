@@ -26,8 +26,18 @@ class Buildings(
     suspend fun at(p: LatLng): Building? {
         if (!Geo.isValid(p.lat, p.lng)) return null
         // The servers measure to the walls, so in the middle of a large hall nothing seems to be near.
-        return closest(around(p, REACH_M, 60), p) ?: closest(around(p, WIDE_REACH_M, 400), p)
+        val near = closest(around(p, REACH_M, 60), p)
+        if (near != null && near.isAround(p)) return near
+        // What is near may be a kiosk inside that hall.
+        val wide = try {
+            closest(around(p, WIDE_REACH_M, 400), p)
+        } catch (e: IOException) {
+            near ?: throw e
+        }
+        return if (wide?.isAround(p) == true) wide else near ?: wide
     }
+
+    private fun Building.isAround(p: LatLng) = Linger.distanceTo(outline, p) == 0.0
 
     private suspend fun around(p: LatLng, meters: Int, limit: Int): List<Element> {
         val near = "around:$meters,${p.lat},${p.lng}"

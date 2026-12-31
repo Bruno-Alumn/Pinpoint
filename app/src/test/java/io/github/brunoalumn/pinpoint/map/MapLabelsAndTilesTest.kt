@@ -783,4 +783,56 @@ class MapLabelsAndTilesTest {
         assertEquals(51_200, TileLoader.memoryKb(budgetKb = 51_200, wantedKb = 64L * 257))
         assertEquals("bounded all the same", 160 * 1024, TileLoader.memoryKb(budgetKb = 9_830, wantedKb = 5_000L * 1_025))
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun whereThereIsNoCloseUpPictureTheOneAboveIsFetched() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val picture = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }
+            .get(null).let { it.javaClass.getMethod("allocateInstance", Class::class.java).invoke(it, Bitmap::class.java) as Bitmap }
+        val fetched = mutableListOf<Int>()
+        val loader = TileLoader(
+            disk = DiskTileCache(tempFolder.newFolder("tiles-deep"), maxBytes = 4L * 1024 * 1024),
+            mainDispatcher = dispatcher,
+            diskWork = dispatcher,
+            netWork = dispatcher,
+            // Pictures here end at level 16.
+            fetchBytes = { tile ->
+                fetched += tile.z
+                if (tile.z > 16) throw HttpStatusException(404)
+                byteArrayOf(1)
+            },
+            decodeBitmap = { picture },
+        )
+        try {
+            val close = TileKey(TileSource.IMAGERY, 18, 4000, 8000)
+            val before = loader.arrivals
+            loader.want(listOf(close, close.copy(x = 4001)))
+            runCurrent()
+            assertEquals("the wider one is shared", listOf(18, 18, 17, 16), fetched)
+            assertEquals(before + 1, loader.arrivals)
+            loader.want(listOf(close))
+            runCurrent()
+            assertFalse("missing ones are not asked for again", fetched.drop(4).any { it > 16 })
+        } finally {
+            loader.clearCache()
+        }
+    }
+
+    @Test
+    fun oldLanguageCodesMeanTheirNewOnes() {
+        assertEquals(listOf("he", "id", "yi", "fr"), listOf("iw", "in", "ji", "fr").map(::nameLanguage))
+    }
+
+    @Test
+    fun aFramedRouteEndsClearOfTheMapButtons() {
+        val state = MapState(CameraPosition(LatLng(48.8530, 2.3499), 14.0))
+        state.layout(IntSize(1080, 2400), 2.625f)
+        state.insets(top = 400f, bottom = 900f, left = 0f, right = 0f)
+        val end = LatLng(48.8530, 2.3560)
+        state.fit(listOf(LatLng(48.8606, 2.3376), end))
+        val at = state.toScreen(end)
+        assertTrue("${at.x}", at.x <= 1080 - MapState.CONTROLS_DP * 2.625f + 1f)
+        assertTrue("still fills the width", at.x > 780f)
+    }
 }

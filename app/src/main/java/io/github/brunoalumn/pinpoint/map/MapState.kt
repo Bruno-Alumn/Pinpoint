@@ -238,7 +238,10 @@ class MapState(initial: CameraPosition) {
         }
         val room = 0.78
         // Guard tight/landscape viewports where panel insets approach or exceed total size.
-        val w = max(size.width - insetLeft - insetRight, size.width * 0.2f).coerceAtLeast(1f) * room
+        val w = max(size.width - insetLeft - insetRight, size.width * 0.2f).coerceAtLeast(1f).let {
+            // The ends of a route must not lie under the map's buttons.
+            min(it * room, max(it - 2 * CONTROLS_DP * density, it * 0.5f).toDouble())
+        }
         val h = max(size.height - insetTop - insetBottom, size.height * 0.2f).coerceAtLeast(1f) * room
         val z = min(
             log2(w / (256.0 * density * max(spanX, 1e-9))),
@@ -263,6 +266,8 @@ class MapState(initial: CameraPosition) {
 
     companion object {
         const val MAX_ZOOM = 20.5
+        /** The width the buttons over the map take up at its edge. */
+        internal const val CONTROLS_DP = 76
         internal const val MIN_FLING_DP_PER_SEC = 120f
         internal const val MAX_FLING_DP_PER_SEC = 8_000f
 

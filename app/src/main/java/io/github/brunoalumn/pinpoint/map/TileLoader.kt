@@ -87,6 +87,8 @@ class TileLoader(
     private val refreshes = HashMap<String, Job>()
     private val missing = MissingTileCache()
     private var lastWanted: List<TileKey> = emptyList()
+    /** [lastWanted], and the wider tiles to show in place of those that do not exist. */
+    private var needed: List<TileKey> = emptyList()
     private val largestKb = HashMap<TileSource, Int>()
 
     /** Goes up whenever a tile arrives, so a draw that reads it runs again. */
@@ -160,16 +162,17 @@ class TileLoader(
     /** Declares the tiles on screen, most wanted first. Work on anything else is dropped. */
     fun want(keys: List<TileKey>) {
         lastWanted = keys
+        needed = withStandIns(keys)
         makeRoom()
-        val wanted = keys.toHashSet()
-        val data = keys.mapTo(HashSet()) { it.data.path }
+        val wanted = needed.toHashSet()
+        val data = needed.mapTo(HashSet()) { it.data.path }
         val toCancel = ArrayList<Job>()
         jobs.entries.removeAll { (key, job) -> (key !in wanted).also { if (it) toCancel += job } }
         flights.entries.removeAll { (path, flight) -> (path !in data).also { if (it) toCancel += flight } }
         refreshes.entries.removeAll { (path, job) -> (path !in data).also { if (it) toCancel += job } }
         // Cancel only after map iteration completes so synchronous finally blocks cannot trigger CME.
         toCancel.forEach { it.cancel() }
-        for (key in keys) {
+        for (key in needed) {
             if (key in jobs || key in missing || memory.get(key) != null) continue
             var job: Job? = null
             job = scope.launch {
@@ -182,6 +185,19 @@ class TileLoader(
             if (job.isActive) jobs[key] = job
         }
         if (jobs.isEmpty()) offline = false
+    }
+
+    /** Remote places have no close-up pictures, so the closest there are get enlarged instead. */
+    private fun withStandIns(keys: List<TileKey>): List<TileKey> {
+        val all = LinkedHashSet(keys)
+        for (key in keys) {
+            if (key.source.palette != null) continue
+            var at = key
+            var up = 0
+            while (at in missing && at.z > 0 && up++ < STAND_IN_LEVELS) at = TileKey(at.source, at.z - 1, at.x shr 1, at.y shr 1)
+            all += at
+        }
+        return all.toList()
     }
 
     private suspend fun load(key: TileKey) {
@@ -270,7 +286,7 @@ class TileLoader(
     }
 
     private fun decodeShapes(bytes: ByteArray): VectorTile? = try {
-        VectorTile.decode(bytes, Locale.getDefault().language)
+        VectorTile.decode(bytes, nameLanguage(Locale.getDefault().language))
     } catch (_: IllegalArgumentException) {
         null
     }
@@ -310,6 +326,7 @@ class TileLoader(
                 when (val action = tileRetryAction(e.code, attempt, e.retryAfterMs)) {
                     TileRetryAction.MarkMissing -> {
                         missing.mark(key)
+                        want(lastWanted)
                         break
                     }
                     TileRetryAction.GiveUp -> break
@@ -340,15 +357,17 @@ class TileLoader(
 
     /** Tiles on screen that push each other out would leave holes, as nothing asks for them again. */
     private fun makeRoom() {
-        val kb = memoryKb(memoryBudgetKb(), lastWanted.sumOf { largestKb[it.source]?.toLong() ?: 0L })
+        val kb = memoryKb(memoryBudgetKb(), needed.sumOf { largestKb[it.source]?.toLong() ?: 0L })
         // Whatever stood in for them while they were loading goes first.
-        for (key in lastWanted) memory.get(key)
+        for (key in needed) memory.get(key)
         if (kb != memory.maxSize()) memory.resize(kb)
     }
 
     private fun decode(bytes: ByteArray): Bitmap? = decodeBitmap(bytes)
 
     internal companion object {
+        /** How much wider a tile may be that stands in for a missing one. */
+        const val STAND_IN_LEVELS = 6
         const val FRESH_MS = 14L * 24 * 60 * 60 * 1000
         const val MAX_CORRUPT_RETRIES = 3
         const val MAX_RATE_LIMIT_MS = 60_000L

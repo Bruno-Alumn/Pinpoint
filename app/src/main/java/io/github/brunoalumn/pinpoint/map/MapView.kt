@@ -289,7 +289,7 @@ fun MapView(
             labels = emptyList()
             return@LaunchedEffect
         }
-        val layout = LabelLayout(density, fontScale, Locale.getDefault().language)
+        val layout = LabelLayout(density, fontScale, nameLanguage(Locale.getDefault().language))
         snapshotFlow {
             loader.arrivals
             // Laid out for the widest view of each half step, so nothing collides within it.
@@ -462,7 +462,7 @@ private fun DrawScope.drawTiles(
                 paint.alpha = 255
                 var up = 1
                 var covered = false
-                while (up <= 6 && g.z - up >= 0 && !covered) {
+                while (up <= TileLoader.STAND_IN_LEVELS && g.z - up >= 0 && !covered) {
                     val parent = loader.peek(TileKey(source, g.z - up, wx shr up, y shr up))
                     if (parent != null) {
                         val parts = 1 shl up

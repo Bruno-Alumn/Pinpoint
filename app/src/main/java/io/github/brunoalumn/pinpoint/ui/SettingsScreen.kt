@@ -191,9 +191,9 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 Line()
                 ChoiceRow(
                     title = "Updates while moving",
-                    options = listOf(1000L to "1 Hz", 500L to "2 Hz", 200L to "5 Hz"),
+                    options = listOf(1000L to "1 s", 500L to "0.5 s", 200L to "0.2 s"),
                     selected = settings.movingIntervalMs,
-                    detail = "Faster is smoother but uses more battery",
+                    detail = "Shorter is smoother but uses more battery",
                 ) { v -> set { it.copy(movingIntervalMs = v) } }
                 Line()
                 ChoiceRow(

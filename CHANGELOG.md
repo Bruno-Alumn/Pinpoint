@@ -2,6 +2,22 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.8
+
+Satellite and terrain maps no longer go blank far from towns, climbs are measured properly, and the widget fits its space.
+
+### Reliability
+- **Satellite and terrain in remote places**: where there are no close-up pictures, such as in deserts and mountains, the closest ones available are enlarged. The map used to stay empty.
+- **Climb and descent** of recorded tracks no longer count every small wobble in the readings, which could add hundreds of meters to a flat walk.
+- **Lingering in large buildings**: a kiosk or shop close to you is no longer picked over the hall you are standing in.
+- **Routine templates** match your favorites by whole words, so "Network Rail" is no longer taken for "Work".
+- **Map names in Hebrew, Indonesian and Yiddish** show up on phones set to those languages.
+
+### Design
+- **Widget**: it picks the layout that fits, also with larger text and while a route is running, so favorites are no longer cut off at the bottom.
+- **Routes on the map** are framed with both ends clear of the map's buttons.
+- **Plainer words**: update rates are in seconds, a routine step without a place shows how you get there, and lingering says "Walking back" when you return to the zone.
+
 ## 1.15.7
 
 Saved map areas really stay, malls and museums count as buildings, and routes you drew are not lost by opening another.

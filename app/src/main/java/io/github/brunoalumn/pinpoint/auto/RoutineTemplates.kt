@@ -270,12 +270,13 @@ object RoutineTemplates {
         for (kw in keywords) {
             available.firstOrNull { fav -> fav.tags.any { it.equals(kw, ignoreCase = true) } }?.let { return it }
         }
-        // 2. Fall back to favorite name match (exact first, then word/substring).
+        // 2. Fall back to favorite name match (exact first, then as a whole word, as "Network Rail" is no "Work").
         for (kw in keywords) {
             available.firstOrNull { it.name.trim().equals(kw, ignoreCase = true) }?.let { return it }
         }
         for (kw in keywords) {
-            available.firstOrNull { it.name.contains(kw, ignoreCase = true) }?.let { return it }
+            val word = Regex("(?<![\\p{L}\\p{N}])${Regex.escape(kw)}(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+            available.firstOrNull { word.containsMatchIn(it.name) }?.let { return it }
         }
         return null
     }

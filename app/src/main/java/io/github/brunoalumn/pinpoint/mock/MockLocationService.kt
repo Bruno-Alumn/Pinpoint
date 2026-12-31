@@ -588,7 +588,7 @@ class MockLocationService : Service() {
                         }
                         s.mode == MoveMode.LINGER && s.lingerRadiusM != null -> {
                             add(Format.radius(s.lingerRadiusM, units))
-                            if (s.lingerReturning) add("returning")
+                            if (s.lingerReturning) add("walking back")
                             if (s.speedMps > 0) add(Format.speed(s.speedMps * 3.6, units))
                         }
                         cruising -> {

@@ -309,7 +309,7 @@ object PinpointWidget {
         minHeightDp: Int,
         fontScale: Float = 1f,
     ): RemoteViews {
-        val mode = WidgetState.layoutMode(minWidthDp, minHeightDp)
+        val mode = WidgetState.layoutMode(minWidthDp, minHeightDp, fontScale)
         val layoutRes = when (mode) {
             WidgetLayoutMode.COMPACT -> R.layout.widget_pinpoint_compact
             WidgetLayoutMode.MEDIUM -> R.layout.widget_pinpoint_medium
@@ -419,15 +419,15 @@ object PinpointWidget {
         }
 
         if (mode != WidgetLayoutMode.COMPACT) {
-            bindRouteProgress(views, snapshot)
-            bindFavorites(context, views, snapshot, mode, minWidthDp, minHeightDp, chrome.showFavoriteTags, openPending)
+            bindRouteProgress(views, snapshot, WidgetState.roomForProgress(mode, minHeightDp, fontScale))
+            bindFavorites(context, views, snapshot, mode, minWidthDp, chrome.showFavoriteTags, openPending)
         }
 
         return views
     }
 
-    private fun bindRouteProgress(views: RemoteViews, snapshot: WidgetSnapshot) {
-        val progress = snapshot.routeProgress
+    private fun bindRouteProgress(views: RemoteViews, snapshot: WidgetSnapshot, fits: Boolean) {
+        val progress = snapshot.routeProgress.takeIf { fits }
         if (progress == null) {
             views.setViewVisibility(R.id.widget_progress_active, View.GONE)
             views.setViewVisibility(R.id.widget_progress_paused, View.GONE)
@@ -446,11 +446,10 @@ object PinpointWidget {
         snapshot: WidgetSnapshot,
         mode: WidgetLayoutMode,
         minWidthDp: Int,
-        minHeightDp: Int,
         showFavoriteTags: Boolean,
         openPending: PendingIntent,
     ) {
-        val slots = WidgetState.visibleFavoriteCount(minWidthDp, minHeightDp)
+        val slots = WidgetState.visibleFavoriteCount(minWidthDp, mode)
         val visibleFavs = snapshot.favorites.take(slots)
         if (visibleFavs.isEmpty()) {
             views.setViewVisibility(R.id.widget_favorites_row, View.GONE)

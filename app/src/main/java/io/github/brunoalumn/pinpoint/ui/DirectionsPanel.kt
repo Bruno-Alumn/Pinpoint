@@ -405,7 +405,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 if (vm.directionsMode == DirectionsMode.TRANSIT) {
                     Message(
                         "No public transport found",
-                        if (stopCount > 0) "No timetable connects all stops right now" else "It may not run now, or walking may be quicker",
+                        if (stopCount > 0) "No timetable connects all stops right now" else "It may not run at this time or between these places",
                         Icons.Rounded.DirectionsBus,
                         MaterialTheme.extra.paused,
                         live = true,

@@ -156,4 +156,16 @@ class RouteProfileTest {
         assertEquals(0f, RouteProfileBuilder.chartFractionForLap(Float.NaN, LoopMode.ONCE, 1000.0, 1000.0), 0.001f)
         assertEquals(0f, RouteProfileBuilder.lapFractionFromChart(Float.NaN, Float.NaN, LoopMode.PING_PONG, 1000.0, 2000.0), 0.001f)
     }
+
+    @Test
+    fun `small errors of a recorded track are not counted as climb`() {
+        val flat = List(3600) { 50.0 + if (it % 2 == 0) 0.6 else -0.6 }
+        assertEquals(0.0 to 0.0, RouteProfileBuilder.climb(flat))
+        // A noisy hill of 100 m, up and down again.
+        val hill = List(2001) { (100.0 - kotlin.math.abs(it - 1000) / 10.0) + if (it % 2 == 0) 0.5 else -0.5 }
+        val (up, down) = RouteProfileBuilder.climb(hill)
+        assertEquals(100.0, up, 2.0)
+        assertEquals(100.0, down, 2.0)
+        assertEquals(0.0 to 0.0, RouteProfileBuilder.climb(emptyList()))
+    }
 }

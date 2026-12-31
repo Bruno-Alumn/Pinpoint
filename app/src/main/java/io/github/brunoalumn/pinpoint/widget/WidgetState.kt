@@ -99,6 +99,8 @@ object WidgetState {
     private const val ACTIVE_MATCH_RADIUS_M = 30.0
     private const val PROGRESS_STEP_PCT = 2
     private const val REMAINING_BUCKET_M = 100.0
+    /** The bar and the space above it. */
+    private const val PROGRESS_DP = 12
     private val MULTI_SPACE = Regex("\\s+")
 
     fun resolveSizeDp(
@@ -123,13 +125,26 @@ object WidgetState {
         return width to height
     }
 
-    fun layoutMode(minWidthDp: Int, minHeightDp: Int): WidgetLayoutMode = when {
-        minHeightDp < 105 || minWidthDp < 180 -> WidgetLayoutMode.COMPACT
-        minHeightDp < 165 -> WidgetLayoutMode.MEDIUM
+    /** The layout with the most rows that still fit. The heights are those of the layout files. */
+    fun layoutMode(minWidthDp: Int, minHeightDp: Int, fontScale: Float = 1f): WidgetLayoutMode = when {
+        minHeightDp < mediumHeight(fontScale) || minWidthDp < 180 -> WidgetLayoutMode.COMPACT
+        minHeightDp < tallHeight(fontScale) -> WidgetLayoutMode.MEDIUM
         else -> WidgetLayoutMode.TALL
     }
 
-    fun visibleFavoriteCount(minWidthDp: Int, minHeightDp: Int): Int = when (layoutMode(minWidthDp, minHeightDp)) {
+    /** Whether a route's bar fits too. Without it, the favorites stay whole and the text still says how far along it is. */
+    fun roomForProgress(mode: WidgetLayoutMode, minHeightDp: Int, fontScale: Float = 1f): Boolean = when (mode) {
+        WidgetLayoutMode.COMPACT -> false
+        WidgetLayoutMode.MEDIUM -> minHeightDp >= mediumHeight(fontScale) + PROGRESS_DP
+        WidgetLayoutMode.TALL -> minHeightDp >= tallHeight(fontScale) + PROGRESS_DP
+    }
+
+    private fun mediumHeight(fontScale: Float) = 114 + 40 * (scaleOf(fontScale) - 1f)
+    private fun tallHeight(fontScale: Float) = 190 + 95 * (scaleOf(fontScale) - 1f)
+
+    private fun scaleOf(fontScale: Float) = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2f) else 1f
+
+    fun visibleFavoriteCount(minWidthDp: Int, mode: WidgetLayoutMode): Int = when (mode) {
         WidgetLayoutMode.COMPACT -> 0
         WidgetLayoutMode.MEDIUM -> if (minWidthDp >= 290) 3 else 2
         WidgetLayoutMode.TALL -> MAX_FAVORITES
@@ -141,7 +156,7 @@ object WidgetState {
      * and "Teleport" pill label.
      */
     fun headerChrome(widthDp: Int, fontScale: Float = 1f): WidgetHeaderChrome {
-        val scale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2f) else 1f
+        val scale = scaleOf(fontScale)
         val effectiveWidthDp = (widthDp / scale).roundToInt()
         val showTags = scale < 1.4f
         return when {
@@ -451,8 +466,8 @@ object WidgetState {
             MoveMode.LINGER -> {
                 val radiusText = state.lingerRadiusM?.let { Format.radius(it, units) }
                 when {
-                    state.lingerReturning && radiusText != null -> "Returning to zone · $radiusText"
-                    state.lingerReturning -> "Returning to zone"
+                    state.lingerReturning && radiusText != null -> "Walking back · $radiusText"
+                    state.lingerReturning -> "Walking back"
                     radiusText != null -> "${state.modeLabel} · $radiusText"
                     else -> state.modeLabel
                 }
@@ -497,8 +512,8 @@ object WidgetState {
             MoveMode.LINGER -> {
                 val radiusText = state.lingerRadiusM?.let { Format.radius(it, units) }
                 when {
-                    state.lingerReturning && radiusText != null -> "Returning · $radiusText"
-                    state.lingerReturning -> "Returning"
+                    state.lingerReturning && radiusText != null -> "Walking back · $radiusText"
+                    state.lingerReturning -> "Walking back"
                     radiusText != null -> "Area · $radiusText"
                     else -> fallback
                 }
