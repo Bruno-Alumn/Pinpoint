@@ -4,7 +4,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.CameraPosition
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Runnable
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -97,5 +102,30 @@ class MapStateTest {
         state.insets(top = 100f, bottom = 100f, left = 450f)
         val wideBounds = state.visibleBounds()!!
         assertTrue((wideBounds.rightX - wideBounds.leftX) < (phoneBounds.rightX - phoneBounds.leftX))
+    }
+
+    @Test
+    fun beingSentOrDraggedElsewhereIsNoticed() {
+        val state = MapState(CameraPosition(madrid, 10.0))
+        val before = state.trips
+        state.flyTo(madrid, 12.0)
+        val sent = state.trips
+        assertTrue(sent > before)
+        state.dragged()
+        assertTrue(state.trips > sent)
+    }
+
+    @Test
+    fun aDragStopsAFlightThatSetOffUnderTheFinger() {
+        val state = MapState(CameraPosition(madrid, 10.0))
+        state.layout(IntSize(1080, 1200), density = 3f)
+        // Flights are started but never get a frame.
+        state.attach(CoroutineScope(object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = Unit
+        }))
+        state.flyTo(paris, 15.0)
+        assertTrue(state.animating)
+        state.dragged()
+        assertFalse(state.animating)
     }
 }

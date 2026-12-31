@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -160,6 +161,9 @@ fun PinpointUi(
 
         // On unfolded foldables & tablets, Search/Library/Routines/Settings dock on the left rail
         // as a single matte-ceramic floating card so the live interactive map remains visible on the right.
+        val editor = rememberSaveableStateHolder()
+        val editing = vm.screen == Screen.ROUTINE || vm.picking?.back == Screen.ROUTINE
+        LaunchedEffect(editing) { if (!editing) editor.removeState(Screen.ROUTINE) }
         for (screen in listOf(Screen.LIBRARY, Screen.ROUTINE, Screen.SEARCH, Screen.SETTINGS)) {
             AnimatedVisibility(
                 vm.screen == screen,
@@ -172,7 +176,8 @@ fun PinpointUi(
                         when (screen) {
                             Screen.SEARCH -> SearchScreen(vm)
                             Screen.LIBRARY -> LibraryScreen(vm, settings.units)
-                            Screen.ROUTINE -> RoutineScreen(vm, settings.units)
+                            // Kept while a place is being picked, but not for the next routine.
+                            Screen.ROUTINE -> editor.SaveableStateProvider(Screen.ROUTINE) { RoutineScreen(vm, settings.units) }
                             else -> SettingsScreen(vm, settings)
                         }
                     }
@@ -263,7 +268,7 @@ private fun FavoriteEditorHost(vm: MainViewModel) {
             suggestedTags = suggested,
             onDismiss = { vm.editingFavoriteId = null },
         ) { name, at, tags ->
-            vm.store.updateFavorite(editingFavorite.id, name, at, tags)
+            vm.editFavorite(editingFavorite.id, name, at, tags)
         }
     }
 }

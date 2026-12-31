@@ -2,6 +2,19 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.13
+
+Pinpoint stays where you left it: the open pin, the way it found, the map and the routine you are editing.
+
+### Reliability
+- **Favorites**: editing the favorite that is open on the map updates its pin right away. Teleport used to go to the old coordinates.
+- **Routes along roads**: switching between Once and Both ways while the way is being looked up no longer leaves you with straight lines.
+- **My location**: the map no longer jumps back to you if you moved it while waiting for a fix.
+- **Long imported tracks**: dragging the speed slider takes less memory and work.
+
+### Design
+- **Routine editor**: after choosing a place you return to the step you added or changed, instead of the first one.
+
 ## 1.15.12
 
 Saved routes are safe from new drawings, pausing a routine holds, and large text fits a foldable's side panel.

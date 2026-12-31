@@ -100,6 +100,17 @@ private val Travel.icon: ImageVector
         Travel.CYCLE -> Icons.AutoMirrored.Rounded.DirectionsBike
     }
 
+/** Which step to show opened after [steps] changed: one just added, else the next that still lacks a place, else [current]. */
+internal fun expandedStep(steps: List<Step>, current: Int?, countBefore: Int, missingBefore: Int): Int? {
+    val firstMissing = steps.indexOfFirst { !it.hasTarget }
+    return when {
+        steps.size > countBefore -> if (countBefore == 0 && steps.size > 1) firstMissing.coerceAtLeast(0) else steps.lastIndex
+        steps.size == countBefore && firstMissing >= 0 && steps.count { !it.hasTarget } < missingBefore -> firstMissing
+        current != null && current > steps.lastIndex -> steps.lastIndex.takeIf { it >= 0 }
+        else -> current
+    }
+}
+
 @Composable
 fun RoutineScreen(vm: MainViewModel, units: Units) {
     val routine = vm.routine ?: return
@@ -115,22 +126,13 @@ fun RoutineScreen(vm: MainViewModel, units: Units) {
             },
         )
     }
-    var previousStepCount by remember(routine.id) { mutableIntStateOf(routine.steps.size) }
-    LaunchedEffect(routine.steps.size) {
-        if (routine.steps.size > previousStepCount) {
-            val firstMissing = routine.steps.indexOfFirst { !it.hasTarget }
-            expandedIndex = if (previousStepCount == 0 && routine.steps.size > 1) {
-                firstMissing.takeIf { it >= 0 } ?: 0
-            } else {
-                routine.steps.lastIndex
-            }
-        } else {
-            val current = expandedIndex
-            if (current != null && current >= routine.steps.size) {
-                expandedIndex = routine.steps.lastIndex.takeIf { it >= 0 }
-            }
-        }
-        previousStepCount = routine.steps.size
+    // Picking a place leaves this screen, so what was there before has to outlast that.
+    var countBefore by rememberSaveable(routine.id) { mutableIntStateOf(routine.steps.size) }
+    var missingBefore by rememberSaveable(routine.id) { mutableIntStateOf(routine.missingStepCount) }
+    LaunchedEffect(routine.steps.size, routine.missingStepCount) {
+        expandedIndex = expandedStep(routine.steps, expandedIndex, countBefore, missingBefore)
+        countBefore = routine.steps.size
+        missingBefore = routine.missingStepCount
     }
 
     val inRail = LocalInSideRail.current

@@ -161,7 +161,10 @@ internal fun resolveDirectionsEnds(
 }
 
 @Immutable
-data class Pin(val at: LatLng, val name: String? = null, val favoriteId: String? = null)
+data class Pin(val at: LatLng, val name: String? = null, val favoriteId: String? = null) {
+    /** The pin once [place] was edited, which it goes along with if it stands for it. */
+    fun following(place: Place): Pin = if (favoriteId == place.id) Pin(place.at, place.name, place.id) else this
+}
 
 /** A route being drawn. */
 @Immutable
@@ -223,9 +226,18 @@ private fun straightPath(d: RouteDraft): List<RoutePoint> =
 internal fun lacksWay(d: RouteDraft): Boolean =
     d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
 
+/** Whether both lines run through the same points, whatever those are called. A long track is not copied, as this is asked while dragging a slider. */
+internal fun samePlaces(a: List<RoutePoint>, b: List<RoutePoint>): Boolean =
+    a === b || a.size == b.size && a.indices.all { a[it].lat == b[it].lat && a[it].lng == b[it].lng }
+
+/** Whether the way looked up for [asked] is still the one [now] needs. Going there and back takes the same way as going once. */
+internal fun stillAnswers(asked: RouteDraft, now: RouteDraft): Boolean =
+    now.stops == asked.stops && now.track == asked.track && now.snap == asked.snap &&
+        (now.loop == LoopMode.LOOP) == (asked.loop == LoopMode.LOOP)
+
 /** Whether both would be planned alike: between the same stops, along the same kind of roads. */
 private fun sameWay(a: RouteDraft, b: RouteDraft): Boolean =
-    a.track.isEmpty() && b.track.isEmpty() && a.stops.map { it.latLng } == b.stops.map { it.latLng } &&
+    a.track.isEmpty() && b.track.isEmpty() && samePlaces(a.stops, b.stops) &&
         a.snap == b.snap && (!a.snap || a.profile == b.profile) && (a.loop == LoopMode.LOOP) == (b.loop == LoopMode.LOOP)
 
 /** Without its last point it is a new drawing, which must not be saved over the route it came from. */
@@ -233,7 +245,7 @@ internal fun RouteDraft.orBlank(): RouteDraft = if (isEmpty) copy(id = "", name 
 
 /** Whether [route] is this drawing under way, rather than one that a routine set off on. */
 internal fun RouteDraft.isPlayedAs(route: SavedRoute): Boolean =
-    stops.map { it.latLng } == route.stops.map { it.latLng } && track.map { it.latLng } == route.track.map { it.latLng }
+    samePlaces(stops, route.stops) && samePlaces(track, route.track)
 
 /** Whether it is too large for saved instance state, and has to go to a file. */
 internal fun needsFile(d: RouteDraft): Boolean = d.track.isNotEmpty() || d.stops.size > UiStateBundle.MAX_SAVED_DRAFT_STOPS
@@ -952,6 +964,17 @@ class MainViewModel(
         }
     }
 
+    /** Changes a favorite, along with the pin that shows it. */
+    fun editFavorite(id: String, name: String, at: LatLng, tags: List<String>) {
+        store.updateFavorite(id, name, at, tags)
+        val edited = store.library.value.favorites.firstOrNull { it.id == id } ?: return
+        if (pin?.favoriteId != id) return
+        // A name still being looked up is no longer wanted.
+        nameJob?.cancel()
+        pin = pin?.following(edited)
+        persistSavedState()
+    }
+
     fun removeFavorite(id: String) {
         val removed = store.removeFavoriteForUndo(id) ?: return
         say("Removed ${removed.item.name}", "Undo") { store.restoreFavorite(removed.item, removed.index) }
@@ -960,6 +983,7 @@ class MainViewModel(
     // Following and finding
 
     fun onMapMoved() {
+        map.dragged()
         homing = false
         following = false
     }
@@ -1009,6 +1033,7 @@ class MainViewModel(
         real.start()
         val recent = real.fix.value
         if (recent != null) centerOnReal()
+        val trips = map.trips
         val provider = when {
             Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in providers -> LocationManager.FUSED_PROVIDER
             LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
@@ -1035,7 +1060,7 @@ class MainViewModel(
                 locateCancel = null
                 locating = false
             }
-            if (fix != null && !LocationCompat.isMock(fix)) showMe(fix) else if (recent == null) say("No location fix yet. Try again outdoors.")
+            if (fix != null && !LocationCompat.isMock(fix)) showMe(fix, stay = map.trips != trips) else if (recent == null) say("No location fix yet. Try again outdoors.")
         }
     }
 
@@ -1060,9 +1085,10 @@ class MainViewModel(
         }
     }
 
-    private fun showMe(l: Location) {
+    /** With [stay], the map was moved elsewhere while waiting and is left there. */
+    private fun showMe(l: Location, stay: Boolean) {
         real.take(l)
-        map.flyTo(LatLng(l.latitude, l.longitude), map.zoom.coerceAtLeast(15.0))
+        if (!stay) map.flyTo(LatLng(l.latitude, l.longitude), map.zoom.coerceAtLeast(15.0))
     }
 
     // Joystick
@@ -1360,7 +1386,7 @@ class MainViewModel(
                 val planned = graph.planner.plan(legs, d.profile, snap = true)
                 if (planGen != gen) return@launch
                 val cur = draft
-                if (cur.stops == d.stops && cur.track == d.track && cur.loop == d.loop && cur.snap == d.snap) {
+                if (stillAnswers(d, cur)) {
                     draft = cur.copy(path = cur.track + planned.points.drop(skip), snapped = planned.snapped)
                     if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
                 }
@@ -2804,7 +2830,7 @@ internal fun reconcileMapFavoriteTag(favorites: List<Place>, activeTag: String?)
 /** Whether [draft] holds something drawn or changed by hand that is neither in [saved] nor how it was [opened]. */
 internal fun isUnsaved(draft: RouteDraft, saved: List<SavedRoute>, opened: RouteDraft?): Boolean {
     fun same(stops: List<RoutePoint>, track: List<RoutePoint>) =
-        stops.map { it.latLng } == draft.stops.map { it.latLng } && track.map { it.latLng } == draft.track.map { it.latLng }
+        samePlaces(stops, draft.stops) && samePlaces(track, draft.track)
     return !draft.isEmpty && !(opened != null && same(opened.stops, opened.track)) &&
         saved.none { it.id == draft.id && same(it.stops, it.track) }
 }

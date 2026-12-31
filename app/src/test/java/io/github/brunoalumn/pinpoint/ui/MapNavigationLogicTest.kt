@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import io.github.brunoalumn.pinpoint.auto.Step
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.pinpoint.auto.Routine
@@ -690,5 +691,58 @@ class MapNavigationLogicTest {
         assertTrue(draft.isPlayedAs(draft.toRoute("Mine")))
         assertTrue("its speed was changed on the way", draft.isPlayedAs(draft.toRoute("Mine").copy(speedKmh = 60.0)))
         assertFalse(draft.isPlayedAs(SavedRoute("", "To work", track = listOf(a, b), path = listOf(a, b))))
+    }
+
+    @Test
+    fun linesAreComparedByPlaceOnly() {
+        val a = LatLng(40.0, -3.0).toRoutePoint()
+        val b = LatLng(40.1, -3.0).toRoutePoint()
+        val line = listOf(a, b)
+        assertTrue(samePlaces(line, line))
+        assertTrue(samePlaces(emptyList(), emptyList()))
+        assertTrue("names and heights do not matter", samePlaces(line, listOf(a.copy(name = "Home", ele = 5.0), b)))
+        assertFalse(samePlaces(line, listOf(b, a)))
+        assertFalse(samePlaces(line, listOf(a)))
+        assertFalse(samePlaces(line, listOf(a, b, a)))
+        assertFalse(samePlaces(line, listOf(a, b.copy(lng = -3.1))))
+    }
+
+    @Test
+    fun aPinGoesAlongWithTheFavoriteItShows() {
+        val old = LatLng(40.0, -3.0)
+        val home = Place("f1", "Home", LatLng(40.1, -3.1))
+        assertEquals(Pin(home.at, "Home", "f1"), Pin(old, "Some street 5", "f1").following(home))
+        val other = Pin(old, "Some street 5", "f2")
+        assertEquals(other, other.following(home))
+        assertEquals(Pin(old), Pin(old).following(home))
+    }
+
+    @Test
+    fun aWayBeingLookedUpServesThereAndBackToo() {
+        val a = LatLng(40.0, -3.0).toRoutePoint()
+        val b = LatLng(40.1, -3.0).toRoutePoint()
+        val asked = RouteDraft(stops = listOf(a, b), loop = LoopMode.ONCE)
+        assertTrue(stillAnswers(asked, asked.copy(loop = LoopMode.PING_PONG)))
+        assertTrue(stillAnswers(asked.copy(loop = LoopMode.PING_PONG), asked))
+        assertTrue(stillAnswers(asked, asked.copy(linger = true)))
+        assertFalse("the way back is missing", stillAnswers(asked, asked.copy(loop = LoopMode.LOOP)))
+        assertFalse(stillAnswers(asked, asked.copy(snap = false)))
+        assertFalse(stillAnswers(asked, asked.copy(stops = listOf(b, a))))
+    }
+
+    @Test
+    fun theStepJustChangedStaysOpen() {
+        val done = Step(Place("", "Home", LatLng(40.0, -3.0)))
+        val missing = Step()
+        assertEquals("one was added", 5, expandedStep(List(6) { done }, 4, countBefore = 5, missingBefore = 0))
+        assertEquals("another place for the fifth", 4, expandedStep(List(5) { done }, 4, countBefore = 5, missingBefore = 0))
+        assertEquals("on to the next without a place", 2, expandedStep(listOf(done, done, missing), 1, countBefore = 3, missingBefore = 2))
+        assertEquals("nothing was picked", 0, expandedStep(listOf(done, done, missing), 0, countBefore = 3, missingBefore = 1))
+        assertEquals("a template", 1, expandedStep(listOf(done, missing, missing), null, countBefore = 0, missingBefore = 0))
+        assertEquals("all of a template found", 0, expandedStep(listOf(done, done), null, countBefore = 0, missingBefore = 0))
+        assertEquals("the first place", 0, expandedStep(listOf(done), null, countBefore = 0, missingBefore = 0))
+        assertEquals("the last was removed", 1, expandedStep(listOf(done, done), 2, countBefore = 3, missingBefore = 0))
+        assertNull(expandedStep(emptyList(), 0, countBefore = 1, missingBefore = 0))
+        assertNull("all closed", expandedStep(listOf(done, done), null, countBefore = 2, missingBefore = 0))
     }
 }

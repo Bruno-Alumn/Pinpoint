@@ -169,8 +169,19 @@ class MapState(initial: CameraPosition) {
         animation = null
     }
 
+    /** Goes up whenever the map is sent or dragged somewhere, so whoever has to wait can tell if it is still wanted. */
+    var trips = 0
+        private set
+
+    /** A finger has begun to move the map. It wins over a flight that set off after it came down. */
+    fun dragged() {
+        trips++
+        stopAnimation()
+    }
+
     fun flyTo(p: LatLng, targetZoom: Double = zoom) {
         if (!p.lat.isFinite() || !p.lng.isFinite() || !targetZoom.isFinite()) return
+        trips++
         val scope = scope ?: return jumpTo(p, targetZoom)
         if (size.width <= 0 || size.height <= 0) return jumpTo(p, targetZoom)
         stopAnimation()
