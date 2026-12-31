@@ -480,7 +480,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
     }
 
     library.routes.firstOrNull { it.id == renamingId }?.let { route ->
-        NameDialog("Rename route", route.name, { renamingId = null }) { name, _ -> vm.store.renameRoute(route.id, name) }
+        NameDialog("Rename route", route.name, { renamingId = null }) { name, _ -> vm.renameRoute(route.id, name) }
     }
     library.routines.firstOrNull { it.id == previewingId }?.let { r ->
         RoutinePreviewSheet(

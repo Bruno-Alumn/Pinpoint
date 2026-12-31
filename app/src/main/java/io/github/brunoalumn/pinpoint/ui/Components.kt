@@ -87,6 +87,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.layout.onSizeChanged
@@ -99,11 +100,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
@@ -370,7 +374,6 @@ fun LiveSessionPill(
     }
 }
 
-/** Pill toggle, filter, quick-pick, or tab chip shared across Library, Routine, Directions and Search. */
 /** Scrolls the row around a chip along to it once it is [selected], as with large text not all of them fit. */
 @Composable
 fun Modifier.revealed(selected: Boolean): Modifier {
@@ -386,6 +389,44 @@ fun Modifier.revealed(selected: Boolean): Modifier {
     return bringIntoViewRequester(requester).onSizeChanged { size = it }
 }
 
+/** Equally wide children side by side, or below each other when one would be cut off, as with large text in a narrow pane. */
+@Composable
+fun EvenRow(modifier: Modifier = Modifier, spacing: Dp = 8.dp, content: @Composable () -> Unit) = Layout(content, modifier) { items, constraints ->
+    val gap = spacing.roundToPx()
+    val count = items.size.coerceAtLeast(1)
+    val needs = items.map { it.maxIntrinsicWidth(Constraints.Infinity) }
+    // Without a limit, as in a row that scrolls, it is as wide as it needs to be.
+    val total = if (constraints.hasBoundedWidth) constraints.maxWidth else (needs.maxOrNull() ?: 0) * count + gap * (count - 1)
+    val each = evenWidth(total, gap, needs)
+    val stacked = each == null
+    val width = each ?: total
+    val placed = items.map { it.measure(Constraints.fixedWidth(width)) }
+    val height = if (stacked) placed.sumOf { it.height } + gap * (count - 1) else placed.maxOfOrNull { it.height } ?: 0
+    layout(total, constraints.constrainHeight(height)) {
+        var at = 0
+        for (item in placed) {
+            if (stacked) item.placeRelative(0, at) else item.placeRelative(at, 0)
+            at += gap + if (stacked) item.height else width
+        }
+    }
+}
+
+/** How wide each of the children gets next to each other, or null if one of them [needs] more. */
+internal fun evenWidth(available: Int, gap: Int, needs: List<Int>): Int? {
+    val count = needs.size.coerceAtLeast(1)
+    val each = (available - gap * (count - 1)) / count
+    return each.takeIf { needs.all { it <= each } }
+}
+
+/** The first of [texts], from long to short, that fits on one line. */
+@Composable
+fun FittingText(texts: List<String>, modifier: Modifier = Modifier, color: Color, style: TextStyle) = BoxWithConstraints(modifier) {
+    val measurer = rememberTextMeasurer()
+    val fitting = texts.firstOrNull { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= constraints.maxWidth }
+    Text(fitting ?: texts.last(), color = color, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** Pill toggle, filter, quick-pick, or tab chip shared across Library, Routine, Directions and Search. */
 @Composable
 fun PinpointChip(
     label: String,

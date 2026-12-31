@@ -228,6 +228,13 @@ private fun sameWay(a: RouteDraft, b: RouteDraft): Boolean =
     a.track.isEmpty() && b.track.isEmpty() && a.stops.map { it.latLng } == b.stops.map { it.latLng } &&
         a.snap == b.snap && (!a.snap || a.profile == b.profile) && (a.loop == LoopMode.LOOP) == (b.loop == LoopMode.LOOP)
 
+/** Without its last point it is a new drawing, which must not be saved over the route it came from. */
+internal fun RouteDraft.orBlank(): RouteDraft = if (isEmpty) copy(id = "", name = null, suggested = null) else this
+
+/** Whether [route] is this drawing under way, rather than one that a routine set off on. */
+internal fun RouteDraft.isPlayedAs(route: SavedRoute): Boolean =
+    stops.map { it.latLng } == route.stops.map { it.latLng } && track.map { it.latLng } == route.track.map { it.latLng }
+
 /** Whether it is too large for saved instance state, and has to go to a file. */
 internal fun needsFile(d: RouteDraft): Boolean = d.track.isNotEmpty() || d.stops.size > UiStateBundle.MAX_SAVED_DRAFT_STOPS
 
@@ -1184,14 +1191,28 @@ class MainViewModel(
         if (!newer.isEmpty) say("Earlier route is back", "Undo") { bringBack(newer) }
     }
 
+    /** What is set while a routine is on its way is about that way, not about something drawn earlier. */
+    private fun playsDraft(): Boolean {
+        val route = session.state.value.route?.route ?: return true
+        return runner.status.value == null && (draft.isEmpty || draft.isPlayedAs(route))
+    }
+
     fun setLingerOnArrival(on: Boolean) {
         if (routeActive) session.setLingerOnArrival(on)
+        if (!playsDraft()) return
+        draft = draft.copy(linger = on)
+        persistSavedState()
+    }
+
+    /** For the suggestion about to be used. Whatever is under way meanwhile keeps its own setting. */
+    fun setLingerAfterDirections(on: Boolean) {
         draft = draft.copy(linger = on)
         persistSavedState()
     }
 
     fun setRealistic(on: Boolean) {
         if (routeActive) session.setRealistic(on)
+        if (!playsDraft()) return
         draft = draft.copy(realistic = on)
         persistSavedState()
     }
@@ -1199,7 +1220,9 @@ class MainViewModel(
     fun setSnap(on: Boolean) = editDraft { it.copy(snap = on) }
 
     fun setLoop(loop: LoopMode) {
+        val own = playsDraft()
         if (routeActive) session.setLoop(loop)
+        if (!own) return
         val before = draft
         val needsPlan = (loop == LoopMode.LOOP) != (before.loop == LoopMode.LOOP)
         draft = draft.copy(loop = loop)
@@ -1209,6 +1232,7 @@ class MainViewModel(
 
     fun setSpeed(kmh: Double) {
         if (routeActive) session.setRouteSpeed(kmh)
+        if (!playsDraft()) return
         val before = draft
         draft = before.copy(speedKmh = kmh)
         persistSavedState()
@@ -1308,7 +1332,7 @@ class MainViewModel(
     }
 
     private fun editDraft(change: (RouteDraft) -> RouteDraft) {
-        draft = change(draft)
+        draft = change(draft).orBlank()
         persistSavedState()
         replan()
     }
@@ -1405,6 +1429,13 @@ class MainViewModel(
         }
         val text = notice ?: if (play && !playing) NO_ACCESS else if (ended && !lost) ending else null
         if (lost) say(text ?: "Your earlier route was replaced", "Undo") { bringBack(before) } else if (text != null) say(text)
+    }
+
+    fun renameRoute(id: String, name: String) {
+        store.renameRoute(id, name)
+        // An open route is saved again under the name it has now.
+        if (draft.id == id) store.library.value.routes.firstOrNull { it.id == id }?.let { draft = draft.copy(name = it.name) }
+        persistSavedState()
     }
 
     fun removeRoute(id: String) {

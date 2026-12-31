@@ -668,4 +668,27 @@ class MapNavigationLogicTest {
         assertFalse(needsFile(RouteDraft(stops = many.drop(1))))
         assertTrue(needsFile(RouteDraft(track = many.take(2))))
     }
+
+    @Test
+    fun emptiedDraftForgetsTheRouteItCameFrom() {
+        val stop = LatLng(40.0, -3.0).toRoutePoint()
+        val open = RouteDraft(id = "r", name = "Commute", stops = listOf(stop), loop = LoopMode.LOOP, speedKmh = 20.0)
+        assertEquals("r", open.orBlank().id)
+        assertEquals("Commute", RouteDraft(id = "r", name = "Commute", track = listOf(stop, stop)).orBlank().name)
+        val emptied = open.copy(stops = emptyList()).orBlank()
+        assertEquals("", emptied.id)
+        assertNull(emptied.name)
+        assertEquals("what was set stays", LoopMode.LOOP, emptied.loop)
+        assertEquals(20.0, emptied.speedKmh, 0.0)
+    }
+
+    @Test
+    fun aDrawingIsToldFromARouteOfARoutine() {
+        val a = LatLng(40.0, -3.0).toRoutePoint()
+        val b = LatLng(40.1, -3.0).toRoutePoint()
+        val draft = RouteDraft(stops = listOf(a, b), path = listOf(a, b))
+        assertTrue(draft.isPlayedAs(draft.toRoute("Mine")))
+        assertTrue("its speed was changed on the way", draft.isPlayedAs(draft.toRoute("Mine").copy(speedKmh = 60.0)))
+        assertFalse(draft.isPlayedAs(SavedRoute("", "To work", track = listOf(a, b), path = listOf(a, b))))
+    }
 }

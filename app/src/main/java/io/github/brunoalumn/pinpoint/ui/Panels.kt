@@ -254,12 +254,9 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                 modifier = Modifier.padding(top = 10.dp),
             )
         }
-        Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PinpointChip("Directions", false, vm::openDirections, Modifier.weight(1f), Icons.Rounded.Directions)
-            PinpointChip("Draw route", false, { vm.choose(PanelTab.ROUTE) }, Modifier.weight(1f), Icons.Rounded.Route)
+        EvenRow(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+            PinpointChip("Directions", false, vm::openDirections, icon = Icons.Rounded.Directions)
+            PinpointChip("Draw route", false, { vm.choose(PanelTab.ROUTE) }, icon = Icons.Rounded.Route)
         }
         return
     }

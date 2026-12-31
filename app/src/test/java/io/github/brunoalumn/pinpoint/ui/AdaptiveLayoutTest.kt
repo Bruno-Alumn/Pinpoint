@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import org.junit.Assert.assertNull
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -182,5 +183,13 @@ class AdaptiveLayoutTest {
                 fold = FoldPosture.Flat,
             ),
         )
+    }
+
+    @Test
+    fun buttonsStandSideBySideOnlyWhileEachOfThemFits() {
+        assertEquals(96, evenWidth(available = 200, gap = 8, needs = listOf(90, 96)))
+        assertNull("the wider one would be cut off", evenWidth(available = 200, gap = 8, needs = listOf(40, 97)))
+        assertEquals(200, evenWidth(available = 200, gap = 8, needs = listOf(200)))
+        assertEquals(200, evenWidth(available = 200, gap = 8, needs = emptyList()))
     }
 }

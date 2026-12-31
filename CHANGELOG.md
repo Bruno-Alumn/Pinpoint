@@ -2,6 +2,20 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.12
+
+Saved routes are safe from new drawings, pausing a routine holds, and large text fits a foldable's side panel.
+
+### Reliability
+- **Saved routes**: removing every stop of an open route and drawing another one no longer saves over the first.
+- **Pausing a routine** while it looks up the way now holds it until you resume. It used to set off anyway.
+- **Speed and options during a routine** apply to that journey only, not to a route you had drawn before.
+- **Renaming a route** that is open on the map sticks when you save it again.
+- **Joystick**: a routine started from another app right after locking the joystick is no longer cancelled.
+
+### Design
+- **Large text**: Directions and Draw route stand below each other where they do not fit side by side, and the search hint is shortened instead of cut off.
+
 ## 1.15.11
 
 Routines, routes and altitude keep going when you are offline or only take a look, and large text is cut off less.

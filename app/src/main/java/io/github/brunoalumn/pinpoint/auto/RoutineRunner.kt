@@ -209,17 +209,22 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             // A saved routine starts at its first place, whatever that step was before the steps were rearranged.
             else if (index == 0 && routine.id.isNotEmpty()) step = step.copy(by = Travel.TELEPORT)
             if (deadline == null) {
+                var skippedAhead = false
                 // Looking up the way can take a while, and being cut off meanwhile must not lose the routine.
                 stage.remember(RoutineRun(routine, index, null, lap, stage.state.value.position))
                 if (plan == null) {
+                    val waiting = stage.state.value.run == RunState.PAUSED
+                    val skips = skipSignal.value
                     plan = plan(step, before, stage.now())
+                    // Pausing meanwhile gives the real location back, which setting off now would undo.
+                    if (!waiting && stage.state.value.run == RunState.PAUSED) skippedAhead = holdWhilePaused(skips)
                     val found = plan
                     val kept = spare
                     if (found != null && kept != null && kept.quality < found.quality) plan = kept
                 }
                 // Buses do not leave early. Whoever is in a hurry can skip this wait too.
                 val departs = plan?.departs
-                if (departs != null && departs > stage.now()) {
+                if (!skippedAhead && departs != null && departs > stage.now()) {
                     stage.remember(RoutineRun(routine, index, null, lap, stage.state.value.position))
                     show(routine, index, "Leaving for ${step.name} at ${clock(departs)}", staying = true)
                     val waiting = { _: Long -> show(routine, index, "Leaving for ${step.name} at ${clock(departs)}", staying = true) }
@@ -376,6 +381,12 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         return null
     }
 
+    /** Returns once the pause is over, or true if [skip] was used since there were [skips] of them. */
+    private suspend fun holdWhilePaused(skips: Long): Boolean {
+        combine(stage.state, skipSignal) { s, now -> s.run != RunState.PAUSED || now != skips }.first { it }
+        return skipSignal.value != skips
+    }
+
     /** True if the wait was cut short by [skip]. */
     private suspend fun waitUntil(
         initialTarget: Long,
@@ -483,7 +494,7 @@ internal fun routineDetail(status: String, title: String): String? = when (statu
 
 /** Tells steering by hand from a joystick that was only opened. Steering that was going on [since] the start is being left behind. */
 internal class Steering(since: MockState) {
-    private val leftBehind = since.mode == MoveMode.JOYSTICK && since.speedMps != 0.0
+    private val leftBehind = since.mode == MoveMode.JOYSTICK && (since.speedMps != 0.0 || since.joystick.cruise)
     /** Where a pinned location rests. Null on the move, when only steering brings the joystick mode about. */
     private var rest = since.position.takeIf { since.mode == MoveMode.PINNED || since.mode == MoveMode.JOYSTICK }
 

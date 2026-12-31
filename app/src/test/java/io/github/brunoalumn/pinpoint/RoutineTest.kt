@@ -617,5 +617,39 @@ class RoutineTest {
         assertTrue(Steering(pinned).tookOver(open.copy(joystick = open.joystick.copy(cruise = true))))
         assertTrue("moved and stopped again", Steering(pinned).tookOver(open.copy(position = work.at)))
         assertFalse("left behind", Steering(open.copy(speedMps = 1.0)).tookOver(open.copy(position = work.at)))
+        val locked = open.copy(joystick = open.joystick.copy(cruise = true))
+        assertFalse("locked, but not on the move yet", Steering(locked).tookOver(locked.copy(position = work.at, speedMps = 1.0)))
+    }
+
+    @Test fun `pausing while the way is looked up holds the routine`() = day { stage, runner ->
+        stage.online = false
+        runner.start(Routine("r", "Walk", listOf(Step(home, minutes = 5, linger = false), Step(work, by = Travel.WALK, linger = false))))
+        minutes(5)
+        advanceTimeBy(2_000)
+        assertEquals("still looking", MoveMode.PINNED, stage.state.value.mode)
+        stage.session.pause()
+        minutes(5)
+        assertEquals(RunState.PAUSED, stage.state.value.run)
+        assertEquals(MoveMode.PINNED, stage.state.value.mode)
+        assertNotNull(runner.status.value)
+        stage.session.resume()
+        minutes(1)
+        assertEquals("On the way to Work", runner.status.value!!.text)
+        assertEquals(MoveMode.ROUTE, stage.state.value.mode)
+    }
+
+    @Test fun `skipping while paused leaves for a later bus at once`() = day { stage, runner ->
+        stage.busAt = monday.plusMinutes(60).toInstant().toEpochMilli()
+        runner.start(Routine("r", "Bus", listOf(Step(home, minutes = 5, linger = false), Step(work, by = Travel.TRANSIT, linger = false))))
+        minutes(1)
+        runner.skip()
+        advanceTimeBy(200)
+        stage.session.pause()
+        minutes(2)
+        assertEquals("held", RunState.PAUSED, stage.state.value.run)
+        runner.skip()
+        minutes(1)
+        assertEquals("one skip is enough", MoveMode.ROUTE, stage.state.value.mode)
+        assertEquals("On the way to Work", runner.status.value!!.text)
     }
 }

@@ -758,13 +758,11 @@ private fun TopMapBar(vm: MainViewModel, modifier: Modifier) = Row(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Search, null, Modifier.size(21.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(
-                "Search or paste…",
+            FittingText(
+                listOf("Search or paste…", "Search"),
                 Modifier.padding(start = 10.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }

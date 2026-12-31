@@ -453,7 +453,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                     PinpointChip(
                         label = "Linger on arrival",
                         selected = vm.draft.linger,
-                        onClick = { vm.setLingerOnArrival(!vm.draft.linger) },
+                        onClick = { vm.setLingerAfterDirections(!vm.draft.linger) },
                         icon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
                         accent = MaterialTheme.extra.simulated,
                         role = Role.Switch,
@@ -469,7 +469,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                     PinpointChip(
                         label = "Linger on arrival",
                         selected = vm.draft.linger,
-                        onClick = { vm.setLingerOnArrival(!vm.draft.linger) },
+                        onClick = { vm.setLingerAfterDirections(!vm.draft.linger) },
                         icon = if (settings.linger.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
                         accent = MaterialTheme.extra.simulated,
                         role = Role.Switch,
