@@ -2,6 +2,18 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.15
+
+Folding or unfolding the phone leaves every screen as it was.
+
+### Reliability
+- **Foldables**: open dialogs and menus, a time being picked, the Library's filter and how far you had scrolled in Settings now survive folding and unfolding.
+- **Routine editor**: discarding your unsaved changes starts again at the first step.
+
+### Design
+- **Large text**: the routine editor's title and the lines below the templates are no longer cut off on a foldable's side panel.
+- **Choosing a time**: AM and PM use the app's own colors.
+
 ## 1.15.14
 
 The routine editor keeps its place on foldables, and map areas only count as saved once you save them.

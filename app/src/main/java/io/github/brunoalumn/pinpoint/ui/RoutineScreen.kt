@@ -51,6 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TimeInput
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -154,7 +155,8 @@ fun RoutineScreen(vm: MainViewModel, units: Units, editor: RoutineEditorState) {
 
     val inRail = LocalInSideRail.current
     Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
-        ScreenHeader(if (routine.id.isEmpty()) "New routine" else "Edit routine", vm::closeScreen) {
+        val new = routine.id.isEmpty()
+        ScreenHeader(if (new) "New routine" else "Edit routine", vm::closeScreen, shortTitle = if (new) "New" else "Edit") {
             if (routine.id.isNotEmpty()) {
                 PlainIconButton(Icons.Rounded.ContentCopy, "Duplicate routine", vm::duplicateEditingRoutine)
             }
@@ -692,7 +694,11 @@ private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 contentAlignment = Alignment.Center,
             ) {
-                if (compactHeight) TimeInput(state) else TimePicker(state)
+                val colors = TimePickerDefaults.colors(
+                    periodSelectorSelectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    periodSelectorSelectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                if (compactHeight) TimeInput(state, colors = colors) else TimePicker(state, colors = colors)
             }
         },
         confirmButton = {

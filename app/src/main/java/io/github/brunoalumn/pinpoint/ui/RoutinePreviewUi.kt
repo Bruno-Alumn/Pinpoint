@@ -115,6 +115,7 @@ fun RoutineTemplateList(favorites: List<Place>, onPick: (RoutineTemplate) -> Uni
             if (matched.isEmpty()) template.schedule?.let { "${template.summary}  ·  ${Format.schedule(it, is24Hour)}" } ?: template.summary else "With ${matched.joinToString(", ")}",
             { onPick(template) },
             clickLabel = "Use this template",
+            detailLines = 4,
         )
     }
 }

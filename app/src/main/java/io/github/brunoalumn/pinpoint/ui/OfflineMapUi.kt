@@ -81,7 +81,7 @@ fun OfflineAreaSheetSection(
         if (download?.active != true) {
             estimating = true
             val planned = vm.planOfflineArea(activeLayer, vm.offlineDetail)
-            kept = planned != null && vm.isAreaSaved(planned, prefs.offlineRegions)
+            kept = planned != null && planned.toDownload == 0 && vm.isAreaSaved(planned, prefs.offlineRegions)
             plan = planned
             estimating = false
         }

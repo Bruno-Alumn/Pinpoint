@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -115,17 +116,16 @@ internal data class LibraryMockState(
 private fun initialLibraryMock(vm: MainViewModel): LibraryMockState = LibraryMockState.from(vm.session.state.value)
 
 @Composable
-fun ScreenHeader(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) = Row(
+fun ScreenHeader(title: String, onBack: () -> Unit, shortTitle: String = title, trailing: @Composable () -> Unit = {}) = Row(
     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp).heightIn(min = 60.dp),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     PlainIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
-    Text(
-        title,
-        Modifier.weight(1f).padding(start = 6.dp).semantics { heading() },
+    FittingText(
+        listOf(title, shortTitle),
+        Modifier.weight(1f).padding(start = 6.dp).semantics(mergeDescendants = true) { heading() },
+        color = LocalContentColor.current,
         style = MaterialTheme.typography.titleLarge,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
     )
     trailing()
 }

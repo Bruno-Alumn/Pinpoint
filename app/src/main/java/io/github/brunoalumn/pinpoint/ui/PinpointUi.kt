@@ -35,6 +35,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -161,7 +162,7 @@ fun PinpointUi(
 
         // On unfolded foldables & tablets, Search/Library/Routines/Settings dock on the left rail
         // as a single matte-ceramic floating card so the live interactive map remains visible on the right.
-        // Out here it outlasts folding the phone and picking a place, both of which take the editor off the screen.
+        // Out here it outlasts picking a place, which takes the editor off the screen.
         val editor = rememberSaveable(vm.editorVisit, saver = RoutineEditorState.Saver) { RoutineEditorState.of(vm.routine) }
         for (screen in listOf(Screen.LIBRARY, Screen.ROUTINE, Screen.SEARCH, Screen.SETTINGS)) {
             AnimatedVisibility(
@@ -171,14 +172,18 @@ fun PinpointUi(
                 exit = PinpointMotion.screenExit(wide),
             ) {
                 CompositionLocalProvider(LocalInSideRail provides wide) {
-                    val content = @Composable {
-                        when (screen) {
-                            Screen.SEARCH -> SearchScreen(vm)
-                            Screen.LIBRARY -> LibraryScreen(vm, settings.units)
-                            Screen.ROUTINE -> RoutineScreen(vm, settings.units, editor)
-                            else -> SettingsScreen(vm, settings)
+                    // Folding the phone moves it from one frame to the other as it is, with its scroll position, filters and open dialogs.
+                    val movable = remember(vm) {
+                        movableContentOf<Settings, RoutineEditorState> { settings, editor ->
+                            when (screen) {
+                                Screen.SEARCH -> SearchScreen(vm)
+                                Screen.LIBRARY -> LibraryScreen(vm, settings.units)
+                                Screen.ROUTINE -> RoutineScreen(vm, settings.units, editor)
+                                else -> SettingsScreen(vm, settings)
+                            }
                         }
                     }
+                    val content = @Composable { movable(settings, editor) }
                     if (wide) {
                         Panel(
                             modifier = Modifier

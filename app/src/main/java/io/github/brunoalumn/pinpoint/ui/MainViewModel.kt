@@ -1711,7 +1711,12 @@ class MainViewModel(
         val fresh = existing ?: Routine()
         // Something shared with Pinpoint can open the map in the middle of an edit.
         if (left != null && routineEdited && left.id == fresh.id && left != fresh) {
-            say("Your unsaved changes are back", "Discard") { if (routine?.id == fresh.id) loadRoutine(fresh) }
+            say("Your unsaved changes are back", "Discard") {
+                if (routine?.id == fresh.id) {
+                    loadRoutine(fresh)
+                    editorVisit++
+                }
+            }
         } else {
             offerToContinue("Earlier changes not saved")
             loadRoutine(fresh)
