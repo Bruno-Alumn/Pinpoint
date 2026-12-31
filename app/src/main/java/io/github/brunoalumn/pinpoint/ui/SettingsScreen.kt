@@ -28,9 +28,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,6 +41,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
@@ -95,12 +99,24 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
         if (uri != null) vm.loadBackup(uri)
     }
 
+    val scroll = rememberScrollState()
+    val sectionTops = remember { mutableStateMapOf<SettingsSection, Int>() }
+    fun Modifier.marks(section: SettingsSection) = onPlaced { sectionTops[section] = it.positionInParent().y.roundToInt() }
+    val target = vm.settingsTarget
+    val targetTop = sectionTops[target]
+    LaunchedEffect(target, targetTop) {
+        if (targetTop != null) {
+            scroll.scrollTo(targetTop)
+            vm.settingsTarget = null
+        }
+    }
+
     val inRail = LocalInSideRail.current
     Column(Modifier.then(if (inRail) Modifier else Modifier.statusBarsPadding()).imePadding()) {
         ScreenHeader("Settings", { vm.screen = Screen.MAP })
         Column(
             Modifier
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scroll)
                 .then(if (inRail) Modifier else Modifier.navigationBarsPadding())
                 .padding(bottom = if (inRail) 16.dp else 24.dp),
         ) {
@@ -291,7 +307,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 }
             }
 
-            Group("Storage & Offline Maps") {
+            Group("Storage & Offline Maps", Modifier.marks(SettingsSection.STORAGE)) {
                 StorageAndOfflineContent(
                     vm = vm,
                     settings = settings,
@@ -301,7 +317,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 )
             }
 
-            Group("About") {
+            Group("About", Modifier.marks(SettingsSection.ABOUT)) {
                 TextRow("Pinpoint ${BuildConfig.VERSION_NAME}", "No ads, no accounts, no analytics")
                 Line()
                 PinpointSwitchRow(
@@ -337,42 +353,48 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
 
 @Composable
 private fun UpdateRow(vm: MainViewModel) {
-    when (val state = vm.updateState) {
+    val updates = vm.updates
+    when (val state = updates.state) {
         UpdateState.Idle -> TextRow("App updates", "Signed releases from GitHub") {
-            RowAction("Check", { vm.checkForUpdates(manual = true) })
+            RowAction("Check", { updates.check() })
         }
         UpdateState.Checking -> TextRow("App updates", "Checking GitHub Releases…") {
             RowAction("Checking", {}, enabled = false)
         }
         UpdateState.UpToDate -> TextRow("App updates", "You are on the latest version") {
-            RowAction("Check", { vm.checkForUpdates(manual = true) })
+            RowAction("Check", { updates.check() })
         }
         is UpdateState.Available -> TextRow(
             "Pinpoint ${state.update.version} available",
             if (state.update.apkSize > 0) "Signed APK (${Format.bytes(state.update.apkSize)})" else "Signed APK from GitHub",
         ) {
-            RowAction("Update", { vm.downloadAndInstallUpdate(state.update) })
+            RowAction("Update", { updates.download(state.update) })
         }
-        is UpdateState.Downloading -> {
-            val pct = if (state.total > 0) ((state.downloaded * 100) / state.total).coerceIn(0, 100) else -1
-            val detail = if (pct >= 0) "Downloading… $pct%" else "Downloading ${Format.bytes(state.downloaded)}…"
-            TextRow("Pinpoint ${state.update.version}", detail) {
-                RowAction("Wait", {}, enabled = false)
+        is UpdateState.Downloading -> TextRow(
+            "Pinpoint ${state.update.version}",
+            state.percent?.takeIf { it >= 0 }?.let { "Downloading… $it%" } ?: "Downloading…",
+        ) {
+            RowAction("Cancel", updates::cancelDownload)
+        }
+        is UpdateState.ReadyToInstall -> {
+            val session by vm.session.state.collectAsStateWithLifecycle()
+            TextRow(
+                "Pinpoint ${state.update.version} ready",
+                if (session.active) "Installing stops the mock location" else "Tap Install to update in place",
+            ) {
+                RowAction("Install", { updates.install(state.apk) })
             }
         }
-        is UpdateState.ReadyToInstall -> TextRow("Pinpoint ${state.update.version} ready", "Tap Install to update in place") {
-            RowAction("Install", { vm.installDownloadedApk(state.apk) })
-        }
         is UpdateState.Error -> TextRow("App updates", state.message) {
-            RowAction("Retry", { vm.checkForUpdates(manual = true) })
+            RowAction("Retry", { state.update?.let(updates::download) ?: updates.check() })
         }
     }
 }
 
 @Composable
-private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun Group(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Text(
-        title, Modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 4.dp).semantics { heading() },
+        title, modifier.padding(start = 16.dp, end = 16.dp, top = 24.dp, bottom = 4.dp).semantics { heading() },
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
     )
     Column(Modifier.fillMaxWidth(), content = content)

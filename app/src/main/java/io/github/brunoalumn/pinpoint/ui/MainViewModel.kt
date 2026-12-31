@@ -97,6 +97,9 @@ import kotlinx.serialization.json.Json
 
 enum class Screen { MAP, SEARCH, LIBRARY, ROUTINE, SETTINGS }
 
+/** Parts of the long settings page that other screens link to. */
+enum class SettingsSection { STORAGE, ABOUT }
+
 enum class Shelf(val label: String) { FAVORITES("Favorites"), ROUTES("Routes"), ROUTINES("Routines"), RECENT("Recent") }
 
 /** The search screen is choosing a place for something, instead of showing it on the map. */
@@ -219,17 +222,6 @@ sealed interface DirectionsState {
     data object Offline : DirectionsState
     @Immutable
     data class Found(val options: List<Suggestion>) : DirectionsState
-}
-
-@Immutable
-sealed interface UpdateState {
-    data object Idle : UpdateState
-    data object Checking : UpdateState
-    data object UpToDate : UpdateState
-    data class Available(val update: ReleaseUpdate) : UpdateState
-    data class Downloading(val update: ReleaseUpdate, val downloaded: Long, val total: Long) : UpdateState
-    data class ReadyToInstall(val update: ReleaseUpdate, val apk: File) : UpdateState
-    data class Error(val message: String) : UpdateState
 }
 
 class Notice(val text: String, val action: String? = null, val onAction: () -> Unit = {})
@@ -365,8 +357,6 @@ class MainViewModel(
             persistSavedState()
         }
 
-    var updateState by mutableStateOf<UpdateState>(UpdateState.Idle)
-        private set
 
     /** Parsed backup waiting for confirmation in the Restore dialog. */
     var pendingBackup by mutableStateOf<BackupDocument?>(null)
@@ -421,8 +411,6 @@ class MainViewModel(
     private var directionsGen = 0
     private var importGpxJob: Job? = null
     private var importGpxGen = 0
-    private var updateJob: Job? = null
-    private var updateGen = 0
     private var offlineJob: Job? = null
     private var offlineGen = 0
     private var offlineCancelSilent = false
@@ -432,8 +420,6 @@ class MainViewModel(
     private var cacheStatsGen = 0
     private var locateJob: Job? = null
     private var locateCancel: CancellationSignal? = null
-    private var pendingInstallApk: File? = null
-    private val updatePrefs by lazy { graph.getSharedPreferences("pinpoint_updates", android.content.Context.MODE_PRIVATE) }
     private val answered = object : LinkedHashMap<Pair<List<LatLng>, DirectionsMode>, List<Suggestion>>(12, 0.75f, true) {
         override fun removeEldestEntry(eldest: Map.Entry<Pair<List<LatLng>, DirectionsMode>, List<Suggestion>>) = size > 12
     }
@@ -615,15 +601,7 @@ class MainViewModel(
             joystickWaiting = false
             if (access.canDrawOverlays()) toggleJoystick()
         }
-        val waitingApk = pendingInstallApk
-        if (waitingApk != null && waitingApk.exists() && graph.packageManager.canRequestPackageInstalls()) {
-            pendingInstallApk = null
-            try {
-                AppUpdater.installApk(graph, waitingApk)
-            } catch (_: Exception) {
-            }
-        }
-        maybeAutoCheckUpdates()
+        updates.onResume(settings.autoCheckUpdates)
     }
 
     fun saveCamera() {
@@ -1904,7 +1882,7 @@ class MainViewModel(
             }
             if (offlineGen != gen) return@launch
             if (plan.exceedsLimit) {
-                say("Zoom in closer or choose Overview (${plan.totalTiles} tiles)")
+                say("This area is too large. Zoom in or choose less detail.")
                 return@launch
             }
             if (plan.tiles.isEmpty()) return@launch
@@ -1943,9 +1921,9 @@ class MainViewModel(
                 if (cacheStatsGen == statsGen) cacheStats = updatedStats
                 if (result.offlineAbort) {
                     if (result.downloaded > 0) {
-                        say("Connection lost (${result.downloaded} tiles kept in cache)")
+                        say("Connection lost. What was downloaded is kept.")
                     } else {
-                        say("Offline — could not download tiles")
+                        say("No connection, so nothing was downloaded")
                     }
                 } else if (result.downloaded > 0 || result.skipped > 0) {
                     val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
@@ -1967,12 +1945,12 @@ class MainViewModel(
                         result.downloaded == 0 && result.failed == 0 ->
                             say("$finalName is already saved offline")
                         result.failed > 0 ->
-                            say("Saved ${result.downloaded} tiles for $finalName (${result.failed} skipped)")
+                            say("Saved $finalName, but some parts are missing")
                         else ->
                             say("Saved $finalName offline (${Format.bytes(result.bytesDownloaded)})")
                     }
                 } else {
-                    say("No tiles could be downloaded")
+                    say("The map could not be downloaded")
                 }
             } catch (e: CancellationException) {
                 if (viewModelScope.isActive && !offlineCancelSilent) {
@@ -2027,25 +2005,32 @@ class MainViewModel(
         map.flyTo(region.bounds.center, region.bounds.zoom)
     }
 
+    /** Where the settings page should scroll to once it is on screen. */
+    var settingsTarget by mutableStateOf<SettingsSection?>(null)
+
+    fun openSettings(section: SettingsSection) {
+        settingsTarget = section
+        screen = Screen.SETTINGS
+    }
+
     fun deleteOfflineRegion(id: String) {
         val regions = store.prefs.value.offlineRegions
         val target = regions.firstOrNull { it.id == id } ?: return
         val remaining = regions.filterNot { it.id == id }
         store.updatePrefs { it.copy(offlineRegions = remaining) }
         viewModelScope.launch {
-            val removed = cacheOpMutex.withLock {
+            cacheOpMutex.withLock {
                 val statsGen = ++cacheStatsGen
                 val liveRemaining = store.prefs.value.offlineRegions
                 val protected = activeOfflinePaths
-                val (freed, stats) = withContext(Dispatchers.IO) {
-                    val unique = OfflineRegionPlanner.deletableTilePaths(target, liveRemaining, protected)
-                    graph.tileCache.remove(unique) to graph.tileCache.stats()
+                val stats = withContext(Dispatchers.IO) {
+                    graph.tileCache.remove(OfflineRegionPlanner.deletableTilePaths(target, liveRemaining, protected))
+                    graph.tileCache.stats()
                 }
                 tiles.clearCache()
                 if (cacheStatsGen == statsGen) cacheStats = stats
-                freed
             }
-            say(if (removed > 0) "Removed ${target.name} ($removed tiles freed)" else "Removed ${target.name}")
+            say("Removed ${target.name}")
         }
     }
 
@@ -2086,86 +2071,25 @@ class MainViewModel(
 
     // Updates
 
-    private fun maybeAutoCheckUpdates() {
-        if (!settings.autoCheckUpdates) return
-        if (updateJob?.isActive == true) return
-        if (updateState !is UpdateState.Idle) return
-        val last = updatePrefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
-        if (System.currentTimeMillis() - last < AppUpdater.AUTO_CHECK_INTERVAL_MS) return
-        checkForUpdates(manual = false)
-    }
-
-    fun checkForUpdates(manual: Boolean = true) {
-        if (updateJob?.isActive == true) return
-        updateState = UpdateState.Checking
-        updateJob = viewModelScope.launch {
-            try {
-                val found = AppUpdater.fetchLatest()
-                updatePrefs.edit { putLong(KEY_LAST_UPDATE_CHECK, System.currentTimeMillis()) }
-                if (found != null) {
-                    updateState = UpdateState.Available(found)
-                    if (!manual) {
-                        say("Pinpoint ${found.version} is available", "Update") {
-                            screen = Screen.SETTINGS
-                        }
-                    }
-                } else {
-                    updateState = UpdateState.UpToDate
-                    if (manual) say("Pinpoint is up to date")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                updateState = if (manual) UpdateState.Error("Could not reach GitHub") else UpdateState.Idle
-            }
-        }
-    }
-
-    fun downloadAndInstallUpdate(update: ReleaseUpdate) {
-        if (updateJob?.isActive == true) return
-        val gen = ++updateGen
-        updateState = UpdateState.Downloading(update, 0L, update.apkSize)
-        updateJob = viewModelScope.launch {
-            try {
-                val apk = AppUpdater.downloadApk(graph, update) { done, total ->
-                    viewModelScope.launch(Dispatchers.Main.immediate) {
-                        if (updateGen == gen && updateState is UpdateState.Downloading) {
-                            updateState = UpdateState.Downloading(update, done, total)
-                        }
-                    }
-                }
-                if (updateGen != gen) return@launch
-                updateGen++
-                updateState = UpdateState.ReadyToInstall(update, apk)
-                installDownloadedApk(apk)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                if (updateGen == gen) {
-                    updateGen++
-                    updateState = UpdateState.Error("Download failed")
-                    say("Could not download the update")
-                }
-            }
-        }
-    }
-
-    fun installDownloadedApk(apk: File) {
-        if (!apk.exists()) {
-            updateState = UpdateState.Idle
-            checkForUpdates(manual = true)
-            return
-        }
-        try {
-            val started = AppUpdater.installApk(graph, apk)
-            if (!started) {
-                pendingInstallApk = apk
-                say("Allow Pinpoint to install updates, then return")
-            }
-        } catch (_: Exception) {
-            say("Could not open Android's installer")
-        }
-    }
+    val updates = AppUpdates(
+        object : UpdateHost {
+            private val prefs by lazy { graph.getSharedPreferences("pinpoint_updates", android.content.Context.MODE_PRIVATE) }
+            override var lastCheck: Long
+                get() = prefs.getLong(KEY_LAST_UPDATE_CHECK, 0L)
+                set(value) = prefs.edit { putLong(KEY_LAST_UPDATE_CHECK, value) }
+            override val mocking get() = session.state.value.active
+            override fun now() = System.currentTimeMillis()
+            override suspend fun fetchLatest() = AppUpdater.fetchLatest()
+            override suspend fun download(update: ReleaseUpdate, onProgress: (Long, Long) -> Unit) =
+                AppUpdater.downloadApk(graph, update, onProgress)
+            override fun canInstall() = graph.packageManager.canRequestPackageInstalls()
+            override fun install(apk: File) = AppUpdater.installApk(graph, apk)
+            override fun say(text: String) = this@MainViewModel.say(text)
+            override fun announce(update: ReleaseUpdate) =
+                this@MainViewModel.say("Pinpoint ${update.version} is available", "Update") { openSettings(SettingsSection.ABOUT) }
+        },
+        viewModelScope,
+    )
 
     private companion object {
         const val UNNAMED = "Dropped pin"

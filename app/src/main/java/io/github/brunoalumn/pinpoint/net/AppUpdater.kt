@@ -1,19 +1,22 @@
 package io.github.brunoalumn.pinpoint.net
 
-import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.core.net.toUri
 import io.github.brunoalumn.pinpoint.BuildConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -25,6 +28,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 
 data class ReleaseUpdate(
@@ -35,7 +39,17 @@ data class ReleaseUpdate(
     val apkSize: Long,
     val releaseUrl: String,
     val notes: String,
+    /** Lower-case hex SHA-256 of the APK as GitHub states it, if it does. */
+    val apkSha256: String? = null,
 )
+
+/** A newer version is announced, but its APK cannot be downloaded yet. */
+class ReleaseNotReadyException(val version: String) : IOException("Pinpoint $version has no APK yet")
+
+/** The APK is the released one, but this phone cannot read it, most likely because its Android is too old. */
+class ReleaseUnsupportedException : IOException("Not supported on this phone")
+
+enum class InstallStart { OPENED, NEEDS_PERMISSION, FAILED }
 
 /** Checks GitHub Releases for newer signed Pinpoint APKs and downloads them for Android's installer. */
 object AppUpdater {
@@ -45,7 +59,7 @@ object AppUpdater {
     const val AUTO_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
     internal const val MAX_APK_BYTES = 100L * 1024L * 1024L
     internal const val MAX_REDIRECTS = 5
-    private const val MAX_ERROR_DRAIN_BYTES = 16 * 1024
+    private val REDIRECTS = setOf(301, 302, 303, 307, 308)
 
     private val json = Json { ignoreUnknownKeys = true }
     private val downloadMutex = Mutex()
@@ -57,7 +71,18 @@ object AppUpdater {
             timeoutMs = 10_000,
             maxBytes = 1024 * 1024,
         ).decodeToString()
-        return parseLatest(raw, currentVersion)
+        return latestOrThrow(raw, currentVersion)
+    }
+
+    /** Null only when there really is nothing newer. */
+    internal fun latestOrThrow(body: String, currentVersion: String): ReleaseUpdate? {
+        parseLatest(body, currentVersion)?.let { return it }
+        val obj = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
+        val tag = (obj?.get("tag_name") as? JsonPrimitive)?.contentOrNull ?: throw IOException("Unreadable release")
+        val withheld = listOf("draft", "prerelease").any { (obj[it] as? JsonPrimitive)?.booleanOrNull == true }
+        val version = normalizeVersion(tag)
+        if (!withheld && isNewer(version, currentVersion)) throw ReleaseNotReadyException(version)
+        return null
     }
 
     /** Pure JSON + version check, unit-tested without Android or network. */
@@ -76,13 +101,14 @@ object AppUpdater {
             val name = a["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val url = a["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val size = a["size"]?.jsonPrimitive?.longOrNull ?: -1L
+            val digest = (a["digest"] as? JsonPrimitive)?.contentOrNull
             if (name.endsWith(".apk", ignoreCase = true) && isTrustedReleaseUrl(url)) {
-                Triple(name, url, size)
+                Asset(name, url, size, sha256Of(digest))
             } else {
                 null
             }
         }
-        val chosen = assets.firstOrNull { it.first.startsWith("Pinpoint", ignoreCase = true) }
+        val chosen = assets.firstOrNull { it.name.startsWith("Pinpoint", ignoreCase = true) }
             ?: assets.firstOrNull()
             ?: return null
 
@@ -94,13 +120,23 @@ object AppUpdater {
         return ReleaseUpdate(
             version = version,
             tag = tag,
-            apkUrl = chosen.second,
-            apkName = chosen.first,
-            apkSize = chosen.third,
+            apkUrl = chosen.url,
+            apkName = chosen.name,
+            apkSize = chosen.size,
             releaseUrl = htmlUrl,
             notes = notes,
+            apkSha256 = chosen.sha256,
         )
     }
+
+    private class Asset(val name: String, val url: String, val size: Long, val sha256: String?)
+
+    /** Reads GitHub's `sha256:<hex>`. */
+    internal fun sha256Of(digest: String?): String? = digest?.trim()?.lowercase(Locale.ROOT)
+        ?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")
+        ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+
+    private fun ByteArray.toHex() = joinToString("") { "%02x".format(Locale.ROOT, it) }
 
     internal fun isTrustedReleaseUrl(raw: String): Boolean {
         val trimmed = raw.trim()
@@ -168,6 +204,7 @@ object AppUpdater {
         tmp: File,
         target: File,
         maxBytes: Long = MAX_APK_BYTES,
+        sha256: String? = null,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
         rename: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) },
         copy: (File, File) -> Unit = { src, dst -> src.copyTo(dst, overwrite = true) },
@@ -182,6 +219,7 @@ object AppUpdater {
             var downloaded = 0L
             val header = ByteArray(4)
             var headerLen = 0
+            val sha = MessageDigest.getInstance("SHA-256")
             tmp.outputStream().use { output ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {
@@ -198,6 +236,7 @@ object AppUpdater {
                         throw IOException("Release APK exceeds ${limit / (1024 * 1024)} MB limit")
                     }
                     output.write(buf, 0, n)
+                    sha.update(buf, 0, n)
                     onProgress(downloaded, total)
                 }
                 output.flush()
@@ -207,6 +246,9 @@ object AppUpdater {
             }
             if (!isValidApkHeader(header, headerLen)) {
                 throw IOException("Downloaded file is not a valid APK")
+            }
+            if (sha256 != null && sha.digest().toHex() != sha256) {
+                throw IOException("Downloaded APK does not match the release")
             }
             targetTouched = true
             if (!rename(tmp, target)) {
@@ -230,102 +272,145 @@ object AppUpdater {
         context: Context,
         update: ReleaseUpdate,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+    ): File {
+        val apk = downloadApk(File(context.cacheDir, "updates"), update, onProgress = onProgress)
+        try {
+            if (withContext(Dispatchers.IO) { replacesThisApp(context, apk) }) return apk
+            throw IOException("Downloaded APK is not an update of this app")
+        } catch (e: IOException) {
+            apk.delete()
+            throw e
+        }
+    }
+
+    /** Leaves the APK of [update] in [dir]. One that is already there and intact is not downloaded again. */
+    internal suspend fun downloadApk(
+        dir: File,
+        update: ReleaseUpdate,
+        open: (String) -> HttpURLConnection = ::connect,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
             coroutineContext.ensureActive()
             if (!isTrustedReleaseUrl(update.apkUrl)) {
                 throw IOException("Untrusted release download URL")
             }
-            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-            dir.listFiles()?.forEach { old -> if (old.name.endsWith(".apk") || old.name.endsWith(".tmp")) old.delete() }
+            dir.mkdirs()
             val safeVer = safeFileVersion(update.version)
             val tmp = File(dir, "pinpoint-$safeVer.apk.tmp")
             val target = File(dir, "pinpoint-$safeVer.apk")
+            if (update.apkSha256 != null && target.isFile && sha256Of(target) == update.apkSha256) return@withLock target
+            dir.listFiles()?.forEach { old -> if (old.name.endsWith(".apk") || old.name.endsWith(".tmp")) old.delete() }
 
             var currentUrl = update.apkUrl
             val visited = hashSetOf(currentUrl)
-            var activeConn: HttpURLConnection? = null
-            var cancelHandle: kotlinx.coroutines.DisposableHandle? = null
-            try {
-                for (hop in 0..MAX_REDIRECTS) {
-                    coroutineContext.ensureActive()
-                    if (!isTrustedReleaseUrl(currentUrl)) {
-                        throw IOException("Untrusted release download URL")
-                    }
-                    val conn = (URL(currentUrl).openConnection() as? HttpURLConnection
-                        ?: throw IOException("Unsupported download connection")).apply {
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        instanceFollowRedirects = false
-                        setRequestProperty("User-Agent", Http.USER_AGENT)
-                    }
-                    activeConn = conn
-                    cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
-                        try {
-                            conn.disconnect()
-                        } catch (_: Exception) {
-                            // Best-effort abort on coroutine cancellation.
-                        }
-                    }
-                    val code = conn.responseCode
-                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                        val nextUrl = resolveTrustedRedirect(currentUrl, conn.getHeaderField("Location"))
-                            ?: throw IOException("Untrusted release redirect host")
-                        try {
-                            conn.inputStream?.close()
-                        } catch (_: IOException) {
-                            // Ignore close errors while following a redirect.
-                        }
-                        cancelHandle?.dispose()
-                        cancelHandle = null
-                        conn.disconnect()
-                        activeConn = null
-                        if (hop == MAX_REDIRECTS) {
-                            throw IOException("Too many release redirects")
-                        }
-                        if (!visited.add(nextUrl)) {
-                            throw IOException("Release redirect loop")
-                        }
-                        currentUrl = nextUrl
-                        continue
-                    }
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        val retryAfterMs = Http.parseRetryAfterMs(conn.getHeaderField("Retry-After"))
-                        try {
-                            conn.errorStream?.use { stream ->
-                                val skip = ByteArray(1024)
-                                var drained = 0
-                                while (drained < MAX_ERROR_DRAIN_BYTES) {
-                                    val read = stream.read(skip)
-                                    if (read < 0) break
-                                    drained += read
-                                }
-                            }
-                        } catch (_: IOException) {
-                            // Keep the original HTTP status code even if error draining aborts.
-                        }
-                        throw HttpStatusException(code, retryAfterMs)
-                    }
-                    val total = conn.contentLengthLong.takeIf { it > 0 } ?: update.apkSize
-                    return@withLock conn.inputStream.use { input ->
-                        streamToFile(input, total, tmp, target, MAX_APK_BYTES, onProgress)
-                    }
-                }
-                throw IOException("Too many release redirects")
-            } catch (e: IOException) {
-                tmp.delete()
+            for (hop in 0..MAX_REDIRECTS) {
                 coroutineContext.ensureActive()
-                throw e
-            } finally {
-                cancelHandle?.dispose()
-                activeConn?.disconnect()
+                val conn = open(currentUrl)
+                val nextUrl = try {
+                    Http.abortingOnCancel(conn) {
+                        val code = conn.responseCode
+                        if (code in REDIRECTS) {
+                            resolveTrustedRedirect(currentUrl, conn.getHeaderField("Location"))
+                                ?: throw IOException("Untrusted release redirect host")
+                        } else {
+                            if (code != HttpURLConnection.HTTP_OK) {
+                                throw HttpStatusException(code, Http.parseRetryAfterMs(conn.getHeaderField("Retry-After")))
+                            }
+                            receive(conn, update, tmp, target, onProgress)
+                            null
+                        }
+                    }
+                } catch (e: IOException) {
+                    coroutineContext.ensureActive()
+                    throw e
+                } finally {
+                    conn.disconnect()
+                }
+                if (nextUrl == null) return@withLock target
+                if (!visited.add(nextUrl)) throw IOException("Release redirect loop")
+                currentUrl = nextUrl
             }
+            throw IOException("Too many release redirects")
         }
     }
 
+    private suspend fun receive(
+        conn: HttpURLConnection,
+        update: ReleaseUpdate,
+        tmp: File,
+        target: File,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        val stated = conn.contentLengthLong
+        if (stated > 0 && update.apkSize > 0 && stated != update.apkSize) {
+            throw IOException("Release APK has $stated bytes instead of ${update.apkSize}")
+        }
+        val total = if (update.apkSize > 0) update.apkSize else stated
+        conn.inputStream.use { streamToFile(it, total, tmp, target, MAX_APK_BYTES, update.apkSha256, onProgress) }
+    }
+
+    private fun connect(url: String): HttpURLConnection =
+        (URL(url).openConnection() as? HttpURLConnection ?: throw IOException("Unsupported download connection")).apply {
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", Http.USER_AGENT)
+        }
+
+    private fun sha256Of(file: File): String {
+        val sha = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                sha.update(buf, 0, n)
+            }
+        }
+        return sha.digest().toHex()
+    }
+
+    /** Android would install an APK with another package name as a new app, so that is ruled out here. */
+    private fun replacesThisApp(context: Context, apk: File): Boolean {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else 0
+        return try {
+            val found = pm.getPackageArchiveInfo(apk.path, flags) ?: throw ReleaseUnsupportedException()
+            val own = pm.getPackageInfo(context.packageName, flags)
+            isUpdateOf(
+                candidate = found.packageName, candidateCode = PackageInfoCompat.getLongVersionCode(found), candidateSigners = signers(found, past = true),
+                own = own.packageName, ownCode = PackageInfoCompat.getLongVersionCode(own), ownSigners = signers(own, past = false),
+            )
+        } catch (_: PackageManager.NameNotFoundException) {
+            false
+        }
+    }
+
+    private fun signers(info: PackageInfo, past: Boolean): Set<String> {
+        if (Build.VERSION.SDK_INT < 28) return emptySet()
+        val signing = info.signingInfo ?: return emptySet()
+        val certificates = if (past && !signing.hasMultipleSigners()) signing.signingCertificateHistory else signing.apkContentsSigners
+        return certificates.orEmpty().mapTo(HashSet()) { it.toCharsString() }
+    }
+
+    /**
+     * [candidateSigners] includes earlier ones, so that a release may move on to a new key. Signers that Android
+     * did not report are left for its installer to check.
+     */
+    internal fun isUpdateOf(
+        candidate: String,
+        candidateCode: Long,
+        candidateSigners: Set<String>,
+        own: String,
+        ownCode: Long,
+        ownSigners: Set<String>,
+    ): Boolean = candidate == own && candidateCode > ownCode &&
+        (candidateSigners.isEmpty() || ownSigners.isEmpty() || candidateSigners.containsAll(ownSigners))
+
     /** Hands a downloaded APK off to Android's package installer, or opens unknown-sources settings if needed. */
-    fun installApk(context: Context, apk: File): Boolean {
-        if (!apk.isFile || apk.length() <= 0L) return false
+    fun installApk(context: Context, apk: File): InstallStart {
+        if (!apk.isFile || apk.length() <= 0L) return InstallStart.FAILED
         if (!context.packageManager.canRequestPackageInstalls()) {
             val perm = Intent(
                 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -333,15 +418,16 @@ object AppUpdater {
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             try {
                 context.startActivity(perm)
-            } catch (_: ActivityNotFoundException) {
+            } catch (_: RuntimeException) {
                 // Restricted profile without unknown-sources settings.
+                return InstallStart.FAILED
             }
-            return false
+            return InstallStart.NEEDS_PERMISSION
         }
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apk)
         } catch (_: IllegalArgumentException) {
-            return false
+            return InstallStart.FAILED
         }
         val install = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -349,9 +435,10 @@ object AppUpdater {
         }
         return try {
             context.startActivity(install)
-            true
-        } catch (_: ActivityNotFoundException) {
-            false
+            InstallStart.OPENED
+        } catch (_: RuntimeException) {
+            // No installer, or a device policy that forbids it.
+            InstallStart.FAILED
         }
     }
 }

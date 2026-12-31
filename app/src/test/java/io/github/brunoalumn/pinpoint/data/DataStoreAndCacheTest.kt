@@ -422,6 +422,8 @@ class DataStoreAndCacheTest {
               },
               "lastPlace": {"id": "last", "name": "Donostia", "at": {"lat": 43.3183, "lng": -1.9812}},
               "lastPaused": true,
+              "injecting": true,
+              "held": {"id": "last", "name": "Trip", "at": {"lat": 1.5, "lng": 2.5}},
               "camera": "not-an-object",
               "offlineRegions": [
                 {
@@ -451,6 +453,8 @@ class DataStoreAndCacheTest {
         assertTrue(prefs.settings.commands)
         assertEquals("Donostia", prefs.lastPlace?.name)
         assertTrue(prefs.lastPaused)
+        assertTrue(prefs.injecting)
+        assertEquals(LatLng(1.5, 2.5), prefs.held?.at)
         assertNull(prefs.camera)
         assertEquals(1, prefs.offlineRegions.size)
         assertEquals(MapLayer.STANDARD, prefs.offlineRegions.single().layer)

@@ -2,9 +2,12 @@ package io.github.brunoalumn.pinpoint.net
 
 import io.github.brunoalumn.pinpoint.BuildConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -82,17 +85,33 @@ object Http {
     ): ByteArray {
         kotlin.coroutines.coroutineContext.ensureActive()
         val connection = open(url, timeoutMs)
-        val cancelHandle = kotlin.coroutines.coroutineContext[Job]?.invokeOnCompletion {
-            disconnectQuietly(connection)
-        }
         return try {
-            read(connection, headers, maxBytes)
+            abortingOnCancel(connection) { read(connection, headers, maxBytes) }
         } catch (e: IOException) {
             kotlin.coroutines.coroutineContext.ensureActive()
             throw e
         } finally {
-            cancelHandle?.dispose()
             connection.disconnect()
+        }
+    }
+
+    /**
+     * Runs [block], which blocks on [connection], and drops the connection as soon as the caller is cancelled.
+     * A job only completes once its blocking read has returned, so waiting for completion would be too late.
+     */
+    internal suspend fun <T> abortingOnCancel(connection: HttpURLConnection, block: suspend () -> T): T = coroutineScope {
+        // Not on the IO threads, which may all be busy with the very reads that have to be interrupted.
+        val watch = launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                disconnectQuietly(connection)
+            }
+        }
+        try {
+            block()
+        } finally {
+            watch.cancel()
         }
     }
 
@@ -101,24 +120,21 @@ object Http {
         coroutineContext.ensureActive()
         val connection = open(url, 8_000)
         connection.instanceFollowRedirects = false
-        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion {
-            disconnectQuietly(connection)
-        }
         try {
-            val code = connection.responseCode
-            val stream = if (code in 200..399) connection.inputStream else connection.errorStream
-            try {
-                stream?.close()
-            } catch (_: IOException) {
-                // Ignore close errors while reading redirect headers.
+            abortingOnCancel(connection) {
+                val code = connection.responseCode
+                val stream = if (code in 200..399) connection.inputStream else connection.errorStream
+                try {
+                    stream?.close()
+                } catch (_: IOException) {
+                    // Ignore close errors while reading redirect headers.
+                }
+                if (code in 300..399) resolveRedirectLocation(url, connection.getHeaderField("Location")) else null
             }
-            if (code !in 300..399) return@withContext null
-            resolveRedirectLocation(url, connection.getHeaderField("Location"))
         } catch (e: IOException) {
             coroutineContext.ensureActive()
             throw e
         } finally {
-            cancelHandle?.dispose()
             connection.disconnect()
         }
     }

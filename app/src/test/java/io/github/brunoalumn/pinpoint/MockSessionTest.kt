@@ -4,9 +4,11 @@ import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.core.LingerConfig
 import io.github.brunoalumn.pinpoint.core.LingerMode
+import io.github.brunoalumn.pinpoint.core.LingerPace
 import io.github.brunoalumn.pinpoint.core.LoopMode
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.SavedRoute
+import io.github.brunoalumn.pinpoint.mock.BuildingLookupState
 import io.github.brunoalumn.pinpoint.mock.MockSession
 import io.github.brunoalumn.pinpoint.mock.MoveMode
 import io.github.brunoalumn.pinpoint.mock.RunState
@@ -75,6 +77,42 @@ class MockSessionTest {
         session.tick(1.0)
         assertEquals("wanders once resumed", MoveMode.LINGER, state.mode)
         assertTrue(state.injecting)
+    }
+
+    @Test fun `changing linger settings keeps a paused route mocked`() {
+        val configs = listOf(LingerConfig(LingerMode.AREA, 100.0), LingerConfig(LingerMode.BUILDING))
+        for (first in configs) for (second in configs) {
+            session.startRoute(route.copy(linger = true), first)
+            session.pause()
+            session.seekRoute(1.0)
+            session.tick(1.0)
+            session.updateLinger(second)
+            session.tick(1.0)
+            assertTrue("$first to $second", state.injecting)
+            assertEquals(MoveMode.ROUTE, state.mode)
+            assertNull("nothing to look up while paused", state.lingerAt)
+            session.resume()
+            session.tick(1.0)
+            assertTrue(state.injecting)
+            if (second.mode == LingerMode.AREA) assertEquals(MoveMode.LINGER, state.mode) else assertNotNull(state.lingerAt)
+        }
+    }
+
+    @Test fun `pausing while the building is looked up can be resumed`() {
+        session.startRoute(route.copy(linger = true), LingerConfig(LingerMode.BUILDING))
+        session.seekRoute(1.0)
+        session.tick(1.0)
+        assertEquals(BuildingLookupState.SEARCHING, state.buildingLookup)
+        session.pause()
+        // Settings may change before the clock ticks again.
+        session.updateLinger(LingerConfig(LingerMode.BUILDING, pace = LingerPace.ACTIVE))
+        assertTrue(state.injecting)
+        assertEquals(MoveMode.ROUTE, state.mode)
+        session.tick(1.0)
+        assertEquals(BuildingLookupState.IDLE, state.buildingLookup)
+        session.resume()
+        session.tick(1.0)
+        assertEquals(BuildingLookupState.SEARCHING, state.buildingLookup)
     }
 
     @Test fun `a finished route stays at its end after a pause`() {

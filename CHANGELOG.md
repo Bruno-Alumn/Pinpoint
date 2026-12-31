@@ -2,6 +2,30 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.2
+
+Your real location stays hidden in more situations, and updates are checked before they are installed.
+
+### Privacy
+- **Paused routes stay mocked**: changing Linger settings while a route is paused no longer lets the real location through, and a paused route keeps its position when Android restarts Pinpoint.
+- **Fewer gaps**: if Android drops a location source while mocking, Pinpoint brings it back within seconds. Restarts and brief errors no longer let real positions slip in between.
+- **Honest status**: the route player says so when a paused joystick has given the real location back.
+
+### Updates
+- **Checked downloads**: an update is compared with the size and SHA-256 GitHub publishes, and with the app and key it replaces, before Android's installer opens.
+- **Cancel and retry**: a download can be cancelled, a failed one retried directly, and one that is already there is not fetched again.
+- **No surprise stop**: while a location is being mocked, the installer waits for you, because installing ends the session.
+- **Clearer messages**: a busy GitHub, a release still being published, and a phone that is too old are told apart.
+
+### Performance
+- **Faster map and search on slow connections**: requests that are no longer needed end at once instead of holding their connection until it times out.
+
+### Design
+- **Tags at a glance**: favorites show their tags as plain text instead of rows of small badges, and coordinates only when there are no tags.
+- **Plainer offline maps**: the download section says how large an area is and whether it is already available, and tile counts and zoom levels are gone from downloads, messages, and cache settings.
+- **Straight to the setting**: "Manage cache" and the update message open Settings at the matching section instead of the top.
+- **Calmer panels**: the live session bar and offline messages lose their outlines, and the routine preview header fits on two lines.
+
 ## 1.15.1
 
 Smoother routines after wandering, unsaved imports that survive, and calmer screens.

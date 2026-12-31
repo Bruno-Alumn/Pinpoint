@@ -19,7 +19,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -113,7 +112,6 @@ fun OfflineAreaSheetSection(
             OfflinePlanSummary(
                 plan = plan,
                 estimating = estimating,
-                activeLayer = activeLayer,
                 stats = stats,
                 limitMb = limitMb,
                 limitBytes = limitBytes,
@@ -165,7 +163,7 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "${progress.completed} / ${progress.total} tiles · ${Format.bytes(progress.bytesDownloaded)}",
+                        Format.bytes(progress.bytesDownloaded),
                         style = MaterialTheme.typography.bodySmall.tabular,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -196,7 +194,6 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
 private fun OfflinePlanSummary(
     plan: OfflineRegionPlan?,
     estimating: Boolean,
-    activeLayer: MapLayer,
     stats: CacheStats,
     limitMb: Int,
     limitBytes: Long,
@@ -222,78 +219,37 @@ private fun OfflinePlanSummary(
     val extra = MaterialTheme.extra
     when {
         plan.totalTiles == 0 -> Text(
-            "No tiles available for this view",
+            "No map to download for this view",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        plan.exceedsLimit -> Surface(
-            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-            shape = MaterialTheme.shapes.medium,
-            color = extra.pausedContainer,
-            contentColor = extra.onPausedContainer,
-            border = BorderStroke(1.dp, extra.paused.copy(alpha = 0.35f)),
-        ) {
-            Row(
-                Modifier.padding(12.dp).semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Rounded.WarningAmber, null, Modifier.size(20.dp), tint = extra.paused)
-                Text(
-                    "Area too large (${plan.totalTiles} tiles, max ${plan.maxAllowedTiles}). Zoom in closer or pick Overview.",
-                    style = MaterialTheme.typography.bodySmall.tabular,
-                    color = extra.onPausedContainer,
-                )
-            }
-        }
+        plan.exceedsLimit -> Text(
+            "This area is too large to download. Zoom in or choose less detail.",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = extra.paused,
+        )
 
-        plan.toDownload == 0 -> Surface(
-            modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-            shape = MaterialTheme.shapes.medium,
-            color = extra.live.copy(alpha = if (extra.dark) 0.16f else 0.12f),
-            border = BorderStroke(1.dp, extra.live.copy(alpha = 0.35f)),
-        ) {
-            Row(
-                Modifier.padding(12.dp).semantics(mergeDescendants = true) {},
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(Icons.Rounded.CheckCircle, null, Modifier.size(20.dp), tint = extra.live)
-                Column {
-                    Text(
-                        "All ${plan.totalTiles} tiles are already cached",
-                        style = MaterialTheme.typography.bodyMedium.tabular,
-                    )
-                    Text(
-                        "${OfflineMapCache.offlineLayerLabel(activeLayer)} · ${plan.zoomLabel}",
-                        style = MaterialTheme.typography.bodySmall.tabular,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
+        plan.toDownload == 0 -> Text(
+            "Available without a connection",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
 
         else -> Column(
             Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            val cachedSuffix = if (plan.alreadyCached > 0) " · ${plan.alreadyCached} cached" else ""
             Text(
-                "${OfflineMapCache.offlineLayerLabel(activeLayer)} · ${plan.zoomLabel} · ${plan.toDownload} tiles (~${Format.bytes(plan.estimatedDownloadBytes)})$cachedSuffix",
-                style = MaterialTheme.typography.bodySmall.tabular,
-                color = MaterialTheme.colorScheme.onSurface,
+                "About ${Format.bytes(plan.estimatedDownloadBytes)}" + if (plan.coversBothLightAndDark) ", for the light and dark map" else "",
+                style = MaterialTheme.typography.bodyMedium.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (plan.coversBothLightAndDark) {
-                Text(
-                    "Vector tiles work offline in both Light and Dark maps.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             if (stats.totalBytes + plan.estimatedDownloadBytes > limitBytes) {
                 Text(
-                    "Exceeds your $limitMb MB cache limit — older tiles will be evicted, or raise the limit in Settings.",
+                    "This goes over the $limitMb MB limit, so older map parts will be removed. You can raise it in Settings.",
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = extra.paused,
                 )
@@ -326,7 +282,7 @@ fun OfflineDownloadPill(
                 trackColor = MaterialTheme.colorScheme.outlineVariant,
             )
             Text(
-                "Saving offline · ${progress.completed}/${progress.total}",
+                "Saving offline · ${(progress.fraction * 100f).toInt()}%",
                 Modifier.padding(start = 8.dp, end = 2.dp),
                 style = MaterialTheme.typography.labelMedium.tabular,
                 maxLines = 1,
@@ -368,9 +324,8 @@ fun StorageAndOfflineContent(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
                 Text("Map cache", style = MaterialTheme.typography.bodyLarge)
-                val tilesSuffix = if (stats.tileCount > 0) " · ${stats.tileCount} tiles" else ""
                 Text(
-                    "${Format.bytes(stats.totalBytes)} of $limitMb MB$tilesSuffix",
+                    "${Format.bytes(stats.totalBytes)} of $limitMb MB",
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -397,7 +352,6 @@ fun StorageAndOfflineContent(
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
             val bucketBytes = bucket.bytesIn(stats)
-            val bucketCount = bucket.countIn(stats)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -405,7 +359,7 @@ fun StorageAndOfflineContent(
                 Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
                     Text(bucket.label, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "${Format.bytes(bucketBytes)} · $bucketCount tiles · ${bucket.detail}",
+                        "${Format.bytes(bucketBytes)} · ${bucket.detail}",
                         style = MaterialTheme.typography.bodySmall.tabular,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
@@ -421,7 +375,7 @@ fun StorageAndOfflineContent(
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
         Text("Cache size limit", style = MaterialTheme.typography.bodyLarge)
         Text(
-            "Older tiles are evicted automatically when the cache reaches this limit",
+            "Older map parts are removed when the cache reaches this limit",
             Modifier.padding(top = 2.dp),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -447,7 +401,7 @@ fun StorageAndOfflineContent(
         Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
             Text("Download visible map area", style = MaterialTheme.typography.bodyLarge)
             Text(
-                if (regions.isEmpty()) "Pre-cache the current view for offline use"
+                if (regions.isEmpty()) "Save the current view for offline use"
                 else "${regions.size} saved offline ${if (regions.size == 1) "area" else "areas"}",
                 style = MaterialTheme.typography.bodySmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -465,7 +419,7 @@ fun StorageAndOfflineContent(
             val dateText = Format.backupDate(region.savedAt)
             val detailParts = buildList {
                 add(OfflineMapCache.offlineLayerLabel(region.layer))
-                add(if (region.minZoom == region.maxZoom) "z${region.minZoom}" else "z${region.minZoom}–${region.maxZoom}")
+                add(region.detail.label)
                 add(Format.bytes(region.bytes))
                 if (dateText != null) add(dateText)
             }

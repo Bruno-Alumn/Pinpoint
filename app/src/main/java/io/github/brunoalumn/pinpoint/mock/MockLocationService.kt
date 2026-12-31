@@ -97,7 +97,12 @@ class MockLocationService : Service() {
             }
             val prefs = app.store.prefs.value
             session.setJoystickSpeed(prefs.joystick.speedKmh)
-            if (prefs.run != null) {
+            val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) }
+            if (held != null) {
+                // The paused route itself is gone, but the position it was holding has to stay mocked.
+                app.store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, lastPaused = false) }
+                session.teleport(held.name, held.at, lingerConfig = prefs.settings.linger)
+            } else if (prefs.run != null) {
                 if (!prefs.lastPaused) {
                     stickyRoutineAnchor(prefs.run, prefs.lastPlace)?.let { anchor ->
                         session.teleport(anchor.name, anchor.at, lingerConfig = prefs.settings.linger)
@@ -169,6 +174,16 @@ class MockLocationService : Service() {
         scope.launch {
             session.state.map { it.run == RunState.PAUSED }.distinctUntilChanged().collect { paused ->
                 app.store.setLastPaused(paused)
+            }
+        }
+        scope.launch {
+            session.state.map { it.injecting }.distinctUntilChanged().collect { injecting ->
+                app.store.updatePrefs { if (it.injecting == injecting) it else it.copy(injecting = injecting) }
+            }
+        }
+        scope.launch {
+            session.state.map(::heldPlace).distinctUntilChanged().collect { held ->
+                app.store.updatePrefs { if (it.held == held) it else it.copy(held = held) }
             }
         }
         // Stop cleanly if mock-location permission is revoked while a pin is paused and parked.
@@ -333,8 +348,9 @@ class MockLocationService : Service() {
                     // Retry once after a short pause on transient provider hiccups if mock access is still held.
                     if (consecutiveProviderErrors == 0 && app.access.refresh()) {
                         consecutiveProviderErrors++
-                        providers.remove()
+                        // The providers keep the last position until they are replaced, rather than let real fixes in.
                         delay(PROVIDER_RETRY_DELAY_MS)
+                        providers.remove()
                         continue
                     }
                     app.controller.stop()
@@ -709,6 +725,10 @@ class MockLocationService : Service() {
             val result = ((normBase + offset) % 360.0 + 360.0) % 360.0
             return if (result >= 360.0) 0.0 else result
         }
+
+        /** See [io.github.brunoalumn.pinpoint.data.Prefs.held]. */
+        internal fun heldPlace(state: MockState): Place? =
+            if (state.run == RunState.PAUSED && state.injecting) state.position?.let { Place("last", state.name, it) } else null
 
         internal fun shouldRestoreStickyPlace(lastPlace: Place?, lastPaused: Boolean): Boolean =
             !lastPaused && lastPlace != null && Geo.isValid(lastPlace.at.lat, lastPlace.at.lng)

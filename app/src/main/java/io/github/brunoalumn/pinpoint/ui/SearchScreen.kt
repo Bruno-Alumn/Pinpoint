@@ -73,6 +73,7 @@ import io.github.brunoalumn.pinpoint.core.CoordinateParser
 import io.github.brunoalumn.pinpoint.core.Geo
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.LibraryFilter
+import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
@@ -264,7 +265,7 @@ fun SearchScreen(vm: MainViewModel) {
                     if (library.favorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
                         items(library.favorites.take(5), key = { "f" + it.id }) {
-                            PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true, tags = it.tags)
+                            PlaceRow(it.name, favoriteDetail(it), it.at, vm, star = true)
                         }
                     }
                     // Only places can be picked, so past routes are no use there.
@@ -309,7 +310,7 @@ fun SearchScreen(vm: MainViewModel) {
                     if (matchingFavorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
                         items(matchingFavorites, key = { "mf" + it.id }) {
-                            PlaceRow(it.name, Format.coordinates(it.at), it.at, vm, star = true, tags = it.tags)
+                            PlaceRow(it.name, favoriteDetail(it), it.at, vm, star = true)
                         }
                     }
                     if (matchingRecent.isNotEmpty()) {
@@ -374,6 +375,11 @@ fun SearchScreen(vm: MainViewModel) {
 private fun detail(text: String, from: LatLng, to: LatLng, units: Units): String =
     listOf(Format.distance(Geo.distance(from, to), units), text).filter { it.isNotEmpty() }.joinToString("  ·  ")
 
+/** What tells favorites apart: the user's own tags, the one being filtered by first, or else where they are. */
+internal fun favoriteDetail(place: Place, activeTag: String? = null): String =
+    place.tags.sortedByDescending { it.equals(activeTag, ignoreCase = true) }
+        .joinToString(", ").ifEmpty { Format.coordinates(place.at) }
+
 @Composable
 private fun PlaceRow(
     name: String,
@@ -381,7 +387,6 @@ private fun PlaceRow(
     at: LatLng,
     vm: MainViewModel,
     star: Boolean = false,
-    tags: List<String> = emptyList(),
 ) = ListRow(
     icon = if (star) Icons.Rounded.Star else Icons.Rounded.Place,
     title = name,
@@ -389,11 +394,6 @@ private fun PlaceRow(
     onClick = { vm.show(name, at) },
     tint = if (star) MaterialTheme.extra.star else MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel = "Show on map",
-    footer = if (tags.isNotEmpty()) {
-        { TagBadgeRow(tags) }
-    } else {
-        null
-    },
 ) {
     if (vm.picking == null) PlainIconButton(Icons.Rounded.NearMe, "Teleport to $name", { vm.teleportTo(name, at) }, tint = MaterialTheme.colorScheme.secondary)
 }

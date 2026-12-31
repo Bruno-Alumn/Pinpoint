@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.ui
 
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.data.Units
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -11,6 +12,15 @@ import java.time.ZonedDateTime
 import java.util.Locale
 
 class FormatTest {
+
+    @Test
+    fun favoritesShowTheirTagsWithTheFilteredOneFirst() {
+        val at = LatLng(48.86061, 2.33764)
+        val louvre = Place(id = "1", name = "Louvre", at = at, tags = listOf("Paris", "Museums", "Art"))
+        assertEquals("Paris, Museums, Art", favoriteDetail(louvre))
+        assertEquals("Museums, Paris, Art", favoriteDetail(louvre, "museums"))
+        assertEquals(Format.coordinates(at), favoriteDetail(louvre.copy(tags = emptyList()), "museums"))
+    }
 
     @Test
     fun nonFiniteNumbersNeverThrow() {

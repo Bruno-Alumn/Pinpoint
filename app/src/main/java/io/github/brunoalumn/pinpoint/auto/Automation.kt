@@ -267,7 +267,7 @@ class AlarmReceiver : BroadcastReceiver() {
                     try {
                         if (event == SystemEvent.RESET_AND_RESCHEDULE) {
                             // Clear any stale pre-reboot/pre-upgrade run so a future sticky restart cannot resurrect it.
-                            app.store.updatePrefs { it.copy(run = null) }
+                            app.store.updatePrefs { it.copy(run = null, held = null) }
                         }
                         if (event == SystemEvent.WAKE_AND_RESCHEDULE) {
                             // Wake any staying routine so its deadline and alarm re-sync to the new wall clock.

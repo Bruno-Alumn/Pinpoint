@@ -716,6 +716,37 @@ class MockEdgeCasesTest {
     }
 
     @Test
+    fun onlyAPausedRouteHoldsItsPlaceForARestart() {
+        val session = MockSession()
+        val held = { MockLocationService.heldPlace(session.state.value) }
+        assertNull(held())
+        session.startRoute(SavedRoute("r", "Trip", path = listOf(RoutePoint(0.0, 0.0), RoutePoint(0.0, 0.01)), speedKmh = 36.0))
+        session.tick(10.0)
+        assertNull("a playing route is restored from its last place", held())
+        session.pause()
+        assertEquals(Place("last", "Trip", session.state.value.position!!), held())
+        session.resume()
+        assertNull(held())
+        session.teleport("Home", LatLng(1.0, 1.0))
+        session.pause()
+        assertNull("a paused pin gives the real location back", held())
+    }
+
+    @Test
+    fun brokenProvidersAreTriedAgainAfterAWhile() {
+        val broken = MockProviders.BrokenProviders()
+        assertTrue(broken.due(0L).isEmpty())
+        broken.add("gps", 1_000L)
+        assertTrue(broken.due(1_000L).isEmpty())
+        val later = 1_000L + MockProviders.BrokenProviders.RETRY_NANOS
+        assertEquals(listOf("gps"), broken.due(later))
+        assertTrue("handed out once", broken.due(later).isEmpty())
+        broken.add("gps", later)
+        broken.clear()
+        assertTrue(broken.due(Long.MAX_VALUE).isEmpty())
+    }
+
+    @Test
     fun midRouteLoopSpeedRealisticChangesUpdateStatusSynchronouslyAndNotificationShowsPausedAndLap() {
         val session = MockSession()
         val path = listOf(RoutePoint(43.3180, -1.9810), RoutePoint(43.3270, -1.9810)) // ~1000 m

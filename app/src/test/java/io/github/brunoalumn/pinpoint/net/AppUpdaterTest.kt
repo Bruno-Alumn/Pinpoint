@@ -1,8 +1,12 @@
 package io.github.brunoalumn.pinpoint.net
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -10,15 +14,165 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class AppUpdaterTest {
+
+    private val apk = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(40_000) { (it * 7).toByte() }
+    private val apkSha = MessageDigest.getInstance("SHA-256").digest(apk).joinToString("") { "%02x".format(it) }
+    private val apkUrl = "https://github.com/Bruno-Alumn/Pinpoint/releases/download/v9.0.0/Pinpoint-v9.0.0.apk"
+    private val cdnUrl = "https://release-assets.githubusercontent.com/pinpoint.apk"
+
+    private fun update(size: Long = apk.size.toLong(), sha: String? = apkSha, url: String = apkUrl) =
+        ReleaseUpdate("9.0.0", "v9.0.0", url, "Pinpoint-v9.0.0.apk", size, AppUpdater.RELEASES_URL, "", sha)
+
+    private class FakeConnection(
+        private val code: Int,
+        private val body: InputStream = ByteArrayInputStream(ByteArray(0)),
+        private val length: Long = -1,
+        private val location: String? = null,
+    ) : HttpURLConnection(URL("https://github.com/")) {
+        val dropped = CountDownLatch(1)
+        override fun connect() = Unit
+        override fun disconnect() = dropped.countDown()
+        override fun usingProxy() = false
+        override fun getResponseCode() = code
+        override fun getInputStream() = body
+        override fun getContentLengthLong() = length
+        override fun getHeaderField(name: String?) = location.takeIf { name == "Location" }
+    }
+
+    /** Runs [body] with a fresh folder. */
+    private fun inFolder(body: suspend (File) -> Unit) = runBlocking {
+        val dir = Files.createTempDirectory("pinpoint-updater-test").toFile()
+        try {
+            body(dir)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private suspend fun fails(dir: File, update: ReleaseUpdate, open: (String) -> HttpURLConnection): String {
+        try {
+            AppUpdater.downloadApk(dir, update, open)
+        } catch (e: IOException) {
+            assertTrue("leaves nothing behind", dir.listFiles().orEmpty().isEmpty())
+            return e.message.orEmpty()
+        }
+        fail("should not have been accepted")
+        return ""
+    }
+
+    @Test
+    fun downloadsAcrossARedirectAndKeepsWhatIsIntact() = inFolder { dir ->
+        File(dir, "pinpoint-8.0.0.apk").writeText("old")
+        val asked = ArrayList<String>()
+        val open = { url: String ->
+            asked += url
+            if (url == apkUrl) FakeConnection(302, location = cdnUrl) else FakeConnection(200, ByteArrayInputStream(apk), apk.size.toLong())
+        }
+        val progress = ArrayList<Long>()
+        val file = AppUpdater.downloadApk(dir, update(), open) { done, _ -> progress += done }
+        assertArrayEquals(apk, file.readBytes())
+        assertEquals(listOf(apkUrl, cdnUrl), asked)
+        assertEquals(apk.size.toLong(), progress.last())
+        assertEquals("the old version is gone", listOf(file.name), dir.list()!!.toList())
+
+        assertEquals(file, AppUpdater.downloadApk(dir, update(), open))
+        assertEquals("not downloaded twice", 2, asked.size)
+
+        file.writeBytes(apk.copyOf(100))
+        assertArrayEquals(apk, AppUpdater.downloadApk(dir, update(), open).readBytes())
+        assertEquals("a damaged file is replaced", 4, asked.size)
+    }
+
+    @Test
+    fun rejectsAnythingButTheReleasedApk() = inFolder { dir ->
+        fun ok(body: ByteArray, length: Long = body.size.toLong()) = { _: String -> FakeConnection(200, ByteArrayInputStream(body), length) }
+        val altered = apk.copyOf().also { it[30_000] = (it[30_000] + 1).toByte() }
+        assertTrue(fails(dir, update(), ok(altered)).contains("does not match"))
+        assertTrue(fails(dir, update(), ok(apk.copyOf(500))).contains("instead of"))
+        assertTrue("without a stated length", fails(dir, update(), ok(apk.copyOf(500), -1)).contains("Incomplete"))
+        assertTrue(fails(dir, update()) { FakeConnection(404) }.contains("404"))
+        assertTrue(fails(dir, update()) { FakeConnection(302, location = "https://example.com/a.apk") }.contains("Untrusted"))
+        assertTrue(fails(dir, update()) { FakeConnection(302, location = apkUrl) }.contains("loop"))
+        var hop = 0
+        assertTrue(fails(dir, update()) { FakeConnection(302, location = "$cdnUrl?${hop++}") }.contains("Too many"))
+        assertTrue(fails(dir, update(url = "https://example.com/a.apk")) { error("must not connect") }.contains("Untrusted"))
+    }
+
+    @Test
+    fun cancellingInterruptsAReadThatIsStuck() = inFolder { dir ->
+        val reading = CountDownLatch(1)
+        lateinit var connection: FakeConnection
+        connection = FakeConnection(200, object : InputStream() {
+            override fun read() = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                reading.countDown()
+                if (!connection.dropped.await(20, TimeUnit.SECONDS)) return -1
+                throw IOException("Socket closed")
+            }
+        }, apk.size.toLong())
+        coroutineScope {
+            val job = launch(Dispatchers.IO) { AppUpdater.downloadApk(dir, update(), { connection }) }
+            assertTrue(reading.await(10, TimeUnit.SECONDS))
+            val since = System.nanoTime()
+            job.cancelAndJoin()
+            assertTrue("took too long", System.nanoTime() - since < 5_000_000_000L)
+        }
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+        val open = { _: String -> FakeConnection(200, ByteArrayInputStream(apk), apk.size.toLong()) }
+        assertArrayEquals("can start over", apk, AppUpdater.downloadApk(dir, update(), open).readBytes())
+    }
+
+    @Test
+    fun readsTheDigestAndTellsAnUnfinishedReleaseFromNoRelease() {
+        assertEquals(apkSha, AppUpdater.sha256Of(" SHA256:${apkSha.uppercase(Locale.ROOT)}"))
+        listOf(null, "", apkSha, "sha256:12", "md5:$apkSha", "sha256:" + "g".repeat(64)).forEach { assertNull(AppUpdater.sha256Of(it)) }
+
+        fun release(assets: String, extra: String = "") = """{"tag_name":"v9.0.0"$extra,"assets":[$assets]}"""
+        val asset = """{"name":"Pinpoint-v9.0.0.apk","browser_download_url":"$apkUrl","size":5,"digest":"sha256:$apkSha"}"""
+        assertEquals(apkSha, AppUpdater.latestOrThrow(release(asset), "1.0.0")?.apkSha256)
+        assertNull(AppUpdater.latestOrThrow(release(""), "9.0.0"))
+        assertNull(AppUpdater.latestOrThrow(release("", ""","draft":true"""), "1.0.0"))
+        try {
+            AppUpdater.latestOrThrow(release(""), "1.0.0")
+            fail("an APK is missing")
+        } catch (e: ReleaseNotReadyException) {
+            assertEquals("9.0.0", e.version)
+        }
+        listOf("", "<html>", "[]", "{}").forEach { body ->
+            try {
+                AppUpdater.latestOrThrow(body, "1.0.0")
+                fail("unreadable: $body")
+            } catch (_: IOException) {
+            }
+        }
+    }
+
+    @Test
+    fun onlyANewerBuildOfThisAppBySameSignerIsAnUpdate() {
+        fun check(name: String = "a", code: Long = 2, signers: Set<String> = setOf("s")) =
+            AppUpdater.isUpdateOf(name, code, signers, own = "a", ownCode = 1, ownSigners = setOf("s"))
+        assertTrue(check())
+        assertTrue("not reported, so left to Android", check(signers = emptySet()))
+        assertFalse(check(name = "b"))
+        assertFalse(check(code = 1))
+        assertFalse(check(signers = setOf("t")))
+        assertTrue("moved on to a new key", check(signers = setOf("s", "t")))
+    }
 
     @Test
     fun comparesSemanticVersionsNumerically() {

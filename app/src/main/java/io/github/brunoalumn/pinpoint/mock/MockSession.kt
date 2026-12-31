@@ -296,6 +296,12 @@ class MockSession {
             _state.value = now.copy(lingerConfig = clean)
             return
         }
+        if (now.run == RunState.PAUSED && now.mode == MoveMode.ROUTE) {
+            // Wandering would give the real location back while paused. Resuming picks the new settings up.
+            if (now.lingerAt != null) lookupGeneration++
+            _state.value = now.copy(lingerConfig = clean, lingerAt = null, buildingLookup = BuildingLookupState.IDLE)
+            return
+        }
         val inLinger = now.mode == MoveMode.LINGER || now.lingerAt != null
         if (!inLinger) {
             _state.value = now.copy(lingerConfig = clean)
@@ -805,14 +811,18 @@ class MockSession {
                     )
                     return MockFix(r.position, nextLinger.bearing, nextLinger.speedMps, r.elevation)
                 }
-                val triggerBuildingLinger = r.finished && now.route?.route?.linger == true && !wanders
+                val triggerBuildingLinger = r.finished && !sim.paused && now.route?.route?.linger == true && !wanders
                 if (triggerBuildingLinger && now.lingerAt != r.position) lookupGeneration++
                 _state.value = now.copy(
                     position = r.position,
                     bearing = r.bearing,
                     speedMps = r.speedMps,
                     lingerAt = r.position.takeIf { triggerBuildingLinger },
-                    buildingLookup = if (triggerBuildingLinger) BuildingLookupState.SEARCHING else now.buildingLookup,
+                    buildingLookup = when {
+                        triggerBuildingLinger -> BuildingLookupState.SEARCHING
+                        now.lingerAt != null -> BuildingLookupState.IDLE
+                        else -> now.buildingLookup
+                    },
                     route = now.route?.copy(
                         travelled = r.travelled,
                         remaining = r.remaining,

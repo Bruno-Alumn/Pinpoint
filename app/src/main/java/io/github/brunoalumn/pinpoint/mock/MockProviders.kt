@@ -41,6 +41,8 @@ internal data class FixMetadata(
 class MockProviders(context: Context) {
     private val manager = context.getSystemService(LocationManager::class.java)
     private val active = mutableSetOf<String>()
+    /** Providers that broke while in use, and when to try them again. */
+    private val broken = BrokenProviders()
     private var closed = false
 
     /** Throws [SecurityException] when Pinpoint is not the selected mock location app. */
@@ -49,11 +51,22 @@ class MockProviders(context: Context) {
         val meta = computeFixMetadata(fix)
         synchronized(providerLock) {
             if (closed) return
-            if (active.isEmpty()) install()
+            val fresh = active.isEmpty()
+            if (fresh) install()
             val (time, elapsed) = processClock.next(
                 rawTimeMs = System.currentTimeMillis(),
                 rawElapsedNanos = SystemClock.elapsedRealtimeNanos(),
             )
+            if (fresh) (candidates - active).forEach { broken.add(it, elapsed) }
+            broken.due(elapsed).forEach { provider ->
+                try {
+                    add(provider)
+                } catch (e: SecurityException) {
+                    throw e
+                } catch (_: RuntimeException) {
+                    broken.add(provider, elapsed)
+                }
+            }
             var failed: MutableList<String>? = null
             for (provider in active) {
                 val location = location(provider, fix, meta, time, elapsed)
@@ -78,8 +91,9 @@ class MockProviders(context: Context) {
                     active.clear()
                     throw e
                 } catch (_: RuntimeException) {
-                    // This provider is no longer mockable on this build; keep feeding the rest.
+                    // Keep feeding the rest. Apps that use this one see the real location until it is back.
                     active -= provider
+                    broken.add(provider, elapsed)
                 }
             }
         }
@@ -88,6 +102,7 @@ class MockProviders(context: Context) {
     /** Hands the providers back, so real fixes flow again. */
     fun remove() {
         synchronized(providerLock) {
+            broken.clear()
             if (active.isEmpty()) return
             active.forEach(::removeQuietly)
             active.clear()
@@ -117,12 +132,14 @@ class MockProviders(context: Context) {
         }
     }
 
+    private val candidates = buildList {
+        add(LocationManager.GPS_PROVIDER)
+        add(LocationManager.NETWORK_PROVIDER)
+        if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
+    }
+
     private fun install() {
-        val candidates = buildList {
-            add(LocationManager.GPS_PROVIDER)
-            add(LocationManager.NETWORK_PROVIDER)
-            if (Build.VERSION.SDK_INT >= 31) add(LocationManager.FUSED_PROVIDER)
-        }
+        broken.clear()
         runInstallProviders(
             candidates = candidates,
             addProvider = { provider ->
@@ -201,6 +218,26 @@ class MockProviders(context: Context) {
             speedAccuracyMetersPerSecond = meta.speedAccuracyMps
             this.time = time
             elapsedRealtimeNanos = elapsed
+        }
+    }
+
+    internal class BrokenProviders {
+        private val retryAt = HashMap<String, Long>()
+
+        fun add(provider: String, nowNanos: Long) {
+            retryAt[provider] = nowNanos + RETRY_NANOS
+        }
+
+        /** Hands out the providers whose time has come. Those that still fail have to be added again. */
+        fun due(nowNanos: Long): List<String> {
+            if (retryAt.isEmpty()) return emptyList()
+            return retryAt.filterValues { it <= nowNanos }.keys.toList().onEach(retryAt::remove)
+        }
+
+        fun clear() = retryAt.clear()
+
+        companion object {
+            const val RETRY_NANOS = 5_000_000_000L
         }
     }
 

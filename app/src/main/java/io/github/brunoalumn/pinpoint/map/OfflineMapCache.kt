@@ -59,7 +59,6 @@ enum class CacheBucket(
     );
 
     fun bytesIn(stats: CacheStats): Long = stats.bytesFor(prefixes)
-    fun countIn(stats: CacheStats): Int = stats.countFor(prefixes)
 }
 
 /** Pre-flight estimate and tile list for pre-caching a visible map area. */
@@ -80,9 +79,6 @@ data class OfflineRegionPlan(
 ) {
     val coversBothLightAndDark: Boolean
         get() = layer == MapLayer.STANDARD || layer == MapLayer.DARK
-
-    val zoomLabel: String
-        get() = if (minZoom == maxZoom) "z$minZoom" else "z$minZoom–$maxZoom"
 }
 
 /** Live progress snapshot emitted during an offline region download. */

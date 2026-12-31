@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -272,7 +271,7 @@ fun RoutineDryRunCard(
                     headerDetail,
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -362,7 +361,7 @@ fun RoutinePreviewSheet(
             )
             val totals = listOfNotNull(
                 timeline.totalDurationSeconds.takeIf { it > 0.0 }?.let {
-                    "~${Format.duration(it)} ${if (timeline.atEnd == AtEnd.REPEAT) "per round" else "in total"}"
+                    "~${Format.duration(it)} ${if (timeline.atEnd == AtEnd.REPEAT) "per cycle" else "in total"}"
                 },
                 timeline.totalTravelMeters.takeIf { it >= 40.0 }?.let { Format.distance(it, units) },
             )

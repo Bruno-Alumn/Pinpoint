@@ -606,7 +606,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         onSelectTag = { tag -> vm.mapFavoriteTag = tag },
         onManageCache = {
             vm.layersSheetOpen = false
-            vm.screen = Screen.SETTINGS
+            vm.openSettings(SettingsSection.STORAGE)
         },
     )
     if (vm.askOverlay) AlertDialog(

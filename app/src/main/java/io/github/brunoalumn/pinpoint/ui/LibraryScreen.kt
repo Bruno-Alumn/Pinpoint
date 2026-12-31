@@ -308,17 +308,13 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     } else if (filteredFavorites.isEmpty()) item {
                         FilteredEmptyState("No matching favorites", clearFilters)
                     }
-                    val activeTag = (tagFilter as? FavoriteTagFilter.Tag)?.name
                     items(filteredFavorites, key = { it.id }) { place ->
                         val activeHere = mock.injecting && (
                             mock.stationaryPosition?.let { Geo.distance(it, place.at) <= 5.0 } == true ||
                                 mock.origin?.let { Geo.distance(it, place.at) <= 5.0 } == true
                             )
-                        val detail = if (activeHere) {
-                            "${if (paused) "Paused" else "Active"}  ·  ${Format.coordinates(place.at)}"
-                        } else {
-                            Format.coordinates(place.at)
-                        }
+                        val about = favoriteDetail(place, (tagFilter as? FavoriteTagFilter.Tag)?.name)
+                        val detail = if (activeHere) "${if (paused) "Paused" else "Active"}  ·  $about" else about
                         ListRow(
                             icon = Icons.Rounded.Star,
                             title = place.name,
@@ -327,11 +323,6 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             modifier = Modifier.animateItem(),
                             tint = MaterialTheme.extra.star,
                             clickLabel = "Show on map",
-                            footer = if (place.tags.isNotEmpty()) {
-                                { TagBadgeRow(place.tags, activeTag = activeTag) }
-                            } else {
-                                null
-                            },
                         ) {
                             if (activeHere) {
                                 LiveBeaconDot(

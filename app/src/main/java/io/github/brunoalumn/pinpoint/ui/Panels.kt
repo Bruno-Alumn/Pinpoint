@@ -327,14 +327,18 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                 )
             }
             if (favorite != null && favorite.tags.isNotEmpty()) {
-                TagBadgeRow(
-                    tags = favorite.tags,
-                    modifier = Modifier
-                        .padding(top = 4.dp)
+                Text(
+                    favorite.tags.joinToString(", "),
+                    Modifier
                         .clip(MaterialTheme.shapes.extraSmall)
                         .clickable(onClickLabel = "Edit favorite tags", role = Role.Button) {
                             vm.editingFavoriteId = favorite.id
-                        },
+                        }
+                        .padding(vertical = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -652,6 +656,8 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                         "Jump to ${(shownProgress * 100f).roundToInt()}%",
                         shownActivity,
                     ).joinToString("  ·  ")
+                    // A paused joystick gives the real location back, wherever the route is.
+                    paused && mock.mode == MoveMode.JOYSTICK -> "Paused · Real location in use"
                     r.finished -> "Arrived"
                     away -> "Joystick in control"
                     paused -> "Paused · Holding position"

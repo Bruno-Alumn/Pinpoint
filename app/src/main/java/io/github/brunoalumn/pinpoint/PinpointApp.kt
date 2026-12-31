@@ -30,6 +30,7 @@ import io.github.brunoalumn.pinpoint.widget.WidgetState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -81,6 +82,8 @@ class PinpointApp : Application() {
     override fun onCreate() {
         super.onCreate()
         scope.launch {
+            // A service that Android restarts takes the providers over at once, with no real fix in between.
+            if (store.prefs.value.injecting) delay(RESTART_GRACE_MS)
             MockProviders(this@PinpointApp).clearLeftovers { !session.state.value.active }
         }
         scope.launch {
@@ -158,6 +161,8 @@ class PinpointApp : Application() {
     internal enum class TrimAction { NONE, TILES_ONLY, TILES_AND_ELEVATION }
 
     internal companion object {
+        /** Starting up can be slow on a phone that has just run out of memory. */
+        private const val RESTART_GRACE_MS = 5_000L
         internal fun trimActionForLevel(level: Int): TrimAction = when {
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> TrimAction.TILES_AND_ELEVATION
             level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> TrimAction.TILES_ONLY
