@@ -187,9 +187,16 @@ class JoystickOverlay(
         }
     }
 
+    private val permissionCheck = Runnable { endWithoutPermission() }
+
     /** Withdrawing the permission only hides the window. Without this, a locked stick would go on moving with nothing to stop it. */
     private val permissionWatch = AppOpsManager.OnOpChangedListener { _, _ ->
-        main.post(::endWithoutPermission)
+        main.post(permissionCheck)
+    }
+
+    private fun stopWatching() {
+        ops.stopWatchingMode(permissionWatch)
+        main.removeCallbacks(permissionCheck)
     }
 
     private fun endWithoutPermission() {
@@ -239,7 +246,7 @@ class JoystickOverlay(
                 override fun onViewDetachedFromWindow(v: View) {
                     if (this@JoystickOverlay.view === v) {
                         this@JoystickOverlay.view = null
-                        ops.stopWatchingMode(permissionWatch)
+                        stopWatching()
                         this@JoystickOverlay.owner?.stop()
                         this@JoystickOverlay.owner = null
                         miniAnchor = null
@@ -267,7 +274,7 @@ class JoystickOverlay(
     fun hide() {
         val view = view ?: return
         this.view = null
-        ops.stopWatchingMode(permissionWatch)
+        stopWatching()
         miniAnchor = null
         draggedWhileExpanded = false
         try {

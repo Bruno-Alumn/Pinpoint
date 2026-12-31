@@ -185,7 +185,7 @@ fun LingerControls(
                 text = summary,
                 modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
                 style = MaterialTheme.typography.bodyMedium.tabular,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             val turn by animateFloatAsState(if (open) 180f else 0f, label = "lingerChevron")

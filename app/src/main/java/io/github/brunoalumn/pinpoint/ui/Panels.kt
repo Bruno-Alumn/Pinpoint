@@ -327,7 +327,7 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                     Format.coordinates(target),
                     style = MaterialTheme.typography.bodyMedium.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
             }
             if (favorite != null && favorite.tags.isNotEmpty()) {
@@ -502,7 +502,7 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
                 },
                 style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -873,7 +873,7 @@ private fun RouteOptions(
             ).joinToString("  ·  "),
             Modifier.weight(1f).padding(horizontal = 10.dp),
             style = MaterialTheme.typography.bodyMedium.tabular,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")

@@ -1,5 +1,8 @@
 package io.github.brunoalumn.pinpoint
 
+import io.github.brunoalumn.pinpoint.mock.JoystickState
+import io.github.brunoalumn.pinpoint.mock.MockState
+import io.github.brunoalumn.pinpoint.auto.Steering
 import io.github.brunoalumn.pinpoint.auto.AtEnd
 import io.github.brunoalumn.pinpoint.auto.Command
 import io.github.brunoalumn.pinpoint.auto.Routine
@@ -580,5 +583,39 @@ class RoutineTest {
             assertTrue(bad is Command.Invalid)
         }
         assertTrue(Command.parse(null, library) { null } is Command.Invalid)
+    }
+
+    @Test fun `opening the joystick and closing it again does not end a stay`() = day { stage, runner ->
+        val quick = commute.copy(steps = commute.steps.map { it.copy(linger = false, by = Travel.TELEPORT) })
+        runner.start(quick)
+        minutes(1)
+        stage.session.showJoystick(true)
+        minutes(1)
+        assertEquals(0, runner.status.value!!.step)
+        stage.session.showJoystick(false)
+        minutes(30)
+        assertEquals(1, runner.status.value!!.step)
+        stage.session.showJoystick(true)
+        minutes(1)
+        assertNotNull(runner.status.value)
+        stage.session.stick(1.0, 0.0, true)
+        minutes(1)
+        assertNull("steering still takes over", runner.status.value)
+    }
+
+    @Test fun `the slightest steering takes over from a way or from wandering`() {
+        val at = home.at
+        for (mode in listOf(MoveMode.ROUTE, MoveMode.LINGER)) {
+            val moving = MockState(run = RunState.RUNNING, mode = mode, position = at)
+            assertTrue(Steering(moving).tookOver(moving.copy(mode = MoveMode.JOYSTICK)))
+        }
+        val pinned = MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, position = at)
+        val open = pinned.copy(mode = MoveMode.JOYSTICK, joystick = JoystickState(visible = true))
+        assertFalse(Steering(pinned).tookOver(open))
+        assertFalse("open from before", Steering(open).tookOver(open))
+        assertTrue(Steering(pinned).tookOver(open.copy(speedMps = 1.0)))
+        assertTrue(Steering(pinned).tookOver(open.copy(joystick = open.joystick.copy(cruise = true))))
+        assertTrue("moved and stopped again", Steering(pinned).tookOver(open.copy(position = work.at)))
+        assertFalse("left behind", Steering(open.copy(speedMps = 1.0)).tookOver(open.copy(position = work.at)))
     }
 }

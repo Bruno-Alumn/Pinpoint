@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.ui
 
+import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import androidx.lifecycle.SavedStateHandle
 import io.github.brunoalumn.pinpoint.auto.AtEnd
 import io.github.brunoalumn.pinpoint.auto.Routine
@@ -310,5 +311,43 @@ class UiStateBundleTest {
         }
         assertEquals(40, restored(40)!!.steps.size)
         assertNull("saving it would lose the last step", restored(41))
+    }
+
+    @Test
+    fun savedRoadRouteKeepsItsWayWithoutLookingItUpAgain() {
+        val stops = listOf(madrid.toRoutePoint(), paris.toRoutePoint())
+        val roads = listOf(madrid.toRoutePoint(), lyon.toRoutePoint(), LatLng(47.0, 3.0).toRoutePoint(), paris.toRoutePoint())
+        val saved = SavedRoute(id = "r1", name = "Drive", stops = stops, path = roads, snap = true, loop = LoopMode.ONCE, speedKmh = 5.0)
+        val left = SavedUiState(draftId = "r1", draftName = "Drive", draftStops = stops, draftSnap = true, draftLoop = LoopMode.ONCE, draftSpeedKmh = 5.0)
+        fun restore(state: SavedUiState, routes: List<SavedRoute> = listOf(saved)): RouteDraft {
+            val handle = SavedStateHandle()
+            UiStateBundle.save(handle, state)
+            return UiStateBundle.buildRestoredDraft(requireNotNull(UiStateBundle.restore(handle)), routes)
+        }
+
+        val same = restore(left.copy(draftLoop = LoopMode.PING_PONG, draftLinger = true, draftRealistic = false))
+        assertEquals(roads, same.path)
+        assertTrue(same.snapped)
+        assertFalse(lacksWay(same))
+        assertEquals(LoopMode.PING_PONG, same.loop)
+        assertTrue(same.linger)
+        assertFalse(same.realistic)
+
+        // Anything that changes the way is looked up again.
+        for (changed in listOf(
+            restore(left.copy(draftStops = stops.reversed())),
+            restore(left.copy(draftLoop = LoopMode.LOOP)),
+            restore(left.copy(draftSpeedKmh = 50.0)),
+            restore(left.copy(draftId = "")),
+            restore(left, emptyList()),
+            restore(left, listOf(saved.copy(path = RoutePlanner.straight(stops)))),
+        )) {
+            assertTrue(lacksWay(changed))
+            assertFalse(changed.snapped)
+        }
+        // Straight lines need nothing looked up, and close a loop by themselves.
+        val straight = restore(left.copy(draftSnap = false, draftLoop = LoopMode.LOOP))
+        assertFalse(lacksWay(straight))
+        assertEquals(RoutePlanner.straight(stops + stops.first()).map { it.latLng }, straight.path.map { it.latLng })
     }
 }

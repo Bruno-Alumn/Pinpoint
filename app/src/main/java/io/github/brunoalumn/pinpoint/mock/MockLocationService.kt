@@ -404,7 +404,7 @@ class MockLocationService : Service() {
         val needsLookup = shouldLookupAltitude(
             looked = effectiveLooked,
             position = fix.position,
-            hasGround = ground != null,
+            hasGround = ground?.covers(needTerrain) == true,
             needTerrain = needTerrain,
             jumped = refreshGeoid,
         )
@@ -417,7 +417,7 @@ class MockLocationService : Service() {
                 val found = if (needTerrain) app.elevation.at(target) else null
                 if (altitudeGen.get() != gen) return@launch
                 if (!needTerrain || found != null) {
-                    ground = Ground(found ?: ground?.height ?: 0.0, offset)
+                    ground = Ground(found, offset)
                     altitudeAt = target
                     altitudeLookupAt = null
                     session.wake.trySend(Unit)
@@ -430,8 +430,11 @@ class MockLocationService : Service() {
             }
         }
         val here = ground ?: return null
-        val target = (fix.elevation ?: here.height) + here.geoidOffset
-        val next = smoothAltitude(altitude, target, dt) ?: return null
+        // Past the end of a route with elevation of its own, the last height holds until the terrain is known.
+        val next = when (val height = fix.elevation ?: here.height) {
+            null -> altitude
+            else -> smoothAltitude(altitude, height + here.geoidOffset, dt)
+        } ?: return null
         altitude = next
         val msl = (next - here.geoidOffset).takeIf { it.isFinite() }
         return AltitudeSample(next, msl)
@@ -444,7 +447,10 @@ class MockLocationService : Service() {
         bearingWave = (bearingWave * keep + kick * bearingRandom.nextGaussian()).coerceIn(-2.0, 2.0)
     }
 
-    private class Ground(val height: Double, val geoidOffset: Double)
+    /** What was looked up for a place. [height] is null when a route's own elevation made the terrain unnecessary. */
+    internal class Ground(val height: Double?, val geoidOffset: Double) {
+        fun covers(needTerrain: Boolean) = !needTerrain || height != null
+    }
 
     /** Movement has to go on with the screen off. Standing still does not need the CPU awake. */
     private fun holdCpu(moving: Boolean) {

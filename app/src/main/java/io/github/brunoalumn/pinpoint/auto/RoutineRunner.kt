@@ -187,16 +187,14 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         // Once mocking is on, stopping it or steering by hand means the user has taken over.
         var watch: Job? = null
         var watchingLoop = false
-        // Steering that was going on before is what the user is leaving behind.
-        val steeredBefore = stage.state.value.mode == MoveMode.JOYSTICK
-        val parkedAt = stage.state.value.let { s -> s.position.takeIf { s.speedMps == 0.0 } }
         fun watch(includeLoop: Boolean) {
             if (watch != null && (!includeLoop || watchingLoop)) return
             watch?.cancel()
             watchingLoop = includeLoop
+            val steering = Steering(stage.state.value)
             watch = launch {
                 stage.state.first {
-                    !it.active || (it.mode == MoveMode.JOYSTICK && (includeLoop || !steeredBefore || (parkedAt != null && it.position != parkedAt))) ||
+                    !it.active || steering.tookOver(it) ||
                         (includeLoop && it.route != null && it.route.route.loop != LoopMode.ONCE)
                 }
                 cancelIfCurrent(runId)
@@ -481,4 +479,20 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
 internal fun routineDetail(status: String, title: String): String? = when (status) {
     "At $title", "Along $title" -> null
     else -> status.removePrefix("At $title ").replaceFirstChar { it.uppercase() }
+}
+
+/** Tells steering by hand from a joystick that was only opened. Steering that was going on [since] the start is being left behind. */
+internal class Steering(since: MockState) {
+    private val leftBehind = since.mode == MoveMode.JOYSTICK && since.speedMps != 0.0
+    /** Where a pinned location rests. Null on the move, when only steering brings the joystick mode about. */
+    private var rest = since.position.takeIf { since.mode == MoveMode.PINNED || since.mode == MoveMode.JOYSTICK }
+
+    fun tookOver(now: MockState): Boolean {
+        if (now.mode != MoveMode.JOYSTICK) {
+            rest = now.position.takeIf { now.mode == MoveMode.PINNED }
+            return false
+        }
+        if (leftBehind) return false
+        return rest == null || now.position != rest || now.speedMps > 0.0 || now.joystick.cruise
+    }
 }

@@ -223,6 +223,11 @@ private fun straightPath(d: RouteDraft): List<RoutePoint> =
 internal fun lacksWay(d: RouteDraft): Boolean =
     d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
 
+/** Whether both would be planned alike: between the same stops, along the same kind of roads. */
+private fun sameWay(a: RouteDraft, b: RouteDraft): Boolean =
+    a.track.isEmpty() && b.track.isEmpty() && a.stops.map { it.latLng } == b.stops.map { it.latLng } &&
+        a.snap == b.snap && (!a.snap || a.profile == b.profile) && (a.loop == LoopMode.LOOP) == (b.loop == LoopMode.LOOP)
+
 /** Whether it is too large for saved instance state, and has to go to a file. */
 internal fun needsFile(d: RouteDraft): Boolean = d.track.isNotEmpty() || d.stops.size > UiStateBundle.MAX_SAVED_DRAFT_STOPS
 
@@ -539,7 +544,7 @@ class MainViewModel(
             val trackToken = restored.draftTrackToken
             if (trackToken != null) {
                 restoreDraftTrack(trackToken)
-            } else if (!routeActive && draft.stops.size >= 2 && draft.track.isEmpty()) {
+            } else if (!routeActive && draft.track.isEmpty() && lacksWay(draft)) {
                 replan()
             }
             if (directionsOpen && DirectionsStops.readyCoords(waypoints) != null) findDirections()
@@ -2618,17 +2623,23 @@ internal object UiStateBundle {
             )
         }
         val keepIdentity = !restored.draftHasTrack
-        return RouteDraft(
+        val draft = RouteDraft(
             id = if (keepIdentity) restored.draftId else "",
             name = if (keepIdentity) restored.draftName else null,
             stops = restored.draftStops,
             snap = restored.draftSnap,
             loop = restored.draftLoop,
             speedKmh = restored.draftSpeedKmh,
-            path = if (restored.draftStops.size >= 2) RoutePlanner.straight(restored.draftStops) else emptyList(),
             realistic = restored.draftRealistic,
             linger = restored.draftLinger,
         )
+        // The way along roads was saved with the route. Offline it could not be found again.
+        val saved = savedRoutes.firstOrNull { draft.id.isNotBlank() && it.id == draft.id }?.toDraft()?.takeIf { sameWay(it, draft) }
+        return if (saved != null) {
+            draft.copy(stops = saved.stops, path = saved.path, snapped = saved.snapped, suggested = saved.suggested)
+        } else {
+            draft.copy(path = if (draft.stops.size >= 2) straightPath(draft) else emptyList())
+        }
     }
 
     private inline fun <reified E : Enum<E>> enumOrDefault(raw: String?, fallback: E): E {

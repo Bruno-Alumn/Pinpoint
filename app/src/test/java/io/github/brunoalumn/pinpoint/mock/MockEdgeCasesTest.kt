@@ -1469,4 +1469,16 @@ class MockEdgeCasesTest {
         assertTrue("Expected 10k-point route start + 200 ticks < 1500 ms, took ${elapsedMs}ms", elapsedMs < 1_500L)
         assertTrue(requireNotNull(session.state.value.route).travelled > 350.0)
     }
+
+    @Test
+    fun terrainIsLookedUpOnceARouteWithItsOwnElevationEnds() {
+        val alongTheRoute = MockLocationService.Ground(height = null, geoidOffset = 50.0)
+        assertTrue(alongTheRoute.covers(needTerrain = false))
+        assertFalse(alongTheRoute.covers(needTerrain = true))
+        assertTrue(MockLocationService.Ground(height = 0.0, geoidOffset = 50.0).covers(needTerrain = true))
+        val end = LatLng(40.0, -3.0)
+        assertTrue(
+            MockLocationService.shouldLookupAltitude(end, end, hasGround = alongTheRoute.covers(true), needTerrain = true, jumped = false),
+        )
+    }
 }

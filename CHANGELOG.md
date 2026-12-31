@@ -2,6 +2,20 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.11
+
+Routines, routes and altitude keep going when you are offline or only take a look, and large text is cut off less.
+
+### Reliability
+- **Joystick during a routine**: opening it while the routine stays in one place no longer ends the routine. Steering still takes over.
+- **Altitude**: when a route with its own elevation ends, the altitude no longer drops to sea level while the terrain is looked up, or for good without a connection.
+- **Saved routes along roads** keep following the roads when Android closes Pinpoint in the background and you come back offline. They used to turn into straight lines.
+- **Scheduled routines**: a start that arrives very late no longer runs a second time after the clock was set back.
+
+### Design
+- **Library**: the selected tab or tag scrolls into view when not all of them fit.
+- **Large text**: coordinates, route options, schedules and tags continue on a second line instead of being cut off.
+
 ## 1.15.10
 
 Scheduled routines hold up when the clock changes, and more text is readable where space is short.

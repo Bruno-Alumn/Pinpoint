@@ -1,7 +1,6 @@
 package io.github.brunoalumn.pinpoint.auto
 
 import io.github.brunoalumn.pinpoint.auto.Automation.Companion.MAX_EARLY_ALARM_MS
-import io.github.brunoalumn.pinpoint.auto.Automation.Companion.MAX_STALE_ALARM_MS
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -47,7 +46,7 @@ internal class StartSchedule(private val phone: Phone) {
         val elapsed = phone.elapsed()
         val routines = phone.routines
         // Two alarms for a time may arrive together after a long sleep, and setting the clock back can bring the same times round again.
-        handled.values.removeAll { elapsed - it >= MAX_STALE_ALARM_MS }
+        handled.values.removeAll { elapsed - it >= HANDLED_FOR_MS }
         val due = Automation.dueRoutines(routines, time, now, phone.zone).filter { (routine, at) -> routine.id to at !in handled }
         // The last one due takes over from the others, so none of them is still to come.
         due.forEach { (routine, at) -> handled[routine.id to at] = elapsed }
@@ -61,5 +60,10 @@ internal class StartSchedule(private val phone: Phone) {
         val next = Automation.nextScheduledTime(routines, from)?.toInstant()?.toEpochMilli()
         if (phone.alarmAt != next) phone.alarmAt = next
         phone.setAlarm(next)
+    }
+
+    private companion object {
+        /** Long enough for the clock to be set back and the alarm to be late on top. After that, going back in time is taken as meant. */
+        const val HANDLED_FOR_MS = 2 * 60 * 60_000L
     }
 }

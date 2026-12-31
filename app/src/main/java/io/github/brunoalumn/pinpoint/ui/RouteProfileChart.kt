@@ -131,7 +131,7 @@ fun RouteProfileSection(
                 summaryText,
                 Modifier.weight(1f).padding(horizontal = 10.dp),
                 style = MaterialTheme.typography.bodyMedium.tabular,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (loadingElevation) {

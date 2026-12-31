@@ -282,11 +282,40 @@ class StartScheduleTest {
     }
 
     @Test fun `scheduling right after a start does not bring it back`() {
-        val phone = FakePhone(listOf(daily("A", 8)), at(8, 0))
+        val phone = FakePhone(listOf(daily("A", 8)), at(7, 0))
         val schedule = StartSchedule(phone)
-        phone.pending = at(8, 0); phone.fire(schedule)
+        schedule.schedule(phone.routines)
+        assertEquals(at(8, 0), phone.alarmAt)
+        phone.passTo(at(8, 0)); phone.fire(schedule)
+        assertEquals(at(8, 0, day = 22), phone.alarmAt)
         phone.pass(3 * 60_000L)
         schedule.schedule(phone.routines)
         assertEquals("already run", at(8, 0, day = 22), phone.pending)
+        assertEquals(listOf("A"), phone.started)
+    }
+
+    @Test fun `a repeated alarm that is late as well starts nothing twice`() {
+        val phone = FakePhone(listOf(daily("A", 8)), at(8, 0))
+        val schedule = StartSchedule(phone)
+        phone.pending = at(8, 0); phone.fire(schedule)
+        phone.pass(5 * 60_000L)
+        phone.clock = at(7, 40)
+        schedule.schedule(phone.routines)
+        phone.passTo(at(8, 29)); phone.fire(schedule)
+        assertEquals(listOf("A"), phone.started)
+        assertEquals(at(8, 0, day = 22), phone.pending)
+    }
+
+    @Test fun `daily routines start every day, even in quick succession`() {
+        val phone = FakePhone(listOf(daily("A", 8)), at(7, 59))
+        val schedule = StartSchedule(phone)
+        schedule.schedule(phone.routines)
+        repeat(3) { day ->
+            // The clock is moved on by hand, so hardly any real time goes by.
+            phone.clock = at(8, 0, day = 21 + day)
+            phone.fire(schedule)
+        }
+        assertEquals(listOf("A", "A", "A"), phone.started)
+        assertEquals(at(8, 0, day = 24), phone.pending)
     }
 }

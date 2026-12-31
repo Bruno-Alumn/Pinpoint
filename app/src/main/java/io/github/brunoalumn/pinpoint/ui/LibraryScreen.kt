@@ -223,6 +223,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     label = tab.label,
                     selected = shelf == tab,
                     onClick = { vm.shelf = tab },
+                    modifier = Modifier.revealed(shelf == tab),
                     role = Role.Tab,
                     horizontalPadding = if (inRail) 10.dp else null,
                 )
@@ -261,6 +262,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         selectedTag = null
                         untaggedOnly = false
                     },
+                    modifier = Modifier.revealed(tagFilter is FavoriteTagFilter.All),
                     role = Role.RadioButton,
                 )
                 for (summary in tagSummaries) {
@@ -277,6 +279,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 untaggedOnly = false
                             }
                         },
+                        modifier = Modifier.revealed(active),
                         role = Role.RadioButton,
                     )
                 }
@@ -293,6 +296,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 untaggedOnly = true
                             }
                         },
+                        modifier = Modifier.revealed(active),
                         role = Role.RadioButton,
                     )
                 }
@@ -325,6 +329,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             modifier = Modifier.animateItem(),
                             tint = MaterialTheme.extra.star,
                             clickLabel = "Show on map",
+                            detailLines = 2,
                         ) {
                             if (activeHere) {
                                 LiveBeaconDot(
@@ -401,7 +406,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.live
                         ListRow(
                             Icons.Rounded.EventRepeat, r.name, now?.text ?: describe(r, is24Hour), { vm.editRoutine(r) },
-                            Modifier.animateItem(), clickLabel = "Edit",
+                            Modifier.animateItem(), clickLabel = "Edit", detailLines = 2,
                             tint = if (now != null) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         ) {
                             if (now != null) {
