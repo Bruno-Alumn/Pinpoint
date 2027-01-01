@@ -2,6 +2,15 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.20
+
+Public transport that has already left is marked, and directions say when their server is busy.
+
+### Reliability
+- **Directions**: a journey by public transport that has left since you looked it up is marked "Left". Once all of them have, "Find later departures" looks again.
+- **Directions**: when the server is overloaded, the panel says that directions are busy. It used to ask you to check your connection.
+- **Routes along roads**: the button to look up roads again no longer stays behind after you clear a looping imported track.
+
 ## 1.15.19
 
 A route drawn without a connection can be put on roads later.

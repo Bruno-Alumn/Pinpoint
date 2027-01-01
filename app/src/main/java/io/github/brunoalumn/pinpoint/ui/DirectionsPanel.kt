@@ -38,12 +38,14 @@ import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsBoat
 import androidx.compose.material.icons.rounded.DirectionsBus
 import androidx.compose.material.icons.rounded.DirectionsCar
+import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Train
@@ -396,8 +398,9 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 )
             }
         }
-        DirectionsState.Offline -> {
-            Message("Directions are out of reach", "Check your connection, then try again", Icons.Rounded.CloudOff, live = true)
+        DirectionsState.Offline, DirectionsState.Busy -> {
+            if (state == DirectionsState.Busy) Message("Directions are busy", "Try again in a minute", Icons.Rounded.HourglassEmpty, live = true)
+            else Message("Directions are out of reach", "Check your connection, then try again", Icons.Rounded.CloudOff, live = true)
             SecondaryButton("Try again", vm::findDirections, Modifier.fillMaxWidth())
         }
         is DirectionsState.Found -> {
@@ -443,6 +446,9 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                         is24Hour = is24Hour,
                     ) { vm.chooseSuggestion(i) }
                 }
+            }
+            if (state.options.all { it.hasLeft(nowMillis) }) {
+                SecondaryButton("Find later departures", vm::findDirections, Modifier.fillMaxWidth().padding(bottom = 8.dp), Icons.Rounded.Refresh)
             }
             val stackCredit = LocalDensity.current.fontScale >= 1.45f
             if (stackCredit) {
@@ -571,12 +577,14 @@ private fun Option(
             if (s.mode == DirectionsMode.TRANSIT) {
                 Legs(s.planned.trip.legs)
                 val first = s.planned.trip.legs.firstOrNull { it.mode.isRide }
+                val left = s.hasLeft(nowMillis)
                 val stopBadge = if (stopCount > 0) "$stopCount ${if (stopCount == 1) "stop" else "stops"}" else null
                 Detail(
                     listOfNotNull(
+                        if (left) "Left" else null,
                         "${Format.clock(s.departs, is24Hour)} to ${Format.clock(s.arrives, is24Hour)}",
                         stopBadge,
-                        if (stopCount == 0 && first != null) "${Format.clock(first.departs, is24Hour)} from ${first.board}" else null,
+                        if (!left && stopCount == 0 && first != null) "${Format.clock(first.departs, is24Hour)} from ${first.board}" else null,
                     ).joinToString("  ·  "),
                 )
             } else {

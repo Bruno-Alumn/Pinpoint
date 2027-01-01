@@ -75,6 +75,7 @@ import io.github.brunoalumn.pinpoint.map.OfflineRegionPlanner
 import io.github.brunoalumn.pinpoint.net.AppUpdater
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.ReleaseUpdate
+import io.github.brunoalumn.pinpoint.net.HttpStatusException
 import io.github.brunoalumn.pinpoint.net.NoWay
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SearchResult
@@ -231,6 +232,13 @@ private fun straightPath(d: RouteDraft): List<RoutePoint> =
     // The first leg starts on the track's last point, which is already in the line.
     d.track + RoutePlanner.straight(legs(d)).drop(if (d.track.isEmpty()) 0 else 1)
 
+/** A server that answers but is overloaded is not a matter of the connection. */
+internal fun failedDirections(e: IOException): DirectionsState =
+    if (e is HttpStatusException && (e.code == 429 || e.code >= 500)) DirectionsState.Busy else DirectionsState.Offline
+
+/** Whether this journey set off before [now]. Times are shown in minutes, so the minute it leaves in still counts. */
+internal fun Suggestion.hasLeft(now: Long): Boolean = startsAt != null && startsAt + 60_000 <= now
+
 /** The line below the length of a drawn route. */
 internal fun routeDetail(draft: RouteDraft, planning: Boolean, noWay: NoWay?): String = when {
     planning -> "Finding the way…"
@@ -296,6 +304,7 @@ sealed interface DirectionsState {
     data object Idle : DirectionsState
     data object Loading : DirectionsState
     data object Offline : DirectionsState
+    data object Busy : DirectionsState
     @Immutable
     data class Found(val options: List<Suggestion>) : DirectionsState
 }
@@ -358,7 +367,7 @@ class MainViewModel(
     private var wayless by mutableStateOf<Pair<List<RoutePoint>, NoWay>?>(null)
 
     /** Why the draft runs in straight lines instead of along roads, until its stops change or it is looked up again. */
-    val noWay: NoWay? get() = wayless?.takeIf { it.first === draft.stops && draft.snap && !draft.snapped }?.second
+    val noWay: NoWay? get() = wayless?.takeIf { it.first === draft.stops && it.first.isNotEmpty() && draft.snap && !draft.snapped }?.second
     var selectedStop by mutableStateOf<Int?>(null)
         private set
 
@@ -1238,6 +1247,7 @@ class MainViewModel(
         val before = draft
         if (before.isEmpty) return
         planGen++
+        wayless = null
         elevationGen++
         planJob?.cancel()
         elevationJob?.cancel()
@@ -1258,6 +1268,7 @@ class MainViewModel(
         val newer = draft
         // A search for the newer one may still be running.
         planGen++
+        wayless = null
         planJob?.cancel()
         planning = false
         selectedStop = null
@@ -1493,6 +1504,7 @@ class MainViewModel(
         // Looking at another route must not let the real location through.
         if (ended) controller.leaveRoute()
         planGen++
+        wayless = null
         elevationGen++
         planJob?.cancel()
         elevationJob?.cancel()
@@ -1713,13 +1725,15 @@ class MainViewModel(
         directions = DirectionsState.Loading
         directionsJob = viewModelScope.launch {
             try {
-                val found = graph.directions.suggest(coords, mode)
+                // From the phone's time, by which departures are also shown as gone.
+                val departAt = if (mode == DirectionsMode.TRANSIT) System.currentTimeMillis() else null
+                val found = graph.directions.suggest(coords, mode, departAt)
                 if (directionsGen != gen) return@launch
                 // Departures go stale, so public transport is asked for afresh each time.
                 if (mode != DirectionsMode.TRANSIT) answered[cacheKey] = found
                 showDirections(found)
-            } catch (_: IOException) {
-                if (directionsGen == gen) directions = DirectionsState.Offline
+            } catch (e: IOException) {
+                if (directionsGen == gen) directions = failedDirections(e)
             }
         }
     }
