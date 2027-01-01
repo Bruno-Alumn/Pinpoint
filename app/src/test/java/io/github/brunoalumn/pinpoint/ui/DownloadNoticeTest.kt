@@ -7,6 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class DownloadNoticeTest {
+    private val tenMb = Format.bytes(10 * 1024L * 1024L)
+
     private fun notice(
         downloaded: Int,
         skipped: Int = 0,
@@ -26,7 +28,7 @@ class DownloadNoticeTest {
 
     @Test
     fun aNewAreaSaysWhatWasSaved() {
-        assertEquals("Saved Paris offline (10 MB)", notice(downloaded = 10).replace("10.0", "10"))
+        assertEquals("Saved Paris offline ($tenMb)", notice(downloaded = 10))
         assertEquals("Saved Paris offline", notice(downloaded = 0, skipped = 10))
         assertEquals("Saved Paris, but some parts are missing", notice(downloaded = 8, failed = 2, missing = 2))
         assertEquals("Some parts of Paris could not be updated", notice(downloaded = 8, failed = 2))
@@ -36,7 +38,7 @@ class DownloadNoticeTest {
     @Test
     fun anUpdateOnlyClaimsWhatItDid() {
         assertEquals("Paris is up to date", notice(downloaded = 0, skipped = 10, update = true))
-        assertEquals("Updated Paris (10 MB)", notice(downloaded = 10, update = true).replace("10.0", "10"))
+        assertEquals("Updated Paris ($tenMb)", notice(downloaded = 10, update = true))
         assertEquals("The missing parts of Paris could not be downloaded", notice(downloaded = 0, skipped = 8, failed = 2, missing = 2, update = true))
         assertEquals("Some parts of Paris are still missing", notice(downloaded = 1, skipped = 8, failed = 1, missing = 1, update = true))
         assertEquals("Some parts of Paris could not be updated", notice(downloaded = 0, skipped = 8, failed = 2, update = true))

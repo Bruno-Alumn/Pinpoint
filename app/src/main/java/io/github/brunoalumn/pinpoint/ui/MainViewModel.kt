@@ -75,6 +75,7 @@ import io.github.brunoalumn.pinpoint.map.OfflineRegionPlanner
 import io.github.brunoalumn.pinpoint.net.AppUpdater
 import io.github.brunoalumn.pinpoint.net.DirectionsMode
 import io.github.brunoalumn.pinpoint.net.ReleaseUpdate
+import io.github.brunoalumn.pinpoint.net.NoWay
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SearchResult
 import io.github.brunoalumn.pinpoint.net.Suggestion
@@ -230,6 +231,20 @@ private fun straightPath(d: RouteDraft): List<RoutePoint> =
     // The first leg starts on the track's last point, which is already in the line.
     d.track + RoutePlanner.straight(legs(d)).drop(if (d.track.isEmpty()) 0 else 1)
 
+/** The line below the length of a drawn route. */
+internal fun routeDetail(draft: RouteDraft, planning: Boolean, noWay: NoWay?): String = when {
+    planning -> "Finding the way…"
+    draft.stops.size + draft.track.size < 2 -> "1 stop placed"
+    draft.snap && draft.stops.isNotEmpty() && !draft.snapped -> when (noWay) {
+        NoWay.OUT_OF_REACH -> "Straight lines, roads are out of reach"
+        NoWay.TOO_MANY_STOPS -> "Straight lines, too many stops to follow roads"
+        NoWay.NO_ROAD, null -> "Straight lines, no road route found"
+    }
+    draft.track.isNotEmpty() -> draft.name ?: "Imported track"
+    draft.snapped -> "${draft.stops.size} stops along roads"
+    else -> "${draft.stops.size} stops in straight lines"
+}
+
 /** Whether the way along roads was still being looked up. A path of its own is left alone, as offline it could not be found again. */
 internal fun lacksWay(d: RouteDraft): Boolean =
     d.snap && !d.snapped && legs(d).size > 1 && d.path.size == straightPath(d).size
@@ -324,6 +339,8 @@ class MainViewModel(
     var screen: Screen
         get() = _screen
         set(value) {
+            // A message on the sheet can lead to another screen, which may already be open beside the map.
+            if (value != Screen.MAP) layersSheetOpen = false
             if (_screen == value) return
             _screen = value
             persistSavedState()
@@ -336,6 +353,12 @@ class MainViewModel(
         private set
     var planning by mutableStateOf(false)
         private set
+
+    /** The stops that no way along roads was found for, and why. */
+    private var wayless by mutableStateOf<Pair<List<RoutePoint>, NoWay>?>(null)
+
+    /** Why the draft runs in straight lines instead of along roads, until its stops change or it is looked up again. */
+    val noWay: NoWay? get() = wayless?.takeIf { it.first === draft.stops && draft.snap && !draft.snapped }?.second
     var selectedStop by mutableStateOf<Int?>(null)
         private set
 
@@ -1390,8 +1413,14 @@ class MainViewModel(
         replan()
     }
 
+    /** Asks again for the way along roads after it was out of reach. */
+    fun retryWay() {
+        if (!routeActive && noWay == NoWay.OUT_OF_REACH) replan()
+    }
+
     private fun replan() {
         val gen = ++planGen
+        wayless = null
         elevationGen++
         planJob?.cancel()
         elevationJob?.cancel()
@@ -1415,6 +1444,7 @@ class MainViewModel(
                 val cur = draft
                 if (stillAnswers(d, cur)) {
                     draft = cur.copy(path = cur.track + planned.points.drop(skip), snapped = planned.snapped)
+                    wayless = planned.why?.let { draft.stops to it }
                     if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
                 }
             } finally {

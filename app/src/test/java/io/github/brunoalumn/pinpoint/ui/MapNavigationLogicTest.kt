@@ -2,6 +2,7 @@ package io.github.brunoalumn.pinpoint.ui
 
 import androidx.compose.runtime.saveable.SaverScope
 import io.github.brunoalumn.pinpoint.auto.Step
+import io.github.brunoalumn.pinpoint.net.NoWay
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.pinpoint.auto.Routine
@@ -650,6 +651,20 @@ class MapNavigationLogicTest {
         assertFalse(saved.copy(path = straight + stops.last(), snap = false).toDraft().snapped)
         // Closed loops have one more leg.
         assertFalse(saved.copy(path = RoutePlanner.straight(stops + stops.first()), loop = LoopMode.LOOP).toDraft().snapped)
+    }
+
+    @Test
+    fun aDrawnRouteSaysWhyItDoesNotFollowRoads() {
+        val stops = listOf(paris.toRoutePoint(), lyon.toRoutePoint())
+        val draft = RouteDraft(stops = stops, path = RoutePlanner.straight(stops))
+        assertEquals("Finding the way…", routeDetail(draft, planning = true, noWay = null))
+        assertEquals("Straight lines, roads are out of reach", routeDetail(draft, false, NoWay.OUT_OF_REACH))
+        assertEquals("Straight lines, no road route found", routeDetail(draft, false, NoWay.NO_ROAD))
+        assertEquals("Straight lines, too many stops to follow roads", routeDetail(draft, false, NoWay.TOO_MANY_STOPS))
+        assertEquals("2 stops along roads", routeDetail(draft.copy(snapped = true), false, null))
+        assertEquals("2 stops in straight lines", routeDetail(draft.copy(snap = false), false, null))
+        assertEquals("1 stop placed", routeDetail(draft.copy(stops = stops.take(1)), false, null))
+        assertEquals("Imported track", routeDetail(draft.copy(stops = emptyList(), track = stops), false, null))
     }
 
     @Test

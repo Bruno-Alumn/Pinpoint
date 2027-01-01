@@ -2,6 +2,18 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.19
+
+A route drawn without a connection can be put on roads later.
+
+### Reliability
+- **Routes along roads**: when the roads are out of reach, the route panel says so and has a button to look them up again. It used to say that no road route was found, and only changing the route asked again.
+- **Map layers**: tapping "Update" or "Edit" on a message above the open sheet closes the sheet, so you see the screen it opens.
+
+### Design
+- **Routes along roads**: a route with more than 100 stops says that it has too many to follow roads.
+- **Map layers**: a message covers the sheet's title completely instead of cutting through it.
+
 ## 1.15.18
 
 You can see how a map download ended, and no map part gets lost on the way to storage.

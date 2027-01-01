@@ -3,6 +3,8 @@ package io.github.brunoalumn.pinpoint
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.TravelProfile
 import io.github.brunoalumn.pinpoint.net.Geocoder
+import io.github.brunoalumn.pinpoint.net.HttpStatusException
+import io.github.brunoalumn.pinpoint.net.NoWay
 import io.github.brunoalumn.pinpoint.net.RoutePlanner
 import io.github.brunoalumn.pinpoint.net.SharedLocationResolver
 import kotlinx.coroutines.test.runTest
@@ -40,6 +42,28 @@ class NetworkTest {
             assertFalse(plan.snapped)
             assertEquals(stops, plan.points)
         }
+    }
+
+    @Test fun `straight lines tell why they do not follow roads`() = runTest {
+        suspend fun why(stops: List<RoutePoint> = this@NetworkTest.stops, reply: suspend (String) -> String) =
+            RoutePlanner(reply).plan(stops, TravelProfile.CAR, snap = true).why
+        assertNull(why { answer })
+        assertEquals(NoWay.NO_ROAD, why { """{"code":"NoRoute","routes":[]}""" })
+        assertEquals(NoWay.NO_ROAD, why { throw HttpStatusException(400) })
+        assertEquals(NoWay.OUT_OF_REACH, why { throw IOException("offline") })
+        assertEquals(NoWay.OUT_OF_REACH, why { throw HttpStatusException(503) })
+        assertEquals(NoWay.OUT_OF_REACH, why { "<html>" })
+        val many = List(RoutePlanner.MAX_STOPS + 1) { RoutePoint(40.0 + it / 1000.0, -3.0) }
+        assertEquals(NoWay.TOO_MANY_STOPS, why(many) { error("asked the network") })
+        assertNull(RoutePlanner { error("asked the network") }.plan(many, TravelProfile.CAR, snap = false).why)
+    }
+
+    @Test fun `a way that was out of reach is asked for again`() = runTest {
+        var online = false
+        val planner = RoutePlanner { if (online) answer else throw IOException("offline") }
+        assertFalse(planner.plan(stops, TravelProfile.CAR, snap = true).snapped)
+        online = true
+        assertTrue(planner.plan(stops, TravelProfile.CAR, snap = true).snapped)
     }
 
     @Test fun `snap off never touches the network`() = runTest {

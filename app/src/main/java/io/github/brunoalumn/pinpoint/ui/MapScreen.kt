@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -607,7 +608,6 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         onToggleFavorites = { on -> vm.updateSettings { it.copy(showFavoritesOnMap = on) } },
         onSelectTag = { tag -> vm.mapFavoriteTag = tag },
         onManageCache = {
-            vm.layersSheetOpen = false
             vm.openSettings(SettingsSection.STORAGE)
         },
     )
@@ -931,7 +931,8 @@ private fun LayerSheet(
                     onManageCache = onManageCache,
                 )
             }
-            Snackbars(LocalSnackbars.current, Modifier.align(Alignment.TopCenter))
+            // Over the whole title, without the host's margin above, so that no halves of letters show.
+            Snackbars(LocalSnackbars.current, Modifier.align(Alignment.TopCenter).fillMaxWidth().offset(y = (-12).dp))
         }
     }
 }

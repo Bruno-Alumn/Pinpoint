@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.NearMe
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Place
@@ -99,6 +100,7 @@ import io.github.brunoalumn.pinpoint.mock.MockState
 import io.github.brunoalumn.pinpoint.mock.MoveMode
 import io.github.brunoalumn.pinpoint.mock.RouteStatus
 import io.github.brunoalumn.pinpoint.mock.RunState
+import io.github.brunoalumn.pinpoint.net.NoWay
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlinx.coroutines.delay
@@ -490,12 +492,7 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
                 when {
                     selected != null -> "Drag it on the map to move it"
                     draft.isEmpty -> "Or get directions between two places"
-                    vm.planning -> "Finding the way…"
-                    draft.stops.size + draft.track.size < 2 -> "1 stop placed"
-                    draft.snap && draft.stops.isNotEmpty() && !draft.snapped -> "Straight lines, no road route found"
-                    draft.track.isNotEmpty() -> draft.name ?: "Imported track"
-                    draft.snapped -> "${draft.stops.size} stops along roads"
-                    else -> "${draft.stops.size} stops in straight lines"
+                    else -> routeDetail(draft, vm.planning, vm.noWay)
                 },
                 style = MaterialTheme.typography.bodyMedium.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -506,6 +503,8 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
         if (selected != null) {
             PlainIconButton(Icons.Rounded.DeleteOutline, "Remove stop", { vm.removeStop(selected) }, tint = MaterialTheme.colorScheme.error)
             PlainIconButton(Icons.Rounded.Close, "Done editing stop", { vm.selectStop(null) })
+        } else if (vm.noWay == NoWay.OUT_OF_REACH) {
+            PlainIconButton(Icons.Rounded.Refresh, "Look up roads again", vm::retryWay, tint = MaterialTheme.colorScheme.primary)
         }
     }
 

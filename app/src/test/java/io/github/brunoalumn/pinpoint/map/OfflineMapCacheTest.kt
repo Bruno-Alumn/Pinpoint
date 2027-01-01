@@ -592,9 +592,12 @@ class OfflineMapCacheTest {
                 while (!written.get() && dir.walkTopDown().none { it.name.endsWith(".tmp") }) Thread.onSpinWait()
                 cache.contains("old/1/1/1")
             }.apply { isDaemon = true; start() }
-            cache.put("new/1/1/1", tile)
-            written.set(true)
-            reader.join()
+            try {
+                cache.put("new/1/1/1", tile)
+            } finally {
+                written.set(true)
+                reader.join()
+            }
             !cache.contains("new/1/1/1")
         }
         assertEquals(emptyList<Int>(), lost)
