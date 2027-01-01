@@ -97,6 +97,8 @@ data class OfflineDownloadProgress(
     val active: Boolean,
     val cancelled: Boolean = false,
     val offlineAbort: Boolean = false,
+    /** Once finished: how many tiles are not on the phone, other than those that the server does not have. */
+    val missing: Int = 0,
 ) {
     val fraction: Float
         get() = if (total <= 0) 1f else (completed.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -305,17 +307,22 @@ object OfflineRegionPlanner {
     fun hasRoom(plan: OfflineRegionPlan, saved: List<OfflineRegion>): Boolean {
         if (saved.size < OfflineMapCache.MAX_SAVED_REGIONS) return true
         if (plan.tiles.isEmpty()) return false
-        return isSaved(plan, saved) || notCovered(saved, plan.layer, plan.tiles.mapTo(HashSet()) { it.path }).size < saved.size
+        return isSaved(plan, saved) || notCovered(saved, plan.layer, plan.tiles.mapTo(HashSet()) { it.path }).size < OfflineMapCache.MAX_SAVED_REGIONS
     }
 
     /**
-     * The saved areas with [region] added, which takes the place of those it covers completely. With no room for
-     * another, they stay as they are: it was only let in because they hold it already.
+     * The saved areas with [region] added, which takes the place of those it covers completely. One with missing
+     * parts does not replace a whole one. With no room for another, they stay as they are.
      */
     fun withRegion(saved: List<OfflineRegion>, region: OfflineRegion): List<OfflineRegion> {
-        val all = listOf(region) + notCovered(saved, region.layer, tilePaths(listOf(region)))
+        val left = notCovered(saved, region.layer, tilePaths(listOf(region)))
+        val all = listOf(region) + if (region.missing == 0) left else saved.filter { it.missing == 0 || it in left }
         return if (all.size > OfflineMapCache.MAX_SAVED_REGIONS) saved else all
     }
+
+    /** The saved areas with the one that [region] was made from brought up to date. One removed meanwhile does not come back. */
+    fun withUpdated(saved: List<OfflineRegion>, region: OfflineRegion): List<OfflineRegion> =
+        saved.map { if (it.id == region.id) region else it }
 
     private fun notCovered(saved: List<OfflineRegion>, layer: MapLayer, paths: Set<String>): List<OfflineRegion> = saved.filterNot {
         OfflineMapCache.bucketFor(it.layer) == OfflineMapCache.bucketFor(layer) && paths.containsAll(tilePaths(listOf(it)))
@@ -451,6 +458,7 @@ class OfflineTileDownloader(
         val consecutiveNetFailures = AtomicInteger(0)
         val abortedOffline = AtomicBoolean(false)
         val kept = Collections.synchronizedList(ArrayList<String>(total))
+        val unavailable = Collections.synchronizedSet(HashSet<String>())
         val lastEmitMs = AtomicLong(0L)
 
         fun snapshot(active: Boolean, cancelled: Boolean = false): OfflineDownloadProgress = OfflineDownloadProgress(
@@ -566,6 +574,7 @@ class OfflineTileDownloader(
                                         }
                                         if (abortedOffline.get()) break
                                         if (notFound) {
+                                            unavailable += tile.path
                                             skipped.incrementAndGet()
                                         } else if (!stored) {
                                             failed.incrementAndGet()
@@ -589,8 +598,11 @@ class OfflineTileDownloader(
                 }
             }
             // An area larger than the space for maps pushes out its own first tiles.
-            failed.addAndGet(withContext(dispatcher) { kept.count { !disk.contains(it) } })
-            snapshot(active = false).also(onProgress)
+            val missing = withContext(dispatcher) {
+                failed.addAndGet(kept.count { !disk.contains(it) })
+                tiles.count { it.path !in unavailable && !disk.contains(it.path) }
+            }
+            snapshot(active = false).copy(missing = missing).also(onProgress)
         } catch (e: CancellationException) {
             snapshot(active = false, cancelled = true).also(onProgress)
             throw e

@@ -291,7 +291,7 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 StorageAndOfflineContent(
                     vm = vm,
                     settings = settings,
-                    regions = prefs.offlineRegions,
+                    regions = vm.shownRegions(prefs.offlineRegions),
                     onClearBucket = { bucket -> scope.launch { vm.clearCacheBucket(bucket) } },
                     onClear = { scope.launch { vm.clearMapCache() } },
                 )

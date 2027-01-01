@@ -55,6 +55,7 @@ import io.github.brunoalumn.pinpoint.data.FavoriteTagFilter
 import io.github.brunoalumn.pinpoint.data.HistoryEntry
 import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.MapLayer
+import io.github.brunoalumn.pinpoint.data.OfflineBounds
 import io.github.brunoalumn.pinpoint.data.OfflineDetail
 import io.github.brunoalumn.pinpoint.data.OfflineRegion
 import io.github.brunoalumn.pinpoint.data.Pace
@@ -284,7 +285,8 @@ sealed interface DirectionsState {
     data class Found(val options: List<Suggestion>) : DirectionsState
 }
 
-class Notice(val text: String, val action: String? = null, val onAction: () -> Unit = {})
+/** [onGone] runs once the message is gone without its action being used. */
+class Notice(val text: String, val action: String? = null, val onGone: () -> Unit = {}, val onAction: () -> Unit = {})
 
 class MainViewModel(
     application: Application,
@@ -494,6 +496,11 @@ class MainViewModel(
     private var offlineCancelSilent = false
     @Volatile
     private var activeOfflinePaths: Set<String> = emptySet()
+    private var removingRegion by mutableStateOf<String?>(null)
+
+    /** The saved area that is being downloaded again. */
+    var updatingRegion by mutableStateOf<String?>(null)
+        private set
     private val cacheOpMutex = Mutex()
     private var cacheStatsGen = 0
     private var locateJob: Job? = null
@@ -535,8 +542,8 @@ class MainViewModel(
         }
     }
 
-    private fun say(text: String, action: String? = null, onAction: () -> Unit = {}) {
-        notices.trySend(Notice(text, action, onAction))
+    private fun say(text: String, action: String? = null, onGone: () -> Unit = {}, onAction: () -> Unit = {}) {
+        if (notices.trySend(Notice(text, action, onGone, onAction)).isFailure) onGone()
     }
 
     // Lifecycle
@@ -2094,6 +2101,7 @@ class MainViewModel(
 
     fun updateMapCacheLimit(limitMb: Int) {
         val clamped = OfflineMapCache.clampCacheLimitMb(limitMb)
+        removingRegion?.let(::finishRemoval)
         viewModelScope.launch {
             cacheOpMutex.withLock {
                 val saved = withContext(Dispatchers.IO) { graph.tileCache.stats() }.savedBytes
@@ -2132,25 +2140,53 @@ class MainViewModel(
         withContext(Dispatchers.Default) { OfflineRegionPlanner.hasRoom(plan, regions) }
 
     fun startOfflineDownload(layer: MapLayer, detail: OfflineDetail) {
+        downloadArea(map.visibleBounds() ?: return, layer, detail, of = null)
+    }
+
+    /** Downloads what is missing from a saved area or too old. */
+    fun updateOfflineRegion(region: OfflineRegion) = downloadArea(region.bounds, region.layer, region.detail, of = region)
+
+    private fun downloadArea(bounds: OfflineBounds, layer: MapLayer, detail: OfflineDetail, of: OfflineRegion?) {
         if (offlineJob?.isActive == true) return
-        val bounds = map.visibleBounds() ?: return
+        removingRegion?.let(::finishRemoval)
         offlineCancelSilent = false
         val gen = ++offlineGen
+        updatingRegion = of?.id
         offlineJob = viewModelScope.launch {
-            val plan = withContext(Dispatchers.IO) {
-                OfflineRegionPlanner.plan(bounds, layer, detail, graph.tileCache)
+            fun stop() {
+                updatingRegion = null
+                activeOfflinePaths = emptySet()
+            }
+            // An area being removed is gone before this counts what is there, or leaves alone what this needs.
+            val plan = cacheOpMutex.withLock {
+                withContext(Dispatchers.IO) { OfflineRegionPlanner.plan(bounds, layer, detail, graph.tileCache) }.also {
+                    if (offlineGen == gen) activeOfflinePaths = it.tiles.mapTo(HashSet(it.tiles.size)) { tile -> tile.path }
+                }
             }
             if (offlineGen != gen) return@launch
             if (plan.exceedsLimit) {
+                stop()
                 say("This area is too large. Zoom in or choose less detail.")
                 return@launch
             }
-            if (plan.tiles.isEmpty() || !hasRoomFor(plan, store.prefs.value.offlineRegions)) return@launch
-            activeOfflinePaths = plan.tiles.mapTo(HashSet(plan.tiles.size)) { it.path }
+            if (of != null && plan.toDownload == 0) {
+                if (of.missing > 0) {
+                    val bytes = withContext(Dispatchers.IO) { graph.tileCache.bytesOf(plan.tiles.map { it.path }) }
+                    updateRecord(of.copy(missing = 0, bytes = bytes))
+                }
+                stop()
+                say("${of.name} is up to date")
+                return@launch
+            }
+            if (plan.tiles.isEmpty() || of == null && !hasRoomFor(plan, store.prefs.value.offlineRegions)) {
+                stop()
+                return@launch
+            }
             val fallbackName = Format.coordinates(bounds.center, digits = 3)
-            val initialName = store.favoriteAt(bounds.center)?.name ?: fallbackName
+            val initialName = of?.name ?: store.favoriteAt(bounds.center)?.name ?: fallbackName
             var foundName: String? = null
             val resolvedNameJob = viewModelScope.launch {
+                if (of != null) return@launch
                 val geoName = try {
                     graph.geocoder.nameOf(bounds.center)
                 } catch (e: CancellationException) {
@@ -2183,17 +2219,16 @@ class MainViewModel(
                     graph.tileCache.stats() to graph.tileCache.bytesOf(plan.tiles.map { it.path })
                 }
                 if (cacheStatsGen == statsGen) cacheStats = updatedStats
-                if (result.offlineAbort) {
-                    if (result.downloaded > 0) {
-                        say("Connection lost. What was downloaded is kept.")
-                    } else {
-                        say("No connection, so nothing was downloaded")
-                    }
-                } else if (result.downloaded > 0 || result.skipped > 0) {
+                // A part that was not missing before is one that the server does not have.
+                val missing = if (of != null) minOf(of.missing, result.missing) else result.missing
+                if (result.offlineAbort && result.downloaded == 0) {
+                    say("No connection, so nothing was downloaded")
+                } else if (result.downloaded > 0 || result.skipped > 0 && (of != null || missing == 0)) {
                     val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
-                    recordOfflineRegion(
+                    val whole = result.failed == 0 && !result.offlineAbort
+                    val recorded = recordOfflineRegion(
                         OfflineRegion(
-                            id = java.util.UUID.randomUUID().toString(),
+                            id = of?.id ?: java.util.UUID.randomUUID().toString(),
                             name = finalName,
                             layer = layer,
                             detail = detail,
@@ -2202,10 +2237,26 @@ class MainViewModel(
                             maxZoom = plan.maxZoom,
                             tileCount = plan.totalTiles,
                             bytes = savedBytes,
-                            savedAt = System.currentTimeMillis(),
+                            savedAt = if (of != null && (!whole || result.downloaded == 0)) of.savedAt else System.currentTimeMillis(),
+                            missing = missing,
                         ),
+                        update = of != null,
                     )
                     when {
+                        !recorded && result.offlineAbort ->
+                            say("Connection lost. What was downloaded is kept.")
+                        !recorded && missing > 0 ->
+                            say("Some parts of $finalName could not be downloaded")
+                        result.offlineAbort && missing > 0 ->
+                            say("Connection lost. Saved $finalName, but some parts are missing.")
+                        result.offlineAbort ->
+                            say("Connection lost. Some parts of $finalName are not up to date.")
+                        missing == 0 && result.failed > 0 ->
+                            say("Some parts of $finalName could not be updated")
+                        of != null && result.failed == 0 && result.downloaded == 0 ->
+                            say("$finalName is up to date")
+                        of != null && result.failed == 0 ->
+                            say("Updated $finalName (${Format.bytes(result.bytesDownloaded)})")
                         result.downloaded == 0 && result.failed == 0 ->
                             say("Saved $finalName offline")
                         result.failed > 0 ->
@@ -2229,6 +2280,7 @@ class MainViewModel(
                     offlineGen++
                     activeOfflinePaths = emptySet()
                     offlineDownload = null
+                    updatingRegion = null
                     offlineJob = null
                 }
             }
@@ -2244,13 +2296,19 @@ class MainViewModel(
         offlineJob?.cancel()
         offlineJob = null
         offlineDownload = null
+        updatingRegion = null
     }
 
-    private suspend fun recordOfflineRegion(region: OfflineRegion) {
+    /** Whether [region] is among the saved areas now. */
+    private suspend fun recordOfflineRegion(region: OfflineRegion, update: Boolean): Boolean =
         withContext(Dispatchers.IO) {
-            store.updatePrefs { it.copy(offlineRegions = OfflineRegionPlanner.withRegion(it.offlineRegions, region)) }
+            if (update) updateRecord(region)
+            else store.updatePrefs { it.copy(offlineRegions = OfflineRegionPlanner.withRegion(it.offlineRegions, region)) }
+            store.prefs.value.offlineRegions.any { it.id == region.id }
         }
-    }
+
+    private fun updateRecord(region: OfflineRegion) =
+        store.updatePrefs { it.copy(offlineRegions = OfflineRegionPlanner.withUpdated(it.offlineRegions, region)) }
 
     fun focusOfflineRegion(region: OfflineRegion) {
         screen = Screen.MAP
@@ -2273,11 +2331,24 @@ class MainViewModel(
         screen = Screen.SETTINGS
     }
 
+    /** The [saved] areas without the one being removed, which stays complete on the phone for as long as that can be undone. */
+    fun shownRegions(saved: List<OfflineRegion>): List<OfflineRegion> =
+        removingRegion?.let { id -> saved.filterNot { it.id == id } } ?: saved
+
     fun deleteOfflineRegion(id: String) {
-        val regions = store.prefs.value.offlineRegions
-        val target = regions.firstOrNull { it.id == id } ?: return
-        val remaining = regions.filterNot { it.id == id }
-        store.updatePrefs { it.copy(offlineRegions = remaining) }
+        val target = store.prefs.value.offlineRegions.firstOrNull { it.id == id } ?: return
+        removingRegion?.let(::finishRemoval)
+        removingRegion = id
+        say("Removed ${target.name}", "Undo", onGone = { finishRemoval(id) }) {
+            if (removingRegion == id) removingRegion = null
+        }
+    }
+
+    private fun finishRemoval(id: String) {
+        if (removingRegion != id) return
+        removingRegion = null
+        val target = store.prefs.value.offlineRegions.firstOrNull { it.id == id } ?: return
+        store.updatePrefs { it.copy(offlineRegions = it.offlineRegions.filterNot { region -> region.id == id }) }
         viewModelScope.launch {
             cacheOpMutex.withLock {
                 val statsGen = ++cacheStatsGen
@@ -2291,7 +2362,6 @@ class MainViewModel(
                 tiles.refill()
                 if (cacheStatsGen == statsGen) cacheStats = stats
             }
-            say("Removed ${target.name}")
         }
     }
 
@@ -2310,7 +2380,7 @@ class MainViewModel(
             tiles.refill()
             if (cacheStatsGen == statsGen) cacheStats = stats
         }
-        say(clearedNotice(store.prefs.value.offlineRegions.any { it.layer in bucket.layers }))
+        say(clearedNotice(shownRegions(store.prefs.value.offlineRegions).any { it.layer in bucket.layers }))
     }
 
     suspend fun clearMapCache() {
@@ -2326,7 +2396,7 @@ class MainViewModel(
             tiles.refill()
             cacheStats = stats
         }
-        say(clearedNotice(store.prefs.value.offlineRegions.isNotEmpty()))
+        say(clearedNotice(shownRegions(store.prefs.value.offlineRegions).isNotEmpty()))
     }
 
     private fun clearedNotice(savedLeft: Boolean) =
@@ -2347,7 +2417,7 @@ class MainViewModel(
                 AppUpdater.downloadApk(graph, update, onProgress)
             override fun canInstall() = graph.packageManager.canRequestPackageInstalls()
             override fun install(apk: File) = AppUpdater.installApk(graph, apk)
-            override fun say(text: String, action: String?, onAction: () -> Unit) = this@MainViewModel.say(text, action, onAction)
+            override fun say(text: String, action: String?, onAction: () -> Unit) = this@MainViewModel.say(text, action, onAction = onAction)
             override fun openSettings(section: SettingsSection) = this@MainViewModel.openSettings(section)
         },
         viewModelScope,

@@ -561,7 +561,7 @@ private fun FilteredEmptyState(title: String, onClear: () -> Unit) {
 }
 
 @Composable
-private fun RowMenu(name: String, items: @Composable (close: () -> Unit) -> Unit) = Box {
+internal fun RowMenu(name: String, items: @Composable (close: () -> Unit) -> Unit) = Box {
     var open by remember { mutableStateOf(false) }
     PlainIconButton(Icons.Rounded.MoreVert, "Options for $name", { open = true })
     PinpointMenu(open, { open = false }) { items { open = false } }

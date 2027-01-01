@@ -197,7 +197,7 @@ fun Panel(
     content: @Composable () -> Unit,
 ) {
     val glass = LocalGlass.current
-    if (useGlass && glass != null && Build.VERSION.SDK_INT >= 31) return GlassPanel(glass, modifier, shape, content)
+    if (floating && useGlass && glass != null && Build.VERSION.SDK_INT >= 31) return GlassPanel(glass, modifier, shape, content)
     val dark = MaterialTheme.extra.dark
     val shade = Color.Black.copy(alpha = if (dark) 0.45f else 0.14f)
     Surface(

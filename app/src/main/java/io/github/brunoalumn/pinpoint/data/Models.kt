@@ -176,6 +176,8 @@ data class OfflineRegion(
     val tileCount: Int,
     val bytes: Long,
     val savedAt: Long,
+    /** How many map parts could not be downloaded, though the server has them. */
+    val missing: Int = 0,
 )
 
 @Immutable

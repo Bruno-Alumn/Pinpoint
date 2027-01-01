@@ -69,7 +69,7 @@ class OfflineMapCacheTest {
 
     @Test
     fun satelliteIncludesImageryAndLabelsWhileTerrainUsesTopo() {
-        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
         val sat = OfflineRegionPlanner.plan(bounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW)
         val topo = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
 
@@ -87,7 +87,7 @@ class OfflineMapCacheTest {
     fun planAccountsForFreshCachedTilesAndReDownloadsStaleTiles() {
         val now = AtomicLong(1_000_000L)
         val cache = DiskTileCache(folder.newFolder("cache"), maxBytes = 10L * 1024 * 1024, clock = now::get)
-        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
+        val bounds = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
 
         val initial = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
         assertEquals(0, initial.alreadyCached)
@@ -148,8 +148,8 @@ class OfflineMapCacheTest {
 
     @Test
     fun uniqueTilePathsPreservesSharedTilesWithOverlappingRegion() {
-        val b1 = boundsAround(madrid, zoom = 14.0, halfSpan = 0.00005)
-        val b2 = boundsAround(LatLng(40.422, -3.7038), zoom = 14.0, halfSpan = 0.00005)
+        val b1 = boundsAround(madrid, zoom = 14.0, halfSpan = 0.0001)
+        val b2 = boundsAround(LatLng(40.422, -3.7038), zoom = 14.0, halfSpan = 0.0001)
         val p1 = OfflineRegionPlanner.plan(b1, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
         val p2 = OfflineRegionPlanner.plan(b2, MapLayer.TERRAIN, OfflineDetail.OVERVIEW)
 
@@ -206,6 +206,7 @@ class OfflineMapCacheTest {
         assertEquals(0, final.failed)
         // tile[0] cached + tile[2] 404 => 2 skipped
         assertEquals(2, final.skipped)
+        assertEquals("what the server does not have is not missing", 0, final.missing)
         assertEquals(plan.tiles.size - 2, final.downloaded)
         assertEquals(2, attemptsForRetryTile.get())
         assertTrue(cache.contains(retryTarget))
@@ -235,6 +236,7 @@ class OfflineMapCacheTest {
         val result = offlineDownloader.download(plan, "Offline") {}
         assertTrue(result.offlineAbort)
         assertEquals(0, result.downloaded)
+        assertEquals(plan.tiles.size, result.missing)
         assertTrue("should stop early rather than fetching all ${plan.tiles.size} tiles", calls.get() < plan.tiles.size * 2)
 
         // Corrupt raster bytes must not be stored.
@@ -344,6 +346,7 @@ class OfflineMapCacheTest {
         val result = downloader.download(plan, "MidDrop") {}
         assertTrue(result.offlineAbort)
         assertEquals(2, result.downloaded)
+        assertEquals("including those never tried", plan.tiles.size - 2, result.missing)
         assertTrue("should abort early after streak instead of exhausting all ${plan.tiles.size} tiles", seen.get() < plan.tiles.size * 2)
     }
 
@@ -484,6 +487,8 @@ class OfflineMapCacheTest {
 
         assertTrue(OfflineRegionPlanner.hasRoom(plan(elsewhere), full.drop(1)))
         assertFalse("one too many", OfflineRegionPlanner.hasRoom(plan(elsewhere), full))
+        val tooMany = full + region("r24", elsewhere)
+        assertFalse("still too many without one", OfflineRegionPlanner.hasRoom(plan(areas[3], OfflineDetail.STREETS), tooMany))
         assertTrue("the same again", OfflineRegionPlanner.hasRoom(plan(areas[3]), full))
         assertFalse("another layer", OfflineRegionPlanner.hasRoom(plan(areas[3], layer = MapLayer.SATELLITE), full))
         assertTrue("more of the same place", OfflineRegionPlanner.hasRoom(plan(areas[3], OfflineDetail.STREETS), full))
@@ -499,5 +504,68 @@ class OfflineMapCacheTest {
         assertTrue(OfflineRegionPlanner.hasRoom(plan(areas[3]), large.filterNot { it.id == "r3" } + region("x", elsewhere)))
         val part = large.filterNot { it.id == "r3" } + region("x", elsewhere)
         assertEquals(part, OfflineRegionPlanner.withRegion(part, region("part", areas[3])))
+    }
+
+    @Test
+    fun updatingAnAreaKeepsItsPlaceAndNeverBringsBackARemovedOne() {
+        fun region(id: String, missing: Int = 0) =
+            OfflineRegion(id, id, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, boundsAround(madrid, 14.0, 0.00005), 0, 0, 1, 100L, 1L, missing)
+        val saved = listOf(region("a"), region("b", missing = 4), region("c"))
+
+        assertEquals(listOf(saved[0], region("b"), saved[2]), OfflineRegionPlanner.withUpdated(saved, region("b")))
+        val removed = saved.filterNot { it.id == "b" }
+        assertEquals(removed, OfflineRegionPlanner.withUpdated(removed, region("b")))
+    }
+
+    @Test
+    fun oldTilesThatCouldNotBeRenewedAreNotMissing() = runTest {
+        val now = AtomicLong(1_000_000L)
+        val cache = DiskTileCache(folder.newFolder("old"), maxBytes = 10L * 1024 * 1024, clock = now::get)
+        val bounds = boundsAround(madrid, zoom = 15.0, halfSpan = 0.00001)
+        val tiles = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW).tiles
+        tiles.drop(1).forEach { cache.put(it.path, pngHeaderBytes(80)) }
+        now.addAndGet(OfflineMapCache.FRESH_MS + 1)
+        val plan = OfflineRegionPlanner.plan(bounds, MapLayer.TERRAIN, OfflineDetail.OVERVIEW, cache)
+        assertEquals(tiles.size, plan.toDownload)
+
+        val result = OfflineTileDownloader(cache, Dispatchers.Unconfined, concurrency = 1, fetch = { throw HttpStatusException(403) })
+            .download(plan, "Old") {}
+        assertEquals(tiles.size, result.failed)
+        assertEquals(1, result.missing)
+    }
+
+    @Test
+    fun areasSavedByEarlierVersionsAreWhole() {
+        val json = """{"id":"a","name":"A","bounds":{"leftX":0.1,"topY":0.1,"rightX":0.2,"bottomY":0.2,"center":{"lat":1.0,"lng":2.0},"zoom":12.0},"minZoom":9,"maxZoom":14,"tileCount":9,"bytes":5,"savedAt":7}"""
+        assertEquals(0, kotlinx.serialization.json.Json.decodeFromString(OfflineRegion.serializer(), json).missing)
+    }
+
+    @Test
+    fun anAreaWithMissingPartsDoesNotReplaceAWholeOne() {
+        val at = boundsAround(madrid, 14.0, 0.00005)
+        fun region(id: String, detail: OfflineDetail, missing: Int = 0) =
+            OfflineRegion(id, id, MapLayer.TERRAIN, detail, at, 0, 0, 1, 100L, 1L, missing)
+        val whole = region("whole", OfflineDetail.OVERVIEW)
+        val broken = region("broken", OfflineDetail.OVERVIEW, missing = 2)
+        val larger = region("larger", OfflineDetail.STREETS, missing = 5)
+
+        assertEquals(listOf(larger, whole), OfflineRegionPlanner.withRegion(listOf(whole, broken), larger))
+        assertEquals(listOf(larger.copy(missing = 0)), OfflineRegionPlanner.withRegion(listOf(whole, broken), larger.copy(missing = 0)))
+        val full = List(OfflineMapCache.MAX_SAVED_REGIONS) { region("r$it", OfflineDetail.OVERVIEW) }
+        assertEquals("no room next to whole ones", full, OfflineRegionPlanner.withRegion(full, larger))
+    }
+
+    @Test
+    fun removingAnAreaLeavesOtherTilesThatAreBeingWrittenAlone() {
+        val cache = DiskTileCache(folder.newFolder("busy"), maxBytes = 10L * 1024 * 1024)
+        val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        val remover = Thread { while (!done.get()) cache.remove(listOf("old/1/1/1")) }.apply { start() }
+        val keys = List(400) { "new/1/1/$it" }
+        keys.forEach { cache.put(it, pngHeaderBytes(80)) }
+        done.set(true)
+        remover.join()
+        assertEquals(emptyList<String>(), keys.filterNot(cache::contains))
+        cache.remove(keys.take(1))
+        assertFalse(cache.contains(keys[0]))
     }
 }

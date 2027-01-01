@@ -2,6 +2,18 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.17
+
+Saved map areas can be updated, completed and brought back.
+
+### Reliability
+- **Offline map**: removing a saved area can be undone, and until then it stays complete on the phone.
+- **Offline map**: when the connection is lost during a download, the area is saved with what has arrived. It says "Parts missing", and "Download missing parts" gets the rest.
+- **Offline map**: "Update" in the menu of a saved area downloads the parts that are older than two weeks again. You no longer have to find the same view on the map.
+
+### Design
+- **Settings**: a saved area shows how far its download is, and you can cancel it there.
+
 ## 1.15.16
 
 Typing carries on when you fold the phone, and a late "Discard" leaves a new routine alone.

@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -68,6 +69,7 @@ fun OfflineAreaSheetSection(
     onManageCache: () -> Unit,
 ) {
     val prefs by vm.store.prefs.collectAsStateWithLifecycle()
+    val regions = vm.shownRegions(prefs.offlineRegions)
     val download = vm.offlineDownload
     val stats = vm.cacheStats
     val limitMb = OfflineMapCache.clampCacheLimitMb(settings.mapCacheLimitMb)
@@ -78,12 +80,12 @@ fun OfflineAreaSheetSection(
     var estimating by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) { vm.refreshCacheStats() }
-    LaunchedEffect(activeLayer, vm.offlineDetail, download?.active, prefs.offlineRegions) {
+    LaunchedEffect(activeLayer, vm.offlineDetail, download?.active, regions) {
         if (download?.active != true) {
             estimating = true
             val planned = vm.planOfflineArea(activeLayer, vm.offlineDetail)
-            kept = planned != null && planned.toDownload == 0 && vm.isAreaSaved(planned, prefs.offlineRegions)
-            room = planned == null || vm.hasRoomFor(planned, prefs.offlineRegions)
+            kept = planned != null && planned.toDownload == 0 && vm.isAreaSaved(planned, regions)
+            room = planned == null || vm.hasRoomFor(planned, regions)
             plan = planned
             estimating = false
         }
@@ -129,7 +131,7 @@ fun OfflineAreaSheetSection(
             val full = !room
             if (full && !alreadySaved) {
                 Text(
-                    "You have ${prefs.offlineRegions.size} saved areas, which is the most Pinpoint keeps. Remove one first.",
+                    "You have ${regions.size} saved areas, which is the most Pinpoint keeps. Remove one first.",
                     Modifier.padding(bottom = 12.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.extra.paused,
@@ -150,7 +152,7 @@ fun OfflineAreaSheetSection(
         }
 
         Spacer(Modifier.height(6.dp))
-        val regionCount = prefs.offlineRegions.size
+        val regionCount = regions.size
         val manageLabel = if (regionCount > 0) {
             "Manage cache · $regionCount saved ${if (regionCount == 1) "area" else "areas"}"
         } else {
@@ -444,7 +446,9 @@ fun StorageAndOfflineContent(
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
             val dateText = Format.backupDate(region.savedAt)
+            val updating = vm.updatingRegion == region.id
             val detailParts = buildList {
+                if (region.missing > 0) add("Parts missing")
                 add(OfflineMapCache.offlineLayerLabel(region.layer))
                 add(region.detail.label)
                 add(Format.bytes(region.bytes))
@@ -453,16 +457,24 @@ fun StorageAndOfflineContent(
             ListRow(
                 icon = Icons.Rounded.Map,
                 title = region.name,
-                detail = detailParts.joinToString(" · "),
+                detail = if (updating) "Downloading · ${((vm.offlineDownload?.fraction ?: 0f) * 100f).toInt()}%" else detailParts.joinToString(" · "),
                 onClick = { vm.focusOfflineRegion(region) },
-                tint = MaterialTheme.colorScheme.primary,
+                tint = if (region.missing > 0) MaterialTheme.extra.paused else MaterialTheme.colorScheme.primary,
                 clickLabel = "Show ${region.name} on map",
+                detailLines = 2,
                 trailing = {
-                    PlainIconButton(
-                        Icons.Rounded.DeleteOutline,
-                        "Remove ${region.name}",
-                        { vm.deleteOfflineRegion(region.id) },
-                    )
+                    if (updating) {
+                        PlainIconButton(Icons.Rounded.Close, "Cancel download", vm::cancelOfflineDownload)
+                    } else {
+                        RowMenu(region.name) { close ->
+                            MenuItem(
+                                if (region.missing > 0) "Download missing parts" else "Update",
+                                if (region.missing > 0) Icons.Rounded.CloudDownload else Icons.Rounded.Refresh,
+                                enabled = vm.offlineDownload == null && vm.updatingRegion == null,
+                            ) { close(); vm.updateOfflineRegion(region) }
+                            MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.deleteOfflineRegion(region.id) }
+                        }
+                    }
                 },
             )
         }

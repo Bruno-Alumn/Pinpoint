@@ -57,6 +57,10 @@ class DiskTileCache(
     /** Areas on their way in, which are not among the saved ones yet. */
     private val arriving = ArrayList<Set<String>>()
     private var generation = 0L
+    /** When single keys were removed, which matters only to those being written at that time. */
+    private val removedAt = HashMap<String, Long>()
+    private var removals = 0L
+    private var writers = 0
 
     val maxBytes: Long
         @Synchronized get() = limitBytes
@@ -218,8 +222,23 @@ class DiskTileCache(
 
     fun put(key: String, bytes: ByteArray) {
         if (!isSafeKey(key) || bytes.isEmpty()) return
-        val (gen, currentLimit) = synchronized(this) { generation to limitBytes }
-        if (bytes.size > currentLimit) return
+        val gen: Long
+        val removalsBefore: Long
+        synchronized(this) {
+            if (bytes.size > limitBytes) return
+            gen = generation
+            removalsBefore = removals
+            writers++
+        }
+        try {
+            write(key, bytes) { gen == generation && (removedAt[key] ?: 0L) <= removalsBefore }
+        } finally {
+            synchronized(this) { if (--writers == 0) removedAt.clear() }
+        }
+    }
+
+    /** [wanted] is asked with the lock held, once the file is there. */
+    private fun write(key: String, bytes: ByteArray, wanted: () -> Boolean) {
         val file = File(dir, key)
         var temp: File? = null
         var committed = false
@@ -241,7 +260,7 @@ class DiskTileCache(
         val toDelete = ArrayList<File>()
         synchronized(this) {
             val actualLen = file.length()
-            if (gen != generation) {
+            if (!wanted()) {
                 // Only remove the file we wrote if another thread has not already stored a newer entry for the same key.
                 if (key !in metaByKey) toDelete += file
             } else if (actualLen <= 0L) {
@@ -275,10 +294,11 @@ class DiskTileCache(
         val toDelete = ArrayList<File>()
         var removed = 0
         synchronized(this) {
-            generation++
+            removals++
             ensureLoaded(toDelete)
             for (key in keys) {
                 if (!isSafeKey(key)) continue
+                if (writers > 0) removedAt[key] = removals
                 val meta = metaByKey.remove(key) ?: continue
                 lru.remove(key)
                 total = (total - meta.size).coerceAtLeast(0L)

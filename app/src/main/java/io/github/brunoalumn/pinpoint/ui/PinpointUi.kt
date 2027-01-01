@@ -134,8 +134,13 @@ fun PinpointUi(
         // The latest one replaces the one before.
         vm.notices.receiveAsFlow().collectLatest { notice ->
             val duration = if (notice.action != null) SnackbarDuration.Long else SnackbarDuration.Short
-            val result = snackbars.showSnackbar(notice.text, notice.action, duration = duration)
-            if (result == SnackbarResult.ActionPerformed) notice.onAction()
+            var acted = false
+            try {
+                acted = snackbars.showSnackbar(notice.text, notice.action, duration = duration) == SnackbarResult.ActionPerformed
+            } finally {
+                if (!acted) notice.onGone()
+            }
+            if (acted) notice.onAction()
         }
     }
     BackHandler(vm.screen == Screen.MAP && vm.canStepBack) { vm.stepBack() }
