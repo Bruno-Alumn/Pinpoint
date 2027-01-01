@@ -234,6 +234,14 @@ fun SearchScreen(vm: MainViewModel) {
                     ListRow(Icons.Rounded.Link, "Open map link", link, { vm.openText(vm.query) })
                 }
                 vm.query.isBlank() -> {
+                    if (vm.picking != null && inRail) item {
+                        Text(
+                            "Search above or tap the map",
+                            Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 2.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     if (vm.picking != null) item {
                         Row(
                             Modifier

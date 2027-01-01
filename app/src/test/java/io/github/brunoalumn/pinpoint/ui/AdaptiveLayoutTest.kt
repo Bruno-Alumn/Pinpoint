@@ -189,6 +189,9 @@ class AdaptiveLayoutTest {
     fun buttonsStandSideBySideOnlyWhileEachOfThemFits() {
         assertEquals(96, evenWidth(available = 200, gap = 8, needs = listOf(90, 96)))
         assertNull("the wider one would be cut off", evenWidth(available = 200, gap = 8, needs = listOf(40, 97)))
+        assertEquals(61, evenWidth(available = 200, gap = 8, needs = listOf(50, 61, 60)))
+        assertNull(evenWidth(available = 200, gap = 8, needs = listOf(50, 62, 60)))
+        assertNull(evenWidth(available = 4, gap = 8, needs = listOf(2, 2)))
         assertEquals(200, evenWidth(available = 200, gap = 8, needs = listOf(200)))
         assertEquals(200, evenWidth(available = 200, gap = 8, needs = emptyList()))
     }
@@ -197,7 +200,42 @@ class AdaptiveLayoutTest {
     fun theFirstButtonGoesAboveTheOthersBeforeItIsCutOff() {
         assertEquals(132, leadWidth(available = 200, gap = 8, needs = listOf(132, 60)))
         assertNull("it would be cut off", leadWidth(available = 200, gap = 8, needs = listOf(133, 60)))
+        assertEquals(84, leadWidth(available = 200, gap = 8, needs = listOf(84, 44, 56)))
+        assertNull(leadWidth(available = 200, gap = 8, needs = listOf(85, 44, 56)))
         assertEquals("on its own", 200, leadWidth(available = 200, gap = 8, needs = listOf(300)))
         assertEquals(200, leadWidth(available = 200, gap = 8, needs = emptyList()))
+    }
+
+    @Test
+    fun wrappedButtonLabelTightensToInkBoundsAndCentersAsymmetricOrClampedLines() {
+        // Symmetric centered 2-line wrap in a 200px container: ink [42.8, 157.0] -> width 115, offset -42.
+        assertEquals(
+            WrappedLabelPlacement(width = 115, offsetX = -42),
+            wrappedLabelPlacement(measuredWidth = 200, minWidth = 0, minLeft = 42.8f, maxRight = 157.0f),
+        )
+        // Asymmetric ink (e.g. trailing space or BiDi run): ink [30, 160] -> width 130, offset -30 puts ink at [0, 130].
+        assertEquals(
+            WrappedLabelPlacement(width = 130, offsetX = -30),
+            wrappedLabelPlacement(measuredWidth = 200, minWidth = 0, minLeft = 30f, maxRight = 160f),
+        )
+        // Clamped up to minWidth: ink [30, 160] centered inside width 150 -> offset -20 puts ink at [10, 140].
+        assertEquals(
+            WrappedLabelPlacement(width = 150, offsetX = -20),
+            wrappedLabelPlacement(measuredWidth = 200, minWidth = 150, minLeft = 30f, maxRight = 160f),
+        )
+        // Float overshoot clamps to measuredWidth.
+        assertEquals(
+            WrappedLabelPlacement(width = 200, offsetX = 0),
+            wrappedLabelPlacement(measuredWidth = 200, minWidth = 0, minLeft = 0f, maxRight = 200.2f),
+        )
+        // Non-finite or degenerate bounds fall back safely to measuredWidth.
+        assertEquals(
+            WrappedLabelPlacement(width = 200, offsetX = 0),
+            wrappedLabelPlacement(measuredWidth = 200, minWidth = 0, minLeft = Float.NaN, maxRight = 100f),
+        )
+        assertEquals(
+            WrappedLabelPlacement(width = 200, offsetX = 0),
+            wrappedLabelPlacement(measuredWidth = 200, minWidth = 0, minLeft = 50f, maxRight = 50f),
+        )
     }
 }

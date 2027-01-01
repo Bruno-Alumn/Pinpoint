@@ -56,6 +56,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -122,6 +123,7 @@ import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -669,6 +671,7 @@ fun PrimaryButton(
     enabled: Boolean = true,
     containerColor: Color = MaterialTheme.colorScheme.primary,
     contentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    maxLines: Int = 1,
 ) = Button(
     onClick = onClick,
     modifier = modifier.heightIn(min = 48.dp),
@@ -683,7 +686,7 @@ fun PrimaryButton(
     ),
 ) {
     if (icon != null) Icon(icon, null, Modifier.padding(end = 8.dp).size(19.dp))
-    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    ButtonLabel(text, maxLines)
 }
 
 /** Standardized 48dp tonal secondary button. */
@@ -710,14 +713,74 @@ fun SecondaryButton(
     ),
 ) {
     if (icon != null) Icon(icon, null, Modifier.padding(end = 7.dp).size(18.dp))
-    Text(text, style = MaterialTheme.typography.labelLarge, maxLines = maxLines, overflow = TextOverflow.Ellipsis, textAlign = if (maxLines > 1) TextAlign.Center else null)
+    ButtonLabel(text, maxLines)
+}
+
+/**
+ * What a button does. Wrapped text takes all the width it is offered. Here it ends with its longest line, so that
+ * the icon stays next to the words.
+ */
+@Composable
+private fun ButtonLabel(text: String, maxLines: Int) {
+    val style = MaterialTheme.typography.labelLarge
+    if (maxLines <= 1) {
+        Text(text, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    val measurer = rememberTextMeasurer()
+    val mergedStyle = LocalTextStyle.current.merge(style).copy(textAlign = TextAlign.Center)
+    Text(
+        text,
+        Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            val shaped = if (constraints.hasBoundedWidth) {
+                measurer.measure(
+                    text = text,
+                    style = mergedStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = maxLines,
+                    constraints = constraints,
+                )
+            } else {
+                null
+            }
+            val placement = if (shaped != null && shaped.lineCount > 1 && shaped.size.width == placeable.width) {
+                val minLeft = (0 until shaped.lineCount).minOf { shaped.getLineLeft(it) }
+                val maxRight = (0 until shaped.lineCount).maxOf { shaped.getLineRight(it) }
+                wrappedLabelPlacement(placeable.width, constraints.minWidth, minLeft, maxRight)
+            } else {
+                WrappedLabelPlacement(placeable.width, 0)
+            }
+            layout(placement.width, placeable.height) { placeable.place(placement.offsetX, 0) }
+        },
+        textAlign = TextAlign.Center,
+        maxLines = maxLines,
+        overflow = TextOverflow.Ellipsis,
+        style = style,
+    )
+}
+
+internal data class WrappedLabelPlacement(val width: Int, val offsetX: Int)
+
+internal fun wrappedLabelPlacement(
+    measuredWidth: Int,
+    minWidth: Int,
+    minLeft: Float,
+    maxRight: Float,
+): WrappedLabelPlacement {
+    if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight <= minLeft) {
+        return WrappedLabelPlacement(measuredWidth, 0)
+    }
+    val width = ceil(maxRight - minLeft).toInt().coerceIn(minWidth, measuredWidth)
+    val offsetX = ((width - (minLeft + maxRight)) / 2f).roundToInt()
+    return WrappedLabelPlacement(width, offsetX)
 }
 
 /** A text button in the accent shade that stays readable on both light and dark surfaces. */
 @Composable
 fun AccentTextButton(text: String, onClick: () -> Unit, enabled: Boolean = true) = TextButton(
     onClick, enabled = enabled, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
-) { Text(text, style = MaterialTheme.typography.labelLarge) }
+) { Text(text, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge) }
 
 /** An [AccentTextButton] ending a row. Its text, not its invisible padding, lines up with the row's edge. */
 @Composable

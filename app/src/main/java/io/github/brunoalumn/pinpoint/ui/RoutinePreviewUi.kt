@@ -212,7 +212,7 @@ fun RoutineDryRunCard(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        AnimatedVisibility(expanded) {
+        AnimatedVisibility(expanded, enter = PinpointMotion.expandEnter, exit = PinpointMotion.expandExit) {
             Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 14.dp)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Spacer(Modifier.height(10.dp))

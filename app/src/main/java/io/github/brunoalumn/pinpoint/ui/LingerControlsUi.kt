@@ -171,8 +171,8 @@ fun LingerControls(
                     onClickLabel = if (open) "Hide linger options" else "Show linger options",
                     onClick = onToggleOpen,
                 )
-                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
-                .heightIn(min = 44.dp),
+                .heightIn(min = 48.dp)
+                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(

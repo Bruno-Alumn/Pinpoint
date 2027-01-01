@@ -217,7 +217,7 @@ internal fun SavedRoute.toDraft() = RouteDraft(
     id, name.ifEmpty { null }, stops, track, snap, loop, speedKmh, path,
     suggested = trip, realistic = realistic, linger = linger,
     // It may have been saved before its way along roads was found.
-).let { it.copy(snapped = snap && stops.size > 1 && (trip != null || path.size != straightPath(it).size)) }
+).let { it.copy(snapped = snap && legs(it).size > 1 && (trip != null || path.size != straightPath(it).size)) }
 
 /** The points of a route to connect, in order, including the way back when looping. */
 private fun legs(d: RouteDraft): List<RoutePoint> {
@@ -244,6 +244,15 @@ internal fun DirectionsState.isOutdated(now: Long): Boolean = when (this) {
     DirectionsState.Offline, DirectionsState.Busy -> true
     is DirectionsState.Found -> options.any { it.hasLeft(now) }
     DirectionsState.Idle, DirectionsState.Loading -> false
+}
+
+/** Whether the way has to be looked up when directions by [mode] are opened once more between the same places. */
+internal fun DirectionsState.asksOnOpen(mode: DirectionsMode, now: Long): Boolean = when (this) {
+    // After Android ended the app in the background the places are back, but the way between them is not.
+    DirectionsState.Idle -> true
+    // Where nothing runs at this hour, something may later. Roads stay as they are.
+    is DirectionsState.Found -> isOutdated(now) || options.isEmpty() && mode == DirectionsMode.TRANSIT
+    else -> isOutdated(now)
 }
 
 /** The line below the length of a drawn route. */
@@ -289,6 +298,34 @@ internal fun RouteDraft.orBlank(): RouteDraft = if (isEmpty) copy(id = "", name 
 internal fun RouteDraft.isPlayedAs(route: SavedRoute): Boolean =
     samePlaces(stops, route.stops) && samePlaces(track, route.track)
 
+/** Whether a deferred road lookup is needed after restoring [loaded] while [current] may have changed playback options from [placeholder]. */
+internal fun mergeRestoredDraft(loaded: RouteDraft, placeholder: RouteDraft, current: RouteDraft): RouteDraft? {
+    if (current === placeholder) return loaded
+    if (current.stops !== placeholder.stops || current.track !== placeholder.track || current.id != placeholder.id) return null
+    val merged = loaded.copy(
+        snap = if (current.snap != placeholder.snap) current.snap else loaded.snap,
+        loop = if (current.loop != placeholder.loop) current.loop else loaded.loop,
+        speedKmh = if (current.speedKmh != placeholder.speedKmh) current.speedKmh else loaded.speedKmh,
+        realistic = if (current.realistic != placeholder.realistic) current.realistic else loaded.realistic,
+        linger = if (current.linger != placeholder.linger) current.linger else loaded.linger,
+    )
+    return if (merged.snap != loaded.snap || needsNewWay(loaded, merged)) {
+        merged.copy(path = straightPath(merged), snapped = false)
+    } else {
+        merged
+    }
+}
+
+internal const val UNNAMED = "Dropped pin"
+
+/** Whether a delayed reverse-geocoding lookup may still stamp [id] at [at] without clobbering a rename or move. */
+internal fun shouldApplyFavoriteName(
+    favorites: List<Place>,
+    id: String,
+    at: LatLng,
+    unnamed: String = UNNAMED,
+): Boolean = favorites.any { it.id == id && it.name == unnamed && it.at == at }
+
 /** Whether it is too large for saved instance state, and has to go to a file. */
 internal fun needsFile(d: RouteDraft): Boolean = d.track.isNotEmpty() || d.stops.size > UiStateBundle.MAX_SAVED_DRAFT_STOPS
 
@@ -331,7 +368,9 @@ class MainViewModel(
     private val controller = graph.controller
 
     /** The draft last written to [PinpointApp.draftTrack], with the token that finds it again. */
-    private var storedTrack: Pair<RouteDraft, String>? = null
+    private class StoredTrack(val draft: RouteDraft, val token: String, val pendingReplan: Boolean = false)
+
+    private var storedTrack: StoredTrack? = null
 
     /** Guards against overwriting [savedState] while restoring state in [init]. */
     private var restoring = true
@@ -518,6 +557,8 @@ class MainViewModel(
 
     private var planJob: Job? = null
     private var planGen = 0
+    private var plannedAs: RouteDraft? = null
+    private var replanJob: Job? = null
     private var elevationJob: Job? = null
     private var elevationGen = 0
     private var searchJob: Job? = null
@@ -615,9 +656,7 @@ class MainViewModel(
             }
             _layersSheetOpen = restored.layersSheetOpen
             _offlineDetail = restored.offlineDetail
-            if (!routeActive) {
-                draft = UiStateBundle.buildRestoredDraft(restored, store.library.value.routes)
-            }
+            draft = UiStateBundle.buildRestoredDraft(restored, store.library.value.routes)
         }
         restoring = false
         if (restored?.draftTrackToken == null) graph.updateDraftTrack { clear() }
@@ -625,8 +664,8 @@ class MainViewModel(
             val trackToken = restored.draftTrackToken
             if (trackToken != null) {
                 restoreDraftTrack(trackToken)
-            } else if (!routeActive && draft.track.isEmpty() && lacksWay(draft)) {
-                replan()
+            } else if (draft.track.isEmpty() && lacksWay(draft)) {
+                replanOnceIdle(draft)
             }
             if (directionsOpen && DirectionsStops.readyCoords(waypoints) != null) findDirections()
             if (screen == Screen.SEARCH && query.isNotBlank()) onQuery(query)
@@ -642,35 +681,44 @@ class MainViewModel(
     private fun storeDraftTrack() {
         val current = draft
         val last = storedTrack
-        if (last?.first === current) return
+        val pendingReplan = replanJob?.isActive == true && plannedAs?.let { sameRoute(it, current) && needsNewWay(it, current) } == true
+        if (last != null && last.draft === current && last.pendingReplan == pendingReplan) return
         if (!needsFile(current)) {
             if (last != null) graph.updateDraftTrack { clear() }
             storedTrack = null
             return
         }
         // Added stops may settle between pausing and stopping, after the token has already been saved.
-        val token = last?.takeIf { it.first.track === current.track }?.second ?: UUID.randomUUID().toString()
-        storedTrack = current to token
-        graph.updateDraftTrack { save(token, current.toRoute(current.name.orEmpty()), current.snapped) }
+        val token = last?.takeIf { it.draft.track === current.track }?.token ?: UUID.randomUUID().toString()
+        val toStore = if (pendingReplan) current.copy(path = straightPath(current), snapped = false) else current
+        storedTrack = StoredTrack(current, token, pendingReplan)
+        graph.updateDraftTrack { save(token, toStore.toRoute(toStore.name.orEmpty()), toStore.snapped) }
     }
 
     private fun restoreDraftTrack(token: String) {
         val placeholder = draft
         // Keeps the token if the app stops again before the file is read.
-        storedTrack = placeholder to token
+        storedTrack = StoredTrack(placeholder, token)
         viewModelScope.launch {
             val saved = withContext(graph.draftDispatcher) { graph.draftTrack.load(token) }
-            // Anything opened or edited in the meantime wins.
-            if (draft !== placeholder) return@launch
-            if (saved == null) {
+            val loaded = saved?.let { it.route.toDraft().copy(snapped = it.snapped) }
+            if (loaded == null) {
+                if (draft !== placeholder) return@launch
                 storedTrack = null
-                if (!routeActive && draft.stops.size >= 2 && draft.track.isEmpty()) replan()
+                if (draft.stops.size >= 2 && draft.track.isEmpty()) replanOnceIdle(draft)
                 return@launch
             }
-            draft = saved.route.toDraft().copy(snapped = saved.snapped)
-            storedTrack = draft to token
+            // Anything opened or edited in the meantime wins; playback-option toggles merge onto the loaded draft.
+            val touched = draft !== placeholder || storedTrack?.token != token
+            val merged = mergeRestoredDraft(loaded, placeholder, draft) ?: return@launch
+            draft = merged
+            storedTrack = if (touched) StoredTrack(loaded.copy(), token) else StoredTrack(draft, token)
             // The way along roads was still being looked up when the app went away.
-            if (!routeActive && lacksWay(draft)) replan()
+            if (lacksWay(draft)) replanOnceIdle(draft)
+            if (touched) {
+                storeDraftTrack()
+                persistSavedState()
+            }
         }
     }
 
@@ -686,7 +734,7 @@ class MainViewModel(
         draftName = draft.name,
         draftStops = draft.stops,
         draftHasTrack = draft.track.isNotEmpty(),
-        draftTrackToken = storedTrack?.takeIf { it.first === draft }?.second,
+        draftTrackToken = storedTrack?.takeIf { it.draft === draft }?.token,
         draftSnap = draft.snap,
         draftLoop = draft.loop,
         draftSpeedKmh = draft.speedKmh,
@@ -1017,9 +1065,14 @@ class MainViewModel(
             }
             say("Saved to favorites", "Add tags") { editingFavoriteId = saved.id }
             if (name == null) viewModelScope.launch {
-                graph.geocoder.nameOf(at)?.let { found ->
-                    if (store.library.value.favorites.any { it.id == saved.id && it.name == UNNAMED }) {
-                        store.updateFavorite(saved.id, found, at)
+                val found = graph.geocoder.nameOf(at) ?: return@launch
+                // It may have been renamed or moved in the meantime.
+                if (shouldApplyFavoriteName(store.library.value.favorites, saved.id, at)) {
+                    store.updateFavorite(saved.id, found, at)
+                    val shown = pin
+                    if (shown != null && shown.favoriteId == saved.id && shown.name == null && shown.at == at) {
+                        pin = shown.copy(name = found)
+                        persistSavedState()
                     }
                 }
             }
@@ -1347,8 +1400,6 @@ class MainViewModel(
             if (needsNewWay(planned, now) && sameRoute(now, planned)) replan()
         }
     }
-    private var plannedAs: RouteDraft? = null
-    private var replanJob: Job? = null
 
     private fun sameRoute(a: RouteDraft, b: RouteDraft) = a.stops === b.stops && a.track === b.track
 
@@ -1583,9 +1634,11 @@ class MainViewModel(
         if (resolved != waypoints) {
             placeWaypoints(resolved)
             val dest = resolved.lastOrNull()
-            if (dest != null && dest.name == null) nameWaypoint(dest.at)
-        } else if (directions.isOutdated(System.currentTimeMillis())) {
+            if (dest != null && dest.name == null) nameWaypoints(dest.at) else backfillWaypointNames()
+        } else if (directions.asksOnOpen(directionsMode, System.currentTimeMillis())) {
             findDirections()
+        } else {
+            backfillWaypointNames()
         }
     }
 
@@ -1672,25 +1725,36 @@ class MainViewModel(
     fun tapEnd(at: LatLng, name: String? = null) {
         val end = Endpoint(name ?: store.favoriteAt(at)?.name, at)
         placeWaypoints(DirectionsStops.tapAt(waypoints, end))
-        if (end.name == null) nameWaypoint(at)
+        if (end.name == null) nameWaypoints(at)
     }
 
     private fun setWaypoint(index: Int, end: Endpoint) {
         directionsOpen = true
         placeWaypoints(DirectionsStops.setAt(waypoints, index, end))
-        if (end.name == null) nameWaypoint(end.at)
+        if (end.name == null) nameWaypoints(end.at)
     }
 
-    private fun nameWaypoint(at: LatLng) {
+    private fun nameWaypoints(newest: LatLng? = null) {
         waypointNameJob?.cancel()
         waypointNameJob = viewModelScope.launch {
             delay(200)
             // The newest first, then those that were cut off by it.
-            for (next in listOf(at) + DirectionsStops.unnamed(waypoints).filter { it != at }) {
+            for (next in DirectionsStops.namingOrder(waypoints, newest)) {
+                if (next !in DirectionsStops.unnamed(waypoints)) continue
                 val found = graph.geocoder.nameOf(next) ?: continue
-                waypoints = DirectionsStops.nameMatching(waypoints, next, found)
-                persistSavedState()
+                val updated = DirectionsStops.nameMatching(waypoints, next, found)
+                if (updated != waypoints) {
+                    waypoints = updated
+                    persistSavedState()
+                }
             }
+        }
+    }
+
+    private fun backfillWaypointNames() {
+        // There was no connection when they were chosen, or the app was ended before their names were known.
+        if (directionsOpen && waypointNameJob?.isActive != true && DirectionsStops.unnamed(waypoints).isNotEmpty()) {
+            nameWaypoints()
         }
     }
 
@@ -1725,6 +1789,7 @@ class MainViewModel(
         val coords = DirectionsStops.readyCoords(waypoints)
         if (coords == null) {
             directions = DirectionsState.Idle
+            backfillWaypointNames()
             return
         }
         val cacheKey = coords to mode
@@ -1749,6 +1814,7 @@ class MainViewModel(
 
     private fun showDirections(found: List<Suggestion>) {
         directions = DirectionsState.Found(found)
+        backfillWaypointNames()
     }
 
     val suggestion: Suggestion? get() = (directions as? DirectionsState.Found)?.options?.getOrNull(chosen)
@@ -2253,8 +2319,11 @@ class MainViewModel(
                 }
             }
             try {
-                val result = graph.tileCache.keepingArriving(activeOfflinePaths) {
-                    val answer = graph.offlineDownloader.download(plan, initialName) { progress ->
+                var noticeText: String? = null
+                var updatedStats: CacheStats? = null
+                var statsGen = 0
+                graph.tileCache.keepingArriving(activeOfflinePaths) {
+                    val result = graph.offlineDownloader.download(plan, initialName) { progress ->
                         viewModelScope.launch(Dispatchers.Main.immediate) {
                             if (offlineGen == gen) {
                                 offlineDownload = progress.copy(regionName = foundName ?: progress.regionName)
@@ -2262,43 +2331,50 @@ class MainViewModel(
                         }
                     }
                     withTimeoutOrNull(1_500L) { resolvedNameJob.join() }
-                    answer
+                    if (offlineGen != gen) return@keepingArriving
+                    val finalName = foundName ?: initialName
+                    val regionBytes = withContext(Dispatchers.IO) {
+                        graph.tileCache.bytesOf(plan.tiles.map { it.path })
+                    }
+                    // A part that was not missing before is one that the server does not have.
+                    val missing = if (of != null) minOf(of.missing, result.missing) else result.missing
+                    if (result.offlineAbort && result.downloaded == 0) {
+                        noticeText = "No connection, so nothing was downloaded"
+                    } else if (result.downloaded > 0 || result.skipped > 0 && (of != null || missing == 0)) {
+                        val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
+                        val whole = result.failed == 0 && !result.offlineAbort
+                        val recorded = recordOfflineRegion(
+                            OfflineRegion(
+                                id = of?.id ?: java.util.UUID.randomUUID().toString(),
+                                name = finalName,
+                                layer = layer,
+                                detail = detail,
+                                bounds = bounds,
+                                minZoom = plan.minZoom,
+                                maxZoom = plan.maxZoom,
+                                tileCount = plan.totalTiles,
+                                bytes = savedBytes,
+                                savedAt = if (of != null && (!whole || result.downloaded == 0)) of.savedAt else System.currentTimeMillis(),
+                                missing = missing,
+                            ),
+                            update = of != null,
+                        )
+                        // Protect the saved tiles before releasing arriving protection so concurrent pans cannot evict them.
+                        val regions = store.prefs.value.offlineRegions
+                        withContext(Dispatchers.IO) {
+                            graph.tileCache.keepSaved(OfflineRegionPlanner.tilePaths(regions))
+                        }
+                        noticeText = downloadNotice(finalName, result, missing, recorded, update = of != null)
+                    } else {
+                        noticeText = "The map could not be downloaded"
+                    }
+                    statsGen = ++cacheStatsGen
+                    updatedStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
                 }
                 if (offlineGen != gen) return@launch
-                val finalName = foundName ?: initialName
                 tiles.onDiskUpdated()
-                val statsGen = ++cacheStatsGen
-                val (updatedStats, regionBytes) = withContext(Dispatchers.IO) {
-                    graph.tileCache.stats() to graph.tileCache.bytesOf(plan.tiles.map { it.path })
-                }
-                if (cacheStatsGen == statsGen) cacheStats = updatedStats
-                // A part that was not missing before is one that the server does not have.
-                val missing = if (of != null) minOf(of.missing, result.missing) else result.missing
-                if (result.offlineAbort && result.downloaded == 0) {
-                    say("No connection, so nothing was downloaded")
-                } else if (result.downloaded > 0 || result.skipped > 0 && (of != null || missing == 0)) {
-                    val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
-                    val whole = result.failed == 0 && !result.offlineAbort
-                    val recorded = recordOfflineRegion(
-                        OfflineRegion(
-                            id = of?.id ?: java.util.UUID.randomUUID().toString(),
-                            name = finalName,
-                            layer = layer,
-                            detail = detail,
-                            bounds = bounds,
-                            minZoom = plan.minZoom,
-                            maxZoom = plan.maxZoom,
-                            tileCount = plan.totalTiles,
-                            bytes = savedBytes,
-                            savedAt = if (of != null && (!whole || result.downloaded == 0)) of.savedAt else System.currentTimeMillis(),
-                            missing = missing,
-                        ),
-                        update = of != null,
-                    )
-                    say(downloadNotice(finalName, result, missing, recorded, update = of != null))
-                } else {
-                    say("The map could not be downloaded")
-                }
+                updatedStats?.let { if (cacheStatsGen == statsGen) cacheStats = it }
+                noticeText?.let { say(it) }
             } catch (e: CancellationException) {
                 if (viewModelScope.isActive && !offlineCancelSilent) {
                     tiles.onDiskUpdated()
@@ -2456,7 +2532,6 @@ class MainViewModel(
     )
 
     private companion object {
-        const val UNNAMED = "Dropped pin"
         const val NO_ACCESS = "Choose Pinpoint as the mock location app first"
         const val KEY_LAST_UPDATE_CHECK = "last_check_ms"
         const val MAX_SHARED_TEXT_CHARS = 8_192

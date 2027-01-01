@@ -2,6 +2,23 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.22
+
+Directions, unsaved routes and map picking stay intact across restarts, foldables and large text.
+
+### Reliability
+- **Directions**: reopening directions with both places already filled in now looks up routes even after Android ended the app in the background. Public transport that had no journeys at an earlier hour is also looked up again later, and unnamed stops keep resolving once back online.
+- **Unsaved routes**: an unsaved drawing is kept when Android ends the app while a routine or route is playing, including playback options changed before the track reloads from disk. Saved tracks with one snapped stop stay marked along roads.
+- **Foldables**: tapping the map beside an open search while picking a place chooses that spot instead of moving a directions stop, and dragging or tapping the map no longer alters hidden routes while another screen is docked.
+- **Offline map**: newly downloaded areas stay protected from cache eviction until saved, and saved storage totals update right away.
+- **Linger**: changing linger settings while paused keeps speed at zero and defers building lookups until resumed.
+- **Favorites**: a delayed place-name lookup no longer overwrites a favorite you moved or renamed, and updates both the dropped pin and an open edit dialog.
+
+### Design
+- **Large text**: wrapped two-line button labels tighten to their longest line so icons stay close to the words. Full-width buttons across Directions, Setup, Offline map and Routines wrap onto two lines instead of cutting off, and route controls wrap cleanly in narrow panes.
+- **Contrast and spacing**: public transport line badges switch to dark ink on lighter line colors, satellite credits sit on a subtle dark pill, and collapsible dock headers keep a compact 48 dp height.
+- **Foldables**: the side-rail search picker notes that you can tap the map to choose a place.
+
 ## 1.15.21
 
 Later departures are easier to get to.

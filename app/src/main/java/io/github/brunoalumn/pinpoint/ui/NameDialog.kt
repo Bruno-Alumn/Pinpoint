@@ -114,6 +114,12 @@ fun FavoriteDialog(
     var name by rememberSaveable(place.id, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(place.name, TextRange(0, place.name.length)))
     }
+    // If reverse geocoding resolves the placeholder name before the user edits it, pick up the real name.
+    LaunchedEffect(place.name) {
+        if (name.text == UNNAMED && place.name != UNNAMED) {
+            name = TextFieldValue(place.name, TextRange(0, place.name.length))
+        }
+    }
     var coordinates by rememberSaveable(place.id) { mutableStateOf(Format.coordinates(place.at)) }
     var tags by rememberSaveable(
         place.id,
@@ -221,6 +227,7 @@ fun FavoriteDialog(
                             icon = Icons.Rounded.Add,
                             label = "Add tag",
                             onClick = { commitTagInput() },
+                            modifier = Modifier.padding(top = 6.dp),
                             enabled = LibraryFilter.normalizeTag(tagInput) != null,
                             tint = MaterialTheme.colorScheme.primary,
                         )

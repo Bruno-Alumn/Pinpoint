@@ -97,6 +97,9 @@ internal object DirectionsStops {
 
     fun unnamed(waypoints: List<Endpoint?>): List<LatLng> = waypoints.mapNotNull { end -> end?.at?.takeIf { end.name == null } }
 
+    fun namingOrder(waypoints: List<Endpoint?>, newest: LatLng? = null): List<LatLng> =
+        (listOfNotNull(newest) + unnamed(waypoints).filter { it != newest }).distinct()
+
     fun nameMatching(waypoints: List<Endpoint?>, at: LatLng, name: String): List<Endpoint?> =
         waypoints.map { end -> if (end != null && end.at == at && end.name == null) end.copy(name = name) else end }
 

@@ -318,22 +318,37 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 }
             }
 
-            private val editing get() = !vm.directionsOpen && vm.tab == PanelTab.ROUTE && vm.session.state.value.route == null
+            private val editing
+                get() = vm.screen == Screen.MAP && vm.picking == null && !vm.opening &&
+                    !vm.directionsOpen && vm.tab == PanelTab.ROUTE && vm.session.state.value.route == null
 
             override fun onTap(at: Offset) {
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                if (vm.directionsOpen) {
-                    favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.tapEnd(place.at, place.name) } }
-                    return vm.tapEnd(vm.map.toLatLng(at))
-                }
                 val hit = if (editing) stopAt(at) else null
-                when {
-                    hit != null -> vm.selectStop(hit)
-                    editing -> {
+                val action = resolveMapTapAction(
+                    picking = vm.picking != null,
+                    screen = vm.screen,
+                    opening = vm.opening,
+                    directionsOpen = vm.directionsOpen,
+                    tab = vm.tab,
+                    routeActive = vm.session.state.value.route != null,
+                    hitStop = hit != null,
+                ) ?: return
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                when (action) {
+                    MapTapAction.PICK_PLACE -> {
+                        favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.show(place.name, place.at) } }
+                        vm.show(null, vm.map.toLatLng(at))
+                    }
+                    MapTapAction.DIRECTIONS_END -> {
+                        favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.tapEnd(place.at, place.name) } }
+                        vm.tapEnd(vm.map.toLatLng(at))
+                    }
+                    MapTapAction.SELECT_STOP -> if (hit != null) vm.selectStop(hit)
+                    MapTapAction.ADD_STOP -> {
                         favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.addStop(place.at, place.name) } }
                         vm.addStop(vm.map.toLatLng(at))
                     }
-                    vm.tab == PanelTab.PIN -> {
+                    MapTapAction.DROP_PIN -> {
                         favoriteAt(at)?.let { return handleFavorite(it) { place -> vm.selectFavoriteOnMap(place) } }
                         vm.dropPinAt(vm.map.toLatLng(at))
                     }
@@ -573,7 +588,10 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                     end = 62.dp,
                 )
                 // Keeps the names of places underneath from running through the words.
-                .background(layer.background.copy(alpha = if (layer == MapLayer.SATELLITE) 0f else 0.9f), RoundedCornerShape(6.dp))
+                .background(
+                    if (layer == MapLayer.SATELLITE) Color.Black.copy(alpha = 0.42f) else layer.background.copy(alpha = 0.9f),
+                    RoundedCornerShape(6.dp),
+                )
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             style = TextStyle(
                 fontSize = 10.sp,
@@ -1009,7 +1027,32 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
             color = textColor,
             textAlign = TextAlign.Center,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+internal enum class MapTapAction { PICK_PLACE, DIRECTIONS_END, SELECT_STOP, ADD_STOP, DROP_PIN }
+
+internal fun resolveMapTapAction(
+    picking: Boolean,
+    screen: Screen,
+    opening: Boolean,
+    directionsOpen: Boolean,
+    tab: PanelTab,
+    routeActive: Boolean,
+    hitStop: Boolean,
+): MapTapAction? {
+    if (opening) return null
+    if (picking && screen == Screen.SEARCH) return MapTapAction.PICK_PLACE
+    if (screen != Screen.MAP) return null
+    if (directionsOpen) return MapTapAction.DIRECTIONS_END
+    val editing = tab == PanelTab.ROUTE && !routeActive
+    return when {
+        editing && hitStop -> MapTapAction.SELECT_STOP
+        editing -> MapTapAction.ADD_STOP
+        tab == PanelTab.PIN -> MapTapAction.DROP_PIN
+        else -> null
     }
 }
 

@@ -1481,4 +1481,33 @@ class MockEdgeCasesTest {
             MockLocationService.shouldLookupAltitude(end, end, hasGround = alongTheRoute.covers(true), needTerrain = true, jumped = false),
         )
     }
+
+    @Test
+    fun updateLingerWhilePausedKeepsZeroSpeedAndDefersBuildingLookupUntilResume() {
+        val session = MockSession()
+        val spot = LatLng(43.3183, -1.9812)
+        session.teleport("Plaza", spot, linger = true, lingerConfig = LingerConfig(LingerMode.AREA, 150.0, LingerPace.NATURAL))
+        session.pause()
+        assertEquals(RunState.PAUSED, session.state.value.run)
+        assertEquals(0.0, session.state.value.speedMps, 1e-9)
+
+        // Adjusting area radius/pace while paused keeps speedMps == 0.0.
+        session.updateLinger(LingerConfig(LingerMode.AREA, 300.0, LingerPace.ACTIVE))
+        assertEquals(RunState.PAUSED, session.state.value.run)
+        assertEquals(0.0, session.state.value.speedMps, 1e-9)
+        assertEquals(300.0, requireNotNull(session.state.value.lingerRadiusM), 1e-6)
+        assertEquals(BuildingLookupState.IDLE, session.state.value.buildingLookup)
+
+        // Switching to uncached Building mode while paused keeps speedMps == 0.0 and IDLE lookup (not stuck SEARCHING).
+        session.updateLinger(LingerConfig(LingerMode.BUILDING, 300.0, LingerPace.NATURAL))
+        assertEquals(RunState.PAUSED, session.state.value.run)
+        assertEquals(0.0, session.state.value.speedMps, 1e-9)
+        assertEquals(spot, session.state.value.lingerAt)
+        assertEquals(BuildingLookupState.IDLE, session.state.value.buildingLookup)
+
+        // Resuming starts the deferred Building lookup cleanly.
+        session.resume()
+        assertEquals(RunState.RUNNING, session.state.value.run)
+        assertEquals(BuildingLookupState.SEARCHING, session.state.value.buildingLookup)
+    }
 }

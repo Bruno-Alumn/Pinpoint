@@ -122,8 +122,8 @@ fun RouteProfileSection(
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                 .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
                 .clickable(role = Role.Button, onClickLabel = if (open) "Hide route profile" else "Show route profile", onClick = onToggleOpen)
-                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
-                .heightIn(min = 44.dp),
+                .heightIn(min = 48.dp)
+                .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(summaryIcon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -365,6 +365,7 @@ private fun ElevationStatusBox(
             ) {
                 Text(
                     if (failed) "Elevation unavailable offline" else "No elevation data yet",
+                    Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

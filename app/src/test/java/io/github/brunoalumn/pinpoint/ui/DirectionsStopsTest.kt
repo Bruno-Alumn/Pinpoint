@@ -194,4 +194,114 @@ class DirectionsStopsTest {
         // Capped at 4 visible rows before scrolling.
         assertEquals(directionsBarHeight(4), directionsBarHeight(6))
     }
+
+    @Test
+    fun namingOrderPrioritizesNewestDeduplicatesAndHandlesDuplicateCoords() {
+        val unnamedParis = Endpoint(null, paris.at)
+        val unnamedLyon = Endpoint(null, lyon.at)
+        val stops = listOf<Endpoint?>(unnamedParis, dijon, unnamedLyon, unnamedParis)
+
+        assertEquals(listOf(lyon.at, paris.at), DirectionsStops.namingOrder(stops, newest = lyon.at))
+        assertEquals(listOf(paris.at, lyon.at), DirectionsStops.namingOrder(stops, newest = null))
+        assertEquals(emptyList<LatLng>(), DirectionsStops.namingOrder(listOf(paris, lyon), newest = null))
+
+        // Duplicate coordinate slots: naming fills all unnamed matches while preserving named slots.
+        val namedBoth = DirectionsStops.nameMatching(listOf(unnamedParis, dijon, unnamedParis), paris.at, "Paris")
+        assertEquals(listOf(paris, dijon, paris), namedBoth)
+        val keepExisting = DirectionsStops.nameMatching(listOf(paris.copy(name = "Home"), unnamedParis), paris.at, "Paris")
+        assertEquals(listOf(paris.copy(name = "Home"), paris), keepExisting)
+    }
+
+    @Test
+    fun resolveOnOpenNormalizeAndRoadOptionTitleHandleEdgeCases() {
+        // Focused live mock collapses an existing multi-stop plan to [here, dest] or [here, null] when within 5 m.
+        assertEquals(
+            listOf(paris, lyon),
+            DirectionsStops.resolveOnOpen(
+                tab = PanelTab.PIN,
+                pin = null,
+                mapCenter = paris.at,
+                favoriteAtCenter = null,
+                here = paris,
+                current = listOf(beaune, dijon, lyon),
+                following = true,
+            ),
+        )
+        assertEquals(
+            listOf(paris, null),
+            DirectionsStops.resolveOnOpen(
+                tab = PanelTab.PIN,
+                pin = null,
+                mapCenter = paris.at,
+                favoriteAtCenter = null,
+                here = paris,
+                current = listOf(beaune, dijon, paris),
+                following = true,
+            ),
+        )
+        // Pin tab with no live mock keeps existing origin when >5 m away and drops it when same spot.
+        assertEquals(
+            listOf(paris, marseille),
+            DirectionsStops.resolveOnOpen(
+                tab = PanelTab.PIN,
+                pin = Pin(marseille.at, "Marseille"),
+                mapCenter = lyon.at,
+                favoriteAtCenter = null,
+                here = null,
+                current = listOf(paris, lyon),
+                following = false,
+            ),
+        )
+        assertEquals(
+            listOf(null, marseille),
+            DirectionsStops.resolveOnOpen(
+                tab = PanelTab.PIN,
+                pin = Pin(marseille.at, "Marseille"),
+                mapCenter = lyon.at,
+                favoriteAtCenter = null,
+                here = null,
+                current = listOf(marseille, lyon),
+                following = false,
+            ),
+        )
+        // Route tab keeps an existing origin, or fills null origin with live mock while clearing same-spot destination.
+        assertEquals(
+            listOf(beaune, dijon, lyon),
+            DirectionsStops.resolveOnOpen(
+                tab = PanelTab.ROUTE,
+                pin = null,
+                mapCenter = paris.at,
+                favoriteAtCenter = null,
+                here = paris,
+                current = listOf(beaune, dijon, lyon),
+                following = false,
+            ),
+        )
+        assertEquals(
+            listOf(lyon, dijon, null),
+            DirectionsStops.resolveOnOpen(
+                tab = PanelTab.ROUTE,
+                pin = null,
+                mapCenter = paris.at,
+                favoriteAtCenter = null,
+                here = lyon,
+                current = listOf(null, dijon, lyon),
+                following = false,
+            ),
+        )
+
+        assertEquals(listOf(null, null), DirectionsStops.normalize(emptyList()))
+        assertEquals(listOf(paris, null), DirectionsStops.normalize(listOf(paris)))
+        assertEquals(DirectionsStops.MAX_STOPS, DirectionsStops.normalize(List(8) { paris }).size)
+
+        assertEquals("1 stop", DirectionsStops.roadOptionTitle(listOf(paris, Endpoint(null, dijon.at), lyon), "Drive", "A-6"))
+        assertEquals(
+            "2 stops",
+            DirectionsStops.roadOptionTitle(listOf(paris, Endpoint(null, dijon.at), Endpoint(null, beaune.at), lyon), "Drive", "A-6"),
+        )
+        assertEquals(
+            "Via Beaune + 1 more",
+            DirectionsStops.roadOptionTitle(listOf(paris, Endpoint(null, dijon.at), beaune, lyon), "Drive", "A-6"),
+        )
+    }
 }

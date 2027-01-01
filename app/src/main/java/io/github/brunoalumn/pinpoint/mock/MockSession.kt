@@ -353,7 +353,7 @@ class MockSession {
                 it.copy(
                     mode = MoveMode.LINGER,
                     bearing = active.bearing,
-                    speedMps = active.speedMps,
+                    speedMps = if (it.run == RunState.PAUSED) 0.0 else active.speedMps,
                     route = null,
                     joystick = it.joystick.copy(cruise = false),
                     origin = anchor,
@@ -384,7 +384,7 @@ class MockSession {
                 it.copy(
                     mode = MoveMode.LINGER,
                     bearing = active.bearing,
-                    speedMps = active.speedMps,
+                    speedMps = if (it.run == RunState.PAUSED) 0.0 else active.speedMps,
                     origin = anchor,
                     lingerAt = null,
                     building = b,
@@ -412,14 +412,14 @@ class MockSession {
             it.copy(
                 mode = MoveMode.LINGER,
                 bearing = active.bearing,
-                speedMps = active.speedMps,
+                speedMps = if (it.run == RunState.PAUSED) 0.0 else active.speedMps,
                 origin = anchor,
                 lingerAt = anchor,
                 building = null,
                 lingerConfig = clean,
                 lingerRadiusM = null,
                 lingerReturning = active.returning,
-                buildingLookup = BuildingLookupState.SEARCHING,
+                buildingLookup = if (it.run == RunState.PAUSED) BuildingLookupState.IDLE else BuildingLookupState.SEARCHING,
             )
         }
     }
@@ -494,7 +494,16 @@ class MockSession {
             resumeRoute()
         } else {
             simulator?.takeIf { _state.value.mode == MoveMode.ROUTE }?.resume()
-            publish { it.copy(run = RunState.RUNNING) }
+            publish {
+                it.copy(
+                    run = RunState.RUNNING,
+                    buildingLookup = if (it.lingerAt != null && it.lingerConfig.mode == LingerMode.BUILDING && it.building == null) {
+                        BuildingLookupState.SEARCHING
+                    } else {
+                        it.buildingLookup
+                    },
+                )
+            }
         }
     }
 

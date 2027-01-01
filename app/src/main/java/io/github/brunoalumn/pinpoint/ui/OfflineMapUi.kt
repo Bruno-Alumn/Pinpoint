@@ -148,6 +148,7 @@ fun OfflineAreaSheetSection(
                 onClick = { vm.startOfflineDownload(activeLayer, vm.offlineDetail) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = canDownload,
+                maxLines = 2,
             )
         }
 
@@ -207,7 +208,7 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
                 drawStopIndicator = {},
             )
             Spacer(Modifier.height(12.dp))
-            SecondaryButton("Cancel download", onCancel, Modifier.fillMaxWidth())
+            SecondaryButton("Cancel download", onCancel, Modifier.fillMaxWidth(), maxLines = 2)
         }
     }
 }

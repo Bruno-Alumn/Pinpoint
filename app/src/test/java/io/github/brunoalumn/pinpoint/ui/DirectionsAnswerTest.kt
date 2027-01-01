@@ -48,4 +48,38 @@ class DirectionsAnswerTest {
         assertFalse(DirectionsState.Idle.isOutdated(now))
         assertFalse(DirectionsState.Loading.isOutdated(now))
     }
+
+    @Test
+    fun reopeningDirectionsAsksAfterRestartAndOnEmptyTimetablesOnly() {
+        val now = 1_800_000_000_000
+        for (mode in DirectionsMode.entries) {
+            assertTrue(DirectionsState.Idle.asksOnOpen(mode, now))
+            assertFalse(DirectionsState.Loading.asksOnOpen(mode, now))
+            assertTrue(DirectionsState.Offline.asksOnOpen(mode, now))
+            assertTrue(DirectionsState.Busy.asksOnOpen(mode, now))
+            assertFalse(DirectionsState.Found(listOf(leaving(null))).asksOnOpen(mode, now))
+        }
+        assertTrue(DirectionsState.Found(emptyList()).asksOnOpen(DirectionsMode.TRANSIT, now))
+        assertFalse(DirectionsState.Found(emptyList()).asksOnOpen(DirectionsMode.WALK, now))
+        assertFalse(DirectionsState.Found(emptyList()).asksOnOpen(DirectionsMode.CYCLE, now))
+        assertFalse(DirectionsState.Found(emptyList()).asksOnOpen(DirectionsMode.DRIVE, now))
+        // A departed journey further down the list still triggers a fresh lookup.
+        assertTrue(
+            DirectionsState.Found(listOf(leaving(now + 60_000), leaving(now - 60_000)))
+                .asksOnOpen(DirectionsMode.TRANSIT, now),
+        )
+        assertFalse(
+            DirectionsState.Found(listOf(leaving(now), leaving(now + 60_000)))
+                .asksOnOpen(DirectionsMode.TRANSIT, now),
+        )
+    }
+
+    @Test
+    fun failedDirectionsDistinguishesBusyBoundariesFromOffline() {
+        assertEquals(DirectionsState.Offline, failedDirections(HttpStatusException(428)))
+        assertEquals(DirectionsState.Busy, failedDirections(HttpStatusException(429)))
+        assertEquals(DirectionsState.Offline, failedDirections(HttpStatusException(499)))
+        assertEquals(DirectionsState.Busy, failedDirections(HttpStatusException(500)))
+        assertEquals(DirectionsState.Busy, failedDirections(HttpStatusException(599)))
+    }
 }

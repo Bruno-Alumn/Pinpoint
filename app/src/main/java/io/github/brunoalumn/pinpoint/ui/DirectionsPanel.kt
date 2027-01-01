@@ -301,6 +301,8 @@ private fun DirectionsBarFooter(vm: MainViewModel, waypoints: List<Endpoint?>) {
         }
         Row(
             Modifier
+                .weight(1f, fill = false)
+                .heightIn(min = 44.dp)
                 .clip(CircleShape)
                 .clickable(enabled = canAdd, onClickLabel = "Add intermediate stop", role = Role.Button, onClick = vm::addDirectionsStop)
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -318,15 +320,17 @@ private fun DirectionsBarFooter(vm: MainViewModel, waypoints: List<Endpoint?>) {
                 style = MaterialTheme.typography.labelLarge,
                 color = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (stopCount > 0) {
             Text(
                 if (hasEmptyMiddle) "Tap map or stop" else "$stopCount ${if (stopCount == 1) "stop" else "stops"}",
-                Modifier.padding(end = 4.dp),
+                Modifier.padding(start = 8.dp, end = 4.dp),
                 style = MaterialTheme.typography.labelMedium.tabular,
                 color = if (hasEmptyMiddle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -359,6 +363,7 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 startHere,
                 Modifier.fillMaxWidth(),
                 Icons.Rounded.MyLocation,
+                maxLines = 2,
             )
         }
         DirectionsState.Loading -> Row(
@@ -632,7 +637,7 @@ private fun Legs(legs: List<TripLeg>) {
             if (!leg.mode.isRide && leg.seconds < 60) continue
             if (leg.mode.isRide) {
                 val fill = leg.color?.let { Color(0xFF000000 or it.toLong()) } ?: MaterialTheme.colorScheme.primary
-                val ink = if (fill.luminance() > 0.4f) darkInk else Color.White
+                val ink = if (fill.luminance() > 0.22f) darkInk else Color.White
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))

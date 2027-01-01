@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -427,13 +428,14 @@ fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Mo
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (developer) {
-            PrimaryButton("Open Developer Options", null, { MockAccess.openDeveloperOptions(context) }, Modifier.fillMaxWidth())
+            PrimaryButton("Open Developer Options", null, { MockAccess.openDeveloperOptions(context) }, Modifier.fillMaxWidth(), maxLines = 2)
         } else {
-            PrimaryButton("Open About phone", null, { MockAccess.openAboutPhone(context) }, Modifier.fillMaxWidth())
+            PrimaryButton("Open About phone", null, { MockAccess.openAboutPhone(context) }, Modifier.fillMaxWidth(), maxLines = 2)
             SecondaryButton(
                 "Open Developer Options",
                 { MockAccess.openDeveloperOptions(context) },
                 Modifier.fillMaxWidth().padding(top = 8.dp),
+                maxLines = 2,
             )
         }
     }
@@ -508,11 +510,12 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
         }
     }
 
-    // Consistent compact toolbar so route editing actions never jump between empty and populated states.
-    Row(
+    // Consistent compact toolbar that wraps cleanly on narrow panes or with large text.
+    FlowRow(
         Modifier.fillMaxWidth().padding(bottom = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         PinpointChip("Add here", false, addHere, icon = Icons.Rounded.MyLocation)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -808,25 +811,38 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
         accentColor = statusAccent,
     )
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    LeadRow(Modifier.fillMaxWidth()) {
         if (r.playing) {
-            SecondaryButton("Pause", vm.session::pause, Modifier.weight(1f), Icons.Rounded.Pause)
+            SecondaryButton("Pause", vm.session::pause, icon = Icons.Rounded.Pause, maxLines = 2)
         } else {
             PrimaryButton(
                 if (r.finished) "Play again" else "Resume",
                 Icons.Rounded.PlayArrow,
                 vm.session::resumeRoute,
-                Modifier.weight(1f),
+                maxLines = 2,
             )
         }
-        if (routine?.staying == true) PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", vm.runner::skip)
-        PrimaryButton(
-            text = "Stop",
-            icon = Icons.Rounded.Stop,
-            onClick = vm::stop,
-            containerColor = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-        )
+        if (routine?.staying == true) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", vm.runner::skip)
+                PrimaryButton(
+                    text = "Stop",
+                    icon = Icons.Rounded.Stop,
+                    onClick = vm::stop,
+                    modifier = Modifier.weight(1f),
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        } else {
+            PrimaryButton(
+                text = "Stop",
+                icon = Icons.Rounded.Stop,
+                onClick = vm::stop,
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+            )
+        }
     }
 }
 
@@ -851,8 +867,8 @@ private fun RouteOptions(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
             .clickable(role = Role.Button, onClickLabel = if (open) "Hide options" else "Show options") { vm.routeOptionsOpen = !open }
-            .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
-            .heightIn(min = 44.dp),
+            .heightIn(min = 48.dp)
+            .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Rounded.Tune, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

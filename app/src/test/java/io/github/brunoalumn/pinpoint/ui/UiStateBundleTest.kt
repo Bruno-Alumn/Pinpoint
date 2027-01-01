@@ -349,5 +349,24 @@ class UiStateBundleTest {
         val straight = restore(left.copy(draftSnap = false, draftLoop = LoopMode.LOOP))
         assertFalse(lacksWay(straight))
         assertEquals(RoutePlanner.straight(stops + stops.first()).map { it.latLng }, straight.path.map { it.latLng })
+
+        // Single-stop unsaved draft has empty path and needs no road lookup.
+        val singleStop = restore(SavedUiState(draftStops = listOf(madrid.toRoutePoint()), draftSnap = true))
+        assertTrue(singleStop.path.isEmpty())
+        assertFalse(lacksWay(singleStop))
+
+        // Unsaved 2-stop road draft restores straight path + lacksWay == true so deferred replan picks it up.
+        val unsavedTwoStops = restore(SavedUiState(draftStops = stops, draftSnap = true))
+        assertEquals(RoutePlanner.straight(stops).map { it.latLng }, unsavedTwoStops.path.map { it.latLng })
+        assertFalse(unsavedTwoStops.snapped)
+        assertTrue(lacksWay(unsavedTwoStops))
+
+        // Saved road route rehydrated by id with snap turned off keeps its path while clearing snapped.
+        val savedStraight = restore(
+            SavedUiState(draftId = "r1", draftName = "Drive", draftStops = emptyList(), draftHasTrack = true, draftSnap = false),
+            listOf(saved.copy(stops = emptyList(), track = roads, path = roads)),
+        )
+        assertEquals(roads, savedStraight.path)
+        assertFalse(savedStraight.snapped)
     }
 }

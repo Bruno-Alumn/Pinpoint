@@ -819,4 +819,138 @@ class MapNavigationLogicTest {
         assertNull(RoutineEditorState.of(null).open)
         assertEquals("the first to fill in", 1, RoutineEditorState.of(Routine(steps = listOf(done, Step()))).open)
     }
+
+    @Test
+    fun mapTapPrefersSearchPickerAndIgnoresTapsWhileOpeningOrOtherScreensDocked() {
+        // Active Search picker beside the map on a wide screen wins over directions and route editing.
+        assertEquals(
+            MapTapAction.PICK_PLACE,
+            resolveMapTapAction(picking = true, screen = Screen.SEARCH, opening = false, directionsOpen = true, tab = PanelTab.ROUTE, routeActive = false, hitStop = true),
+        )
+        assertEquals(
+            MapTapAction.PICK_PLACE,
+            resolveMapTapAction(picking = true, screen = Screen.SEARCH, opening = false, directionsOpen = false, tab = PanelTab.PIN, routeActive = true, hitStop = false),
+        )
+        // While a shared link is resolving, map taps are ignored even if picking is still set.
+        assertNull(
+            resolveMapTapAction(picking = true, screen = Screen.SEARCH, opening = true, directionsOpen = false, tab = PanelTab.PIN, routeActive = false, hitStop = false),
+        )
+        assertNull(
+            resolveMapTapAction(picking = false, screen = Screen.MAP, opening = true, directionsOpen = false, tab = PanelTab.PIN, routeActive = false, hitStop = false),
+        )
+        // When another screen is docked beside the map on a foldable, taps do not drop pins or edit hidden routes.
+        for (docked in listOf(Screen.SEARCH, Screen.LIBRARY, Screen.ROUTINE, Screen.SETTINGS)) {
+            assertNull(
+                resolveMapTapAction(picking = false, screen = docked, opening = false, directionsOpen = true, tab = PanelTab.ROUTE, routeActive = false, hitStop = true),
+            )
+            assertNull(
+                resolveMapTapAction(picking = false, screen = docked, opening = false, directionsOpen = false, tab = PanelTab.PIN, routeActive = false, hitStop = false),
+            )
+        }
+        // On Screen.MAP, directions > route editing (select stop > add stop) > pin drop.
+        assertEquals(
+            MapTapAction.DIRECTIONS_END,
+            resolveMapTapAction(picking = false, screen = Screen.MAP, opening = false, directionsOpen = true, tab = PanelTab.ROUTE, routeActive = false, hitStop = true),
+        )
+        assertEquals(
+            MapTapAction.SELECT_STOP,
+            resolveMapTapAction(picking = false, screen = Screen.MAP, opening = false, directionsOpen = false, tab = PanelTab.ROUTE, routeActive = false, hitStop = true),
+        )
+        assertEquals(
+            MapTapAction.ADD_STOP,
+            resolveMapTapAction(picking = false, screen = Screen.MAP, opening = false, directionsOpen = false, tab = PanelTab.ROUTE, routeActive = false, hitStop = false),
+        )
+        assertNull(
+            resolveMapTapAction(picking = false, screen = Screen.MAP, opening = false, directionsOpen = false, tab = PanelTab.ROUTE, routeActive = true, hitStop = true),
+        )
+        assertEquals(
+            MapTapAction.DROP_PIN,
+            resolveMapTapAction(picking = false, screen = Screen.MAP, opening = false, directionsOpen = false, tab = PanelTab.PIN, routeActive = true, hitStop = false),
+        )
+    }
+
+    @Test
+    fun reverseGeocodeOnlyNamesUnnamedUnmovedFavorite() {
+        val unnamed = Place("f1", UNNAMED, paris)
+        assertTrue(shouldApplyFavoriteName(listOf(unnamed), "f1", paris))
+        assertTrue(shouldApplyFavoriteName(listOf(unnamed.copy(tags = listOf("Work"))), "f1", paris))
+        assertFalse(shouldApplyFavoriteName(listOf(unnamed.copy(name = "Home")), "f1", paris))
+        assertFalse(shouldApplyFavoriteName(listOf(unnamed.copy(at = lyon)), "f1", paris))
+        assertFalse(shouldApplyFavoriteName(emptyList(), "f1", paris))
+        assertFalse(shouldApplyFavoriteName(listOf(Place("f2", UNNAMED, paris)), "f1", paris))
+    }
+
+    @Test
+    fun savedHybridTrackWithSingleSnappedStopStaysSnappedAndMergesPlaybackChangesAcrossRestore() {
+        val p1 = paris.toRoutePoint()
+        val p2 = lyon.toRoutePoint()
+        val p3 = marseille.toRoutePoint()
+        val roadMid = LatLng(44.5, 5.1).toRoutePoint()
+
+        // Saved track + 1 snapped stop: toDraft() keeps snapped = true (regression for stops.size > 1 bug).
+        val savedHybrid = SavedRoute(
+            id = "h1",
+            name = "Hybrid",
+            stops = listOf(p3),
+            track = listOf(p1, p2),
+            path = listOf(p1, p2, roadMid, p3),
+            snap = true,
+            loop = LoopMode.ONCE,
+            speedKmh = 5.0,
+        )
+        val restoredHybrid = savedHybrid.toDraft()
+        assertTrue(restoredHybrid.snapped)
+        assertFalse(lacksWay(restoredHybrid))
+        assertEquals("Hybrid", routeDetail(restoredHybrid, planning = false, noWay = null))
+
+        // Unsnapped hybrid track + 1 stop still needs road lookup.
+        val unsnappedHybrid = restoredHybrid.copy(
+            path = listOf(p1, p2) + RoutePlanner.straight(listOf(p2, p3)).drop(1),
+            snapped = false,
+        )
+        assertTrue(lacksWay(unsnappedHybrid))
+        assertTrue(needsNewWay(unsnappedHybrid, unsnappedHybrid))
+        assertFalse(needsNewWay(unsnappedHybrid, unsnappedHybrid.copy(snap = false)))
+        assertFalse(needsNewWay(restoredHybrid, restoredHybrid.copy(loop = LoopMode.PING_PONG)))
+
+        // Track-only ONCE draft never needs road lookup.
+        val trackOnly = RouteDraft(track = listOf(p1, p2), path = listOf(p1, p2), snap = true, snapped = false)
+        assertFalse(lacksWay(trackOnly))
+
+        // mergeRestoredDraft preserves playback-option toggles made on the placeholder while loading from disk.
+        val placeholder = RouteDraft()
+        val toggledLoop = placeholder.copy(loop = LoopMode.LOOP, linger = true)
+        val merged = requireNotNull(mergeRestoredDraft(restoredHybrid, placeholder, toggledLoop))
+        assertEquals(LoopMode.LOOP, merged.loop)
+        assertTrue(merged.linger)
+        assertEquals(restoredHybrid.track, merged.track)
+        assertFalse("changing ONCE -> LOOP invalidates old snapped path for deferred replan", merged.snapped)
+        assertTrue(lacksWay(merged))
+
+        // Changing only linger/realistic preserves the snapped path without replanning.
+        val toggledLinger = placeholder.copy(linger = true, realistic = false)
+        val mergedLinger = requireNotNull(mergeRestoredDraft(restoredHybrid, placeholder, toggledLinger))
+        assertTrue(mergedLinger.snapped)
+        assertEquals(restoredHybrid.path, mergedLinger.path)
+        assertTrue(mergedLinger.linger)
+        assertFalse(mergedLinger.realistic)
+
+        // Changing snap off or on during disk load resets snapped and straightens/queues road lookup.
+        val toggledSnapOff = placeholder.copy(snap = false)
+        val mergedSnapOff = requireNotNull(mergeRestoredDraft(restoredHybrid, placeholder, toggledSnapOff))
+        assertFalse(mergedSnapOff.snap)
+        assertFalse(mergedSnapOff.snapped)
+        assertFalse(lacksWay(mergedSnapOff))
+        val straightLoaded = restoredHybrid.copy(snap = false, snapped = false, path = listOf(p1, p2) + RoutePlanner.straight(listOf(p2, p3)).drop(1))
+        val toggledSnapOn = placeholder.copy(snap = false).let { base ->
+            requireNotNull(mergeRestoredDraft(straightLoaded, base, base.copy(snap = true)))
+        }
+        assertTrue(toggledSnapOn.snap)
+        assertFalse(toggledSnapOn.snapped)
+        assertTrue(lacksWay(toggledSnapOn))
+
+        // If the user started drawing new stops before disk load returned, the user's new draft wins.
+        val userEdited = placeholder.copy(stops = listOf(p1))
+        assertNull(mergeRestoredDraft(restoredHybrid, placeholder, userEdited))
+    }
 }

@@ -551,6 +551,7 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
             "Stay until ${Format.minuteOfDay(until, is24HourClock())}",
             { picking = true },
             Modifier.fillMaxWidth().padding(top = 8.dp),
+            maxLines = 2,
         )
     } else {
         Row(
@@ -633,7 +634,7 @@ private fun ScheduleCard(
                 }
             }
         }
-        SecondaryButton("Start at ${Format.minuteOfDay(schedule.minute, is24Hour)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp))
+        SecondaryButton("Start at ${Format.minuteOfDay(schedule.minute, is24Hour)}", { picking = true }, Modifier.fillMaxWidth().padding(top = 10.dp), maxLines = 2)
         if (clash != null) {
             Text(
                 "$clash starts at the same time. Only one of the two will run.",
