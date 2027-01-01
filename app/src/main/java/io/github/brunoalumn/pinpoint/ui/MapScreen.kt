@@ -836,99 +836,102 @@ private fun LayerSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
-            val wrapLayers = LocalDensity.current.fontScale >= 1.35f
-            if (wrapLayers) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box {
+            Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
+                Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
+                val wrapLayers = LocalDensity.current.fontScale >= 1.35f
+                if (wrapLayers) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
+                            LayerTile(MapLayer.STANDARD.label, MapLayer.STANDARD, selected == MapLayer.STANDARD, Modifier.weight(1f)) { onSelect(MapLayer.STANDARD) }
+                            LayerTile(MapLayer.DARK.label, MapLayer.DARK, selected == MapLayer.DARK, Modifier.weight(1f)) { onSelect(MapLayer.DARK) }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LayerTile(MapLayer.SATELLITE.label, MapLayer.SATELLITE, selected == MapLayer.SATELLITE, Modifier.weight(1f)) { onSelect(MapLayer.SATELLITE) }
+                            LayerTile(MapLayer.TERRAIN.label, MapLayer.TERRAIN, selected == MapLayer.TERRAIN, Modifier.weight(1f)) { onSelect(MapLayer.TERRAIN) }
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
-                        LayerTile(MapLayer.STANDARD.label, MapLayer.STANDARD, selected == MapLayer.STANDARD, Modifier.weight(1f)) { onSelect(MapLayer.STANDARD) }
-                        LayerTile(MapLayer.DARK.label, MapLayer.DARK, selected == MapLayer.DARK, Modifier.weight(1f)) { onSelect(MapLayer.DARK) }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LayerTile(MapLayer.SATELLITE.label, MapLayer.SATELLITE, selected == MapLayer.SATELLITE, Modifier.weight(1f)) { onSelect(MapLayer.SATELLITE) }
-                        LayerTile(MapLayer.TERRAIN.label, MapLayer.TERRAIN, selected == MapLayer.TERRAIN, Modifier.weight(1f)) { onSelect(MapLayer.TERRAIN) }
+                        MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
                     }
                 }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
-                    MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
+                Text(
+                    "Auto follows your light or dark theme.",
+                    Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                HorizontalDivider(
+                    Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                val favDetail = when {
+                    favorites.isEmpty() -> "Save places to see tappable stars on the map"
+                    !settings.showFavoritesOnMap -> "Hidden · ${favorites.size} saved"
+                    activeTag != null -> "Showing $filteredCount tagged $activeTag"
+                    // The tags below carry the numbers.
+                    tagSummaries.isNotEmpty() -> null
+                    else -> "Showing ${favorites.size} saved ${if (favorites.size == 1) "place" else "places"}"
                 }
-            }
-            Text(
-                "Auto follows your light or dark theme.",
-                Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            HorizontalDivider(
-                Modifier.padding(horizontal = 20.dp).padding(bottom = 6.dp),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-            val favDetail = when {
-                favorites.isEmpty() -> "Save places to see tappable stars on the map"
-                !settings.showFavoritesOnMap -> "Hidden · ${favorites.size} saved"
-                activeTag != null -> "Showing $filteredCount tagged $activeTag"
-                // The tags below carry the numbers.
-                tagSummaries.isNotEmpty() -> null
-                else -> "Showing ${favorites.size} saved ${if (favorites.size == 1) "place" else "places"}"
-            }
-            PinpointSwitchRow(
-                title = "Favorites on map",
-                checked = settings.showFavoritesOnMap,
-                onCheckedChange = onToggleFavorites,
-                detail = favDetail,
-                horizontalPadding = 20.dp,
-            )
-            AnimatedVisibility(
-                visible = settings.showFavoritesOnMap && tagSummaries.isNotEmpty(),
-                enter = PinpointMotion.expandEnter,
-                exit = PinpointMotion.expandExit,
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .selectableGroup()
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                PinpointSwitchRow(
+                    title = "Favorites on map",
+                    checked = settings.showFavoritesOnMap,
+                    onCheckedChange = onToggleFavorites,
+                    detail = favDetail,
+                    horizontalPadding = 20.dp,
+                )
+                AnimatedVisibility(
+                    visible = settings.showFavoritesOnMap && tagSummaries.isNotEmpty(),
+                    enter = PinpointMotion.expandEnter,
+                    exit = PinpointMotion.expandExit,
                 ) {
-                    PinpointChip(
-                        label = "All · ${favorites.size}",
-                        selected = activeTag == null,
-                        onClick = { onSelectTag(null) },
-                        role = Role.RadioButton,
-                    )
-                    for (summary in tagSummaries) {
-                        val on = activeTag?.equals(summary.tag, ignoreCase = true) == true
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .selectableGroup()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         PinpointChip(
-                            label = "${summary.tag} · ${summary.count}",
-                            selected = on,
-                            onClick = { onSelectTag(if (on) null else summary.tag) },
+                            label = "All · ${favorites.size}",
+                            selected = activeTag == null,
+                            onClick = { onSelectTag(null) },
                             role = Role.RadioButton,
                         )
+                        for (summary in tagSummaries) {
+                            val on = activeTag?.equals(summary.tag, ignoreCase = true) == true
+                            PinpointChip(
+                                label = "${summary.tag} · ${summary.count}",
+                                selected = on,
+                                onClick = { onSelectTag(if (on) null else summary.tag) },
+                                role = Role.RadioButton,
+                            )
+                        }
                     }
                 }
+                HorizontalDivider(
+                    Modifier.padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                OfflineAreaSheetSection(
+                    vm = vm,
+                    activeLayer = activeLayer,
+                    settings = settings,
+                    onManageCache = onManageCache,
+                )
             }
-            HorizontalDivider(
-                Modifier.padding(horizontal = 20.dp).padding(top = 6.dp, bottom = 16.dp),
-                color = MaterialTheme.colorScheme.outlineVariant,
-            )
-            OfflineAreaSheetSection(
-                vm = vm,
-                activeLayer = activeLayer,
-                settings = settings,
-                onManageCache = onManageCache,
-            )
+            Snackbars(LocalSnackbars.current, Modifier.align(Alignment.TopCenter))
         }
     }
 }

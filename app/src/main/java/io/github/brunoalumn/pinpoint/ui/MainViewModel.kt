@@ -2242,28 +2242,7 @@ class MainViewModel(
                         ),
                         update = of != null,
                     )
-                    when {
-                        !recorded && result.offlineAbort ->
-                            say("Connection lost. What was downloaded is kept.")
-                        !recorded && missing > 0 ->
-                            say("Some parts of $finalName could not be downloaded")
-                        result.offlineAbort && missing > 0 ->
-                            say("Connection lost. Saved $finalName, but some parts are missing.")
-                        result.offlineAbort ->
-                            say("Connection lost. Some parts of $finalName are not up to date.")
-                        missing == 0 && result.failed > 0 ->
-                            say("Some parts of $finalName could not be updated")
-                        of != null && result.failed == 0 && result.downloaded == 0 ->
-                            say("$finalName is up to date")
-                        of != null && result.failed == 0 ->
-                            say("Updated $finalName (${Format.bytes(result.bytesDownloaded)})")
-                        result.downloaded == 0 && result.failed == 0 ->
-                            say("Saved $finalName offline")
-                        result.failed > 0 ->
-                            say("Saved $finalName, but some parts are missing")
-                        else ->
-                            say("Saved $finalName offline (${Format.bytes(result.bytesDownloaded)})")
-                    }
+                    say(downloadNotice(finalName, result, missing, recorded, update = of != null))
                 } else {
                     say("The map could not be downloaded")
                 }
@@ -2430,6 +2409,23 @@ class MainViewModel(
         const val MAX_SHARED_TEXT_CHARS = 8_192
         const val JSON_PEEK_BYTES = 2_048
     }
+}
+
+/** What to say about a finished download of the area [name]. [missing] parts of it are not on the phone, and it is [recorded] as saved or not. */
+internal fun downloadNotice(name: String, result: OfflineDownloadProgress, missing: Int, recorded: Boolean, update: Boolean): String = when {
+    !recorded && result.offlineAbort -> "Connection lost. What was downloaded is kept."
+    !recorded && missing > 0 -> "Some parts of $name could not be downloaded"
+    result.offlineAbort && missing > 0 && update -> "Connection lost. Some parts of $name are still missing."
+    result.offlineAbort && missing > 0 -> "Connection lost. Saved $name, but some parts are missing."
+    result.offlineAbort -> "Connection lost. Some parts of $name are not up to date."
+    update && missing > 0 && result.downloaded == 0 -> "The missing parts of $name could not be downloaded"
+    update && missing > 0 -> "Some parts of $name are still missing"
+    result.failed > 0 && missing == 0 -> "Some parts of $name could not be updated"
+    result.failed > 0 -> "Saved $name, but some parts are missing"
+    update && result.downloaded == 0 -> "$name is up to date"
+    update -> "Updated $name (${Format.bytes(result.bytesDownloaded)})"
+    result.downloaded == 0 -> "Saved $name offline"
+    else -> "Saved $name offline (${Format.bytes(result.bytesDownloaded)})"
 }
 
 internal data class SavedUiState(

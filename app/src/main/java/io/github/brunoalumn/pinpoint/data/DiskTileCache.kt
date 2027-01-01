@@ -224,13 +224,17 @@ class DiskTileCache(
         if (!isSafeKey(key) || bytes.isEmpty()) return
         val gen: Long
         val removalsBefore: Long
+        val toDelete = ArrayList<File>()
         synchronized(this) {
             if (bytes.size > limitBytes) return
+            // Loading clears away unfinished files, so it has to come before this one is begun.
+            ensureLoaded(toDelete, keepKey = key)
             gen = generation
             removalsBefore = removals
             writers++
         }
         try {
+            deleteFiles(toDelete)
             write(key, bytes) { gen == generation && (removedAt[key] ?: 0L) <= removalsBefore }
         } finally {
             synchronized(this) { if (--writers == 0) removedAt.clear() }
@@ -243,8 +247,7 @@ class DiskTileCache(
         var temp: File? = null
         var committed = false
         try {
-            file.parentFile?.mkdirs()
-            temp = File.createTempFile("tile", ".tmp", file.parentFile)
+            temp = tempFileIn(file.parentFile)
             temp.writeBytes(bytes)
             if (temp.renameTo(file)) {
                 temp = null
@@ -286,6 +289,20 @@ class DiskTileCache(
             }
         }
         deleteFiles(toDelete)
+    }
+
+    /** Another tile being removed can take the still empty folder with it. */
+    private fun tempFileIn(folder: File?): File {
+        repeat(TEMP_FILE_TRIES - 1) {
+            folder?.mkdirs()
+            try {
+                return File.createTempFile("tile", ".tmp", folder)
+            } catch (_: IOException) {
+                // Once more, with the folder made again.
+            }
+        }
+        folder?.mkdirs()
+        return File.createTempFile("tile", ".tmp", folder)
     }
 
     /** Removes specific tile keys from disk and index, returning the number of tiles deleted. */
@@ -426,5 +443,6 @@ class DiskTileCache(
 
     companion object {
         const val DEFAULT_MAX_BYTES = 100L * 1024 * 1024
+        private const val TEMP_FILE_TRIES = 5
     }
 }

@@ -24,6 +24,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
@@ -558,14 +559,61 @@ class OfflineMapCacheTest {
     @Test
     fun removingAnAreaLeavesOtherTilesThatAreBeingWrittenAlone() {
         val cache = DiskTileCache(folder.newFolder("busy"), maxBytes = 10L * 1024 * 1024)
-        val done = java.util.concurrent.atomic.AtomicBoolean(false)
-        val remover = Thread { while (!done.get()) cache.remove(listOf("old/1/1/1")) }.apply { start() }
         val keys = List(400) { "new/1/1/$it" }
-        keys.forEach { cache.put(it, pngHeaderBytes(80)) }
-        done.set(true)
-        remover.join()
+        alongside({ cache.remove(listOf("old/1/1/1")) }) {
+            keys.forEach { cache.put(it, pngHeaderBytes(80)) }
+        }
         assertEquals(emptyList<String>(), keys.filterNot(cache::contains))
         cache.remove(keys.take(1))
         assertFalse(cache.contains(keys[0]))
+    }
+
+    /** Runs [other] over and over on a second thread for as long as [block] takes. */
+    private fun alongside(other: () -> Unit, block: () -> Unit) {
+        val done = AtomicBoolean(false)
+        val thread = Thread { while (!done.get()) other() }.apply { isDaemon = true; start() }
+        try {
+            block()
+        } finally {
+            done.set(true)
+            thread.join()
+        }
+    }
+
+    @Test
+    fun aTileWrittenWhileTheCacheOpensIsKept() {
+        val tile = pngHeaderBytes(4 * 1024 * 1024)
+        val lost = (1..40).filter { round ->
+            val dir = folder.newFolder("open$round")
+            val cache = DiskTileCache(dir, maxBytes = 10L * 1024 * 1024)
+            val written = AtomicBoolean(false)
+            // Opens it as soon as the unfinished file is there.
+            val reader = Thread {
+                while (!written.get() && dir.walkTopDown().none { it.name.endsWith(".tmp") }) Thread.onSpinWait()
+                cache.contains("old/1/1/1")
+            }.apply { isDaemon = true; start() }
+            cache.put("new/1/1/1", tile)
+            written.set(true)
+            reader.join()
+            !cache.contains("new/1/1/1")
+        }
+        assertEquals(emptyList<Int>(), lost)
+    }
+
+    @Test
+    fun aTileIsKeptWhenTheLastOneNextToItIsRemoved() {
+        val cache = DiskTileCache(folder.newFolder("neighbours"), maxBytes = 10L * 1024 * 1024)
+        alongside({
+            cache.put("a/1/1/old", pngHeaderBytes(80))
+            cache.remove(listOf("a/1/1/old"))
+        }) {
+            val lost = (1..1_000).filter {
+                cache.put("a/1/1/$it", pngHeaderBytes(80))
+                val kept = cache.contains("a/1/1/$it")
+                cache.remove(listOf("a/1/1/$it"))
+                !kept
+            }
+            assertEquals(emptyList<Int>(), lost)
+        }
     }
 }

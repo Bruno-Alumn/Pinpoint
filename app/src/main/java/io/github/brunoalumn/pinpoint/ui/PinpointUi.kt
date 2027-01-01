@@ -36,6 +36,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
@@ -162,7 +163,7 @@ fun PinpointUi(
         val navBarDark = isNavBarDark(dark, activeLayer, vm.screen, wide)
         LaunchedEffect(statusBarDark, navBarDark) { onSystemBarsDark(statusBarDark, navBarDark) }
 
-        MapScreen(vm, settings, activeLayer, fold)
+        CompositionLocalProvider(LocalSnackbars provides snackbars) { MapScreen(vm, settings, activeLayer, fold) }
 
         // On unfolded foldables & tablets, Search/Library/Routines/Settings dock on the left rail
         // as a single matte-ceramic floating card so the live interactive map remains visible on the right.
@@ -203,22 +204,26 @@ fun PinpointUi(
                 .navigationBarsPadding()
                 .imePadding()
         }
-        SnackbarHost(
-            snackbars,
-            place.widthIn(max = 480.dp),
-        ) {
-            Snackbar(
-                it,
-                shape = MaterialTheme.shapes.medium,
-                containerColor = MaterialTheme.colorScheme.inverseSurface,
-                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                actionColor = MaterialTheme.colorScheme.inversePrimary,
-            )
-        }
+        // An open sheet is a window above this one and shows them itself.
+        if (!vm.layersSheetOpen) Snackbars(snackbars, place)
     }
 
     if (vm.editingFavoriteId != null) FavoriteEditorHost(vm)
     if (vm.pendingBackup != null) BackupRestoreHost(vm, settings)
+}
+
+/** The messages on show, for sheets, which would cover them otherwise. */
+internal val LocalSnackbars = staticCompositionLocalOf { SnackbarHostState() }
+
+@Composable
+internal fun Snackbars(state: SnackbarHostState, modifier: Modifier = Modifier) = SnackbarHost(state, modifier.widthIn(max = 480.dp)) {
+    Snackbar(
+        it,
+        shape = MaterialTheme.shapes.medium,
+        containerColor = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        actionColor = MaterialTheme.colorScheme.inversePrimary,
+    )
 }
 
 /**

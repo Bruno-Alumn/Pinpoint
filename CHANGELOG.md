@@ -2,6 +2,17 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.18
+
+You can see how a map download ended, and no map part gets lost on the way to storage.
+
+### Reliability
+- **Offline map**: a map part could get lost when it was stored just as the map storage was first opened, or as the last other part in its folder was removed.
+
+### Design
+- **Map layers**: messages such as "Saved" or "Connection lost" appear on the open sheet. They used to be dimmed above it, or hidden behind it with large text.
+- **Offline map**: updating a saved area says so when its missing parts could not be downloaded, or when some are still missing.
+
 ## 1.15.17
 
 Saved map areas can be updated, completed and brought back.
