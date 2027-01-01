@@ -447,8 +447,9 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                     ) { vm.chooseSuggestion(i) }
                 }
             }
-            if (state.options.all { it.hasLeft(nowMillis) }) {
-                SecondaryButton("Find later departures", vm::findDirections, Modifier.fillMaxWidth().padding(bottom = 8.dp), Icons.Rounded.Refresh)
+            // From the first one on, as those that are still to leave may be further down the list.
+            if (state.options.any { it.hasLeft(nowMillis) }) {
+                SecondaryButton("Find later departures", vm::findDirections, Modifier.fillMaxWidth().padding(bottom = 8.dp), Icons.Rounded.Refresh, maxLines = 2)
             }
             val stackCredit = LocalDensity.current.fontScale >= 1.45f
             if (stackCredit) {

@@ -2,6 +2,17 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.21
+
+Later departures are easier to get to.
+
+### Reliability
+- **Directions**: opening directions again between the same places looks them up afresh if a journey has left since, or if they were out of reach or busy the last time.
+
+### Design
+- **Directions**: "Find later departures" appears as soon as the first journey has left. It used to wait for all of them, even those further down the list.
+- **Large text**: "Find later departures" uses two lines on screens too narrow for one.
+
 ## 1.15.20
 
 Public transport that has already left is marked, and directions say when their server is busy.

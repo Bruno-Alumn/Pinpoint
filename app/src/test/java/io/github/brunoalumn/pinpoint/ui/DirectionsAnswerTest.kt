@@ -34,4 +34,18 @@ class DirectionsAnswerTest {
         assertTrue(leaving(at).hasLeft(at + 60_000))
         assertFalse(leaving(null).hasLeft(Long.MAX_VALUE))
     }
+
+    @Test
+    fun openingDirectionsAgainOnlyAsksForWhatIsOutdated() {
+        val now = 1_800_000_000_000
+        assertTrue(DirectionsState.Offline.isOutdated(now))
+        assertTrue(DirectionsState.Busy.isOutdated(now))
+        assertTrue(DirectionsState.Found(listOf(leaving(now - 60_000), leaving(now + 60_000))).isOutdated(now))
+        assertFalse(DirectionsState.Found(listOf(leaving(now), leaving(now + 60_000))).isOutdated(now))
+        // Roads do not run to a timetable.
+        assertFalse(DirectionsState.Found(listOf(leaving(null))).isOutdated(now))
+        assertFalse(DirectionsState.Found(emptyList()).isOutdated(now))
+        assertFalse(DirectionsState.Idle.isOutdated(now))
+        assertFalse(DirectionsState.Loading.isOutdated(now))
+    }
 }

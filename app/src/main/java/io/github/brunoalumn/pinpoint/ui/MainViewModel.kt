@@ -239,6 +239,13 @@ internal fun failedDirections(e: IOException): DirectionsState =
 /** Whether this journey set off before [now]. Times are shown in minutes, so the minute it leaves in still counts. */
 internal fun Suggestion.hasLeft(now: Long): Boolean = startsAt != null && startsAt + 60_000 <= now
 
+/** Whether it is worth asking again when directions are opened once more between the same places. */
+internal fun DirectionsState.isOutdated(now: Long): Boolean = when (this) {
+    DirectionsState.Offline, DirectionsState.Busy -> true
+    is DirectionsState.Found -> options.any { it.hasLeft(now) }
+    DirectionsState.Idle, DirectionsState.Loading -> false
+}
+
 /** The line below the length of a drawn route. */
 internal fun routeDetail(draft: RouteDraft, planning: Boolean, noWay: NoWay?): String = when {
     planning -> "Finding the way…"
@@ -1577,6 +1584,8 @@ class MainViewModel(
             placeWaypoints(resolved)
             val dest = resolved.lastOrNull()
             if (dest != null && dest.name == null) nameWaypoint(dest.at)
+        } else if (directions.isOutdated(System.currentTimeMillis())) {
+            findDirections()
         }
     }
 
