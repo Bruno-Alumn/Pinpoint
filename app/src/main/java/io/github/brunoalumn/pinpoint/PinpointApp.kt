@@ -155,6 +155,10 @@ class PinpointApp : Application() {
         scope.launch(Dispatchers.IO) { block() }
     }
 
+    /** Runs cleanup work that must outlive a finishing screen (e.g. removing deleted offline map tiles). */
+    internal fun launchInBackground(block: suspend CoroutineScope.() -> Unit) =
+        scope.launch(Dispatchers.IO, block = block)
+
     /** One at a time and in order, so an older draft can never overwrite a newer one. */
     internal val draftDispatcher = Dispatchers.IO.limitedParallelism(1)
 

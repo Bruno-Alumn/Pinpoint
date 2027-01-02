@@ -6,6 +6,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -79,6 +80,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.brunoalumn.pinpoint.auto.AtEnd
@@ -334,7 +336,7 @@ private fun TimelineStepRow(
         Modifier
             .fillMaxWidth()
             .drawBehind {
-                val cx = 13.dp.toPx()
+                val cx = if (layoutDirection == LayoutDirection.Rtl) size.width - 13.dp.toPx() else 13.dp.toPx()
                 val nodeCenterY = 27.dp.toPx()
                 val nodeRadius = 13.dp.toPx()
                 val stroke = 2.dp.toPx()
@@ -406,14 +408,14 @@ private fun TimelineStepRow(
                     Text(
                         step.name,
                         style = MaterialTheme.typography.titleMedium,
-                        color = if (missing) MaterialTheme.extra.paused else MaterialTheme.colorScheme.onSurface,
+                        color = if (missing) MaterialTheme.extra.onPausedContainer else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         stepSummary(index, step, showStay, is24HourClock()),
                         style = MaterialTheme.typography.bodySmall.tabular,
-                        color = if (missing) MaterialTheme.extra.paused else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (missing) MaterialTheme.extra.onPausedContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -586,7 +588,7 @@ private fun ScheduleCard(
     var picking by rememberSaveable { mutableStateOf(false) }
     val on = schedule?.on == true
     val is24Hour = is24HourClock()
-    val wrapDays = LocalDensity.current.fontScale >= 1.35f
+    val fontScale = LocalDensity.current.fontScale
     PinpointSwitchRow(
         title = "Run on a schedule",
         checked = on,
@@ -599,37 +601,39 @@ private fun ScheduleCard(
         horizontalPadding = 0.dp,
     )
     if (schedule != null && on) {
-        if (wrapDays) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Format.DAYS.forEachIndexed { i, day ->
-                    val picked = i + 1 in schedule.days
-                    ScheduleDayChip(
-                        label = day,
-                        fullDay = Format.FULL_DAYS[i],
-                        picked = picked,
-                        modifier = Modifier.widthIn(min = 52.dp).heightIn(min = 40.dp),
-                        horizontalPadding = 10.dp,
-                    ) { checked ->
-                        onChange(schedule.copy(days = if (checked) schedule.days + (i + 1) else schedule.days - (i + 1)))
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            if (shouldWrapScheduleDays(maxWidth.value, fontScale)) {
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Format.DAYS.forEachIndexed { i, day ->
+                        val picked = i + 1 in schedule.days
+                        ScheduleDayChip(
+                            label = day,
+                            fullDay = Format.FULL_DAYS[i],
+                            picked = picked,
+                            modifier = Modifier.widthIn(min = 52.dp).heightIn(min = 44.dp),
+                            horizontalPadding = 10.dp,
+                        ) { checked ->
+                            onChange(schedule.copy(days = if (checked) schedule.days + (i + 1) else schedule.days - (i + 1)))
+                        }
                     }
                 }
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Format.DAYS.forEachIndexed { i, day ->
-                    val picked = i + 1 in schedule.days
-                    ScheduleDayChip(
-                        label = day,
-                        fullDay = Format.FULL_DAYS[i],
-                        picked = picked,
-                        modifier = Modifier.weight(1f).heightIn(min = 40.dp),
-                        horizontalPadding = 2.dp,
-                    ) { checked ->
-                        onChange(schedule.copy(days = if (checked) schedule.days + (i + 1) else schedule.days - (i + 1)))
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Format.DAYS.forEachIndexed { i, day ->
+                        val picked = i + 1 in schedule.days
+                        ScheduleDayChip(
+                            label = day,
+                            fullDay = Format.FULL_DAYS[i],
+                            picked = picked,
+                            modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                            horizontalPadding = 2.dp,
+                        ) { checked ->
+                            onChange(schedule.copy(days = if (checked) schedule.days + (i + 1) else schedule.days - (i + 1)))
+                        }
                     }
                 }
             }
@@ -680,11 +684,30 @@ private fun ScheduleDayChip(
     }
 }
 
+/** Whether the 7 weekday chips should flow across lines so labels like "Wed" never clip on narrow panes. */
+internal fun shouldWrapScheduleDays(availableWidthDp: Float, fontScale: Float): Boolean {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val safeWidth = if (availableWidthDp.isFinite() && availableWidthDp > 0f) availableWidthDp else 320f
+    return safeScale >= 1.35f || (safeWidth - 24f) / 7f < 36f * safeScale + 4f
+}
+
+/** Whether the time dialog should use keyboard [TimeInput] instead of the radial dial on compact or large-text screens. */
+internal fun shouldUseTimeInput(windowWidthDp: Float, windowHeightDp: Float, fontScale: Float): Boolean {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    return windowHeightDp < 480f || windowWidthDp < 360f || safeScale >= 1.45f
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick: (Int) -> Unit) {
     val state = rememberTimePickerState(minute / 60 % 24, minute % 60, is24Hour = is24HourClock())
-    val compactHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 480.dp
+    val density = LocalDensity.current
+    val windowSize = LocalWindowInfo.current.containerSize
+    val useInput = shouldUseTimeInput(
+        windowWidthDp = with(density) { windowSize.width.toDp().value },
+        windowHeightDp = with(density) { windowSize.height.toDp().value },
+        fontScale = density.fontScale,
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = MaterialTheme.shapes.large,
@@ -699,7 +722,13 @@ private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick
                     periodSelectorSelectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     periodSelectorSelectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
-                if (compactHeight) TimeInput(state, colors = colors) else TimePicker(state, colors = colors)
+                if (useInput) {
+                    Box(Modifier.horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                        TimeInput(state, colors = colors)
+                    }
+                } else {
+                    TimePicker(state, colors = colors)
+                }
             }
         },
         confirmButton = {

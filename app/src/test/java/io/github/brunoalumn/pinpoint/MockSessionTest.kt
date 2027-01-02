@@ -297,4 +297,74 @@ class MockSessionTest {
         s.tickByClock(1800.0)
         assertTrue("long steps on the way still count", s.state.value.route!!.travelled > 1000.0)
     }
+
+    @Test fun `updating building linger on route arrival clears route and simulator cleanly`() {
+        val dest = LatLng(40.001, -3.0)
+        val shortRoute = SavedRoute(
+            id = "short",
+            name = "Morning Walk",
+            path = listOf(RoutePoint(40.0, -3.0), RoutePoint(dest.lat, dest.lng, name = "Office")),
+            speedKmh = 36.0,
+            linger = true,
+        )
+        val s = MockSession()
+        s.startRoute(shortRoute, lingerConfig = LingerConfig(LingerMode.BUILDING, pace = LingerPace.NATURAL))
+        // Step past arrival -> enters Building SEARCHING while route is still attached.
+        repeat(20) { s.tick(1.0) }
+        assertEquals(MoveMode.ROUTE, s.state.value.mode)
+        assertTrue(s.state.value.route!!.finished)
+        assertEquals(dest, s.state.value.lingerAt)
+
+        // Changing linger pace while waiting for Overpass cleanly drops route & simulator.
+        s.updateLinger(LingerConfig(LingerMode.BUILDING, pace = LingerPace.ACTIVE))
+        assertEquals(MoveMode.LINGER, s.state.value.mode)
+        assertNull("route must be cleared when transitioning to linger", s.state.value.route)
+        assertEquals("Office", s.state.value.name)
+        assertEquals(dest, s.state.value.origin)
+        assertEquals(BuildingLookupState.SEARCHING, s.state.value.buildingLookup)
+        // resumeRoute() is now a no-op because simulator was cleared.
+        s.resumeRoute()
+        assertEquals(MoveMode.LINGER, s.state.value.mode)
+        assertNull(s.state.value.route)
+
+        // Switching from pending Building arrival directly to Area linger also applies the destination name.
+        val s2 = MockSession()
+        s2.startRoute(shortRoute, lingerConfig = LingerConfig(LingerMode.BUILDING, pace = LingerPace.NATURAL))
+        repeat(20) { s2.tick(1.0) }
+        s2.updateLinger(LingerConfig(LingerMode.AREA, radiusM = 150.0, pace = LingerPace.NATURAL))
+        assertEquals(MoveMode.LINGER, s2.state.value.mode)
+        assertNull(s2.state.value.route)
+        assertEquals("Office", s2.state.value.name)
+    }
+
+    @Test fun `route arrival into area linger pauses and resumes cleanly without restarting route`() {
+        val dest = LatLng(40.001, -3.0)
+        val shortRoute = SavedRoute(
+            id = "area-arrive",
+            name = "Park Walk",
+            path = listOf(RoutePoint(40.0, -3.0), RoutePoint(dest.lat, dest.lng, name = "Park")),
+            speedKmh = 36.0,
+            linger = true,
+        )
+        val s = MockSession()
+        s.startRoute(shortRoute, lingerConfig = LingerConfig(LingerMode.AREA, radiusM = 120.0, pace = LingerPace.NATURAL))
+        repeat(20) { s.tick(1.0) }
+        assertEquals(MoveMode.LINGER, s.state.value.mode)
+        assertNull(s.state.value.route)
+        assertEquals("Park", s.state.value.name)
+        assertEquals(120.0, requireNotNull(s.state.value.lingerRadiusM), 1e-6)
+
+        s.pause()
+        assertEquals(RunState.PAUSED, s.state.value.run)
+        assertFalse(s.state.value.injecting)
+        assertNull(s.tick(1.0))
+        assertEquals(0.0, s.state.value.speedMps, 1e-9)
+
+        s.resume()
+        assertEquals(RunState.RUNNING, s.state.value.run)
+        assertTrue(s.state.value.injecting)
+        assertNotNull(s.tick(1.0))
+        s.resumeRoute()
+        assertEquals(MoveMode.LINGER, s.state.value.mode)
+    }
 }

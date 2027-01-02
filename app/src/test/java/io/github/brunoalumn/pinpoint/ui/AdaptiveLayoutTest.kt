@@ -1,9 +1,14 @@
 package io.github.brunoalumn.pinpoint.ui
 
-import org.junit.Assert.assertNull
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
+import io.github.brunoalumn.pinpoint.ui.theme.pinpointExtraColors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -237,5 +242,80 @@ class AdaptiveLayoutTest {
             WrappedLabelPlacement(width = 200, offsetX = 0),
             wrappedLabelPlacement(measuredWidth = 200, minWidth = 0, minLeft = 50f, maxRight = 50f),
         )
+    }
+
+    @Test
+    fun bookSplitRespectsStartInsetAndRtlAndCompactMapControlsGoHorizontal() {
+        val fold = FoldPosture(verticalLeft = 336.dp, verticalRight = 360.dp)
+        // 336 - 0 - 24 = 312 >= 280 -> valid book split.
+        assertTrue(fold.hasBookSplit(700.dp, startInset = 0.dp, rtl = false))
+        assertEquals(312.dp, sidePanelContentWidth(700.dp, startInset = 0.dp, fold = fold, rtl = false))
+        assertEquals(336.dp, sideRailFrameWidth(700.dp, startInset = 0.dp, fold = fold, rtl = false))
+        // 48dp landscape cutout leaves 336 - 48 - 24 = 264 < 280 -> rejects book split cleanly.
+        assertFalse(fold.hasBookSplit(700.dp, startInset = 48.dp, rtl = false))
+        assertEquals(sidePaneWidth(700.dp), sidePanelContentWidth(700.dp, startInset = 48.dp, fold = fold, rtl = false))
+
+        // Asymmetric vertical hinge in RTL: start edge is 700 - 344 = 356, clearance is 700 - 320 = 380.
+        val asym = FoldPosture(verticalLeft = 320.dp, verticalRight = 344.dp)
+        assertTrue(asym.hasBookSplit(700.dp, startInset = 0.dp, rtl = true))
+        assertEquals(380.dp, rightPaneStart(700.dp, startInset = 0.dp, fold = asym, rtl = true))
+        assertEquals(332.dp, sidePanelContentWidth(700.dp, startInset = 0.dp, fold = asym, rtl = true))
+
+        // Vertical map capsule needs 154dp between top header and controlsBottom.
+        assertTrue(useHorizontalMapControls(412.dp, 500.dp, topInset = 24.dp, headerHeight = 140.dp, controlsBottom = 200.dp))
+        assertFalse(useHorizontalMapControls(412.dp, 860.dp, topInset = 24.dp, headerHeight = 64.dp, controlsBottom = 260.dp))
+    }
+
+    @Test
+    fun accessibilityOcclusionAndResponsiveLayoutHelpersCoverBreakpoints() {
+        // Full map pane occluded only on phone when an overlay screen is active; rail chrome occluded whenever screen != MAP.
+        assertFalse(isMapPaneOccluded(Screen.MAP, wide = false))
+        assertTrue(isMapPaneOccluded(Screen.SEARCH, wide = false))
+        assertFalse(isMapPaneOccluded(Screen.SEARCH, wide = true))
+        assertFalse(isMapRailChromeOccluded(Screen.MAP))
+        assertTrue(isMapRailChromeOccluded(Screen.SETTINGS))
+
+        // Measured segmented wrapping & slider stacking.
+        assertFalse(shouldWrapSegmentedMeasured(optionCount = 4, maxItemNeedPx = 80, availableWidthPx = 320))
+        assertTrue(shouldWrapSegmentedMeasured(optionCount = 4, maxItemNeedPx = 81, availableWidthPx = 320))
+        assertFalse(shouldStackSliderValue(availableWidthDp = 320f, fontScale = 1.0f))
+        assertTrue(shouldStackSliderValue(availableWidthDp = 260f, fontScale = 1.0f))
+        assertTrue(shouldStackSliderValue(availableWidthDp = 360f, fontScale = 1.5f))
+
+        // Schedule day wrapping, time input fallback, and map layer grid columns.
+        assertFalse(shouldWrapScheduleDays(availableWidthDp = 360f, fontScale = 1.0f))
+        assertTrue(shouldWrapScheduleDays(availableWidthDp = 280f, fontScale = 1.0f))
+        assertTrue(shouldWrapScheduleDays(availableWidthDp = 400f, fontScale = 1.4f))
+        assertFalse(shouldUseTimeInput(windowWidthDp = 412f, windowHeightDp = 800f, fontScale = 1.0f))
+        assertTrue(shouldUseTimeInput(windowWidthDp = 350f, windowHeightDp = 800f, fontScale = 1.0f))
+        assertTrue(shouldUseTimeInput(windowWidthDp = 412f, windowHeightDp = 460f, fontScale = 1.0f))
+        assertTrue(shouldUseTimeInput(windowWidthDp = 412f, windowHeightDp = 800f, fontScale = 1.5f))
+        assertEquals(5, layerGridColumns(availableWidthDp = 380f, fontScale = 1.0f))
+        assertEquals(3, layerGridColumns(availableWidthDp = 320f, fontScale = 1.2f))
+        assertEquals(2, layerGridColumns(availableWidthDp = 320f, fontScale = 2.0f))
+    }
+
+    @Test
+    fun accentInkForPassesWcagAAContrastInLightAndDarkThemes() {
+        fun contrastRatio(fg: Color, bg: Color): Double {
+            val l1 = fg.luminance().toDouble()
+            val l2 = bg.luminance().toDouble()
+            val hi = maxOf(l1, l2)
+            val lo = minOf(l1, l2)
+            return (hi + 0.05) / (lo + 0.05)
+        }
+        for (dark in listOf(false, true)) {
+            val scheme = pinpointColorScheme(dark)
+            val extra = pinpointExtraColors(dark)
+            val chipAlpha = if (dark) 0.24f else 0.14f
+            for (accent in listOf(extra.simulated, extra.paused, extra.real, extra.live, scheme.primary)) {
+                val ink = extra.inkFor(accent, scheme)
+                val onCard = contrastRatio(ink, scheme.surfaceContainer)
+                val tintedBg = accent.copy(alpha = chipAlpha).compositeOver(scheme.surfaceContainer)
+                val onChip = contrastRatio(ink, tintedBg)
+                assertTrue("dark=$dark accent=$accent onCard=$onCard must be >= 4.5", onCard >= 4.5)
+                assertTrue("dark=$dark accent=$accent onChip=$onChip must be >= 4.5", onChip >= 4.5)
+            }
+        }
     }
 }

@@ -134,7 +134,7 @@ fun OfflineAreaSheetSection(
                     "You have ${regions.size} saved areas, which is the most Pinpoint keeps. Remove one first.",
                     Modifier.padding(bottom = 12.dp),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.extra.paused,
+                    color = MaterialTheme.extra.onPausedContainer,
                 )
             }
             val canDownload = !full && !alreadySaved && currentPlan != null && !currentPlan.exceedsLimit && currentPlan.totalTiles > 0
@@ -279,7 +279,7 @@ private fun OfflinePlanSummary(
                         "This goes over the $limitMb MB limit, so older map parts that are not saved will be removed."
                     },
                     style = MaterialTheme.typography.bodySmall.tabular,
-                    color = extra.paused,
+                    color = extra.onPausedContainer,
                 )
             }
         }

@@ -535,7 +535,7 @@ private fun PreviewStepRow(
             Text(
                 step.name,
                 style = MaterialTheme.typography.titleSmall,
-                color = if (step.hasTarget) MaterialTheme.colorScheme.onSurface else MaterialTheme.extra.paused,
+                color = if (step.hasTarget) MaterialTheme.colorScheme.onSurface else MaterialTheme.extra.onPausedContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -582,35 +582,60 @@ private fun PreviewStepRow(
                 )
             }
             if (!step.hasTarget) {
-                Row(
-                    Modifier
-                        .padding(top = 4.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.extra.pausedContainer)
-                        .then(
-                            if (onPickMissingStep != null) {
-                                Modifier.clickable(role = Role.Button, onClickLabel = "Choose place for ${step.name}") {
-                                    onPickMissingStep(step.index)
-                                }
-                            } else {
-                                Modifier
+                if (onPickMissingStep != null) {
+                    Box(
+                        Modifier
+                            .padding(top = 2.dp)
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClickLabel = "Choose place for ${step.name}") {
+                                onPickMissingStep(step.index)
                             },
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Row(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(MaterialTheme.extra.pausedContainer)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Place,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.extra.onPausedContainer,
+                            )
+                            Text(
+                                "Choose place",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.extra.onPausedContainer,
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        Modifier
+                            .padding(top = 4.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.extra.pausedContainer)
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Place,
+                            contentDescription = null,
+                            modifier = Modifier.size(13.dp),
+                            tint = MaterialTheme.extra.onPausedContainer,
                         )
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Icon(
-                        Icons.Rounded.Place,
-                        contentDescription = null,
-                        modifier = Modifier.size(13.dp),
-                        tint = MaterialTheme.extra.onPausedContainer,
-                    )
-                    Text(
-                        if (onPickMissingStep != null) "Choose place" else "Place not chosen",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.extra.onPausedContainer,
-                    )
+                        Text(
+                            "Place not chosen",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.extra.onPausedContainer,
+                        )
+                    }
                 }
             }
         }
@@ -639,7 +664,13 @@ private fun EndFooterRow(
             Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp), tint = tint)
         }
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.extra.inkFor(tint, MaterialTheme.colorScheme),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

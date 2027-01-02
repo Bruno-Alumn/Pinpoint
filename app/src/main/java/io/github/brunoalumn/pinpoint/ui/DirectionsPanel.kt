@@ -275,7 +275,7 @@ private fun StopRowIcon(icon: ImageVector, label: String, onClick: () -> Unit) =
         .size(width = 40.dp, height = 44.dp)
         .clip(CircleShape)
         .semantics { contentDescription = label }
-        .clickable(onClickLabel = label, role = Role.Button, onClick = onClick),
+        .clickable(role = Role.Button, onClick = onClick),
     contentAlignment = Alignment.Center,
 ) {
     Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -679,7 +679,7 @@ private fun Credit(mode: DirectionsMode, modifier: Modifier = Modifier) {
     }
     Box(
         modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = 44.dp)
             .clip(MaterialTheme.shapes.extraSmall)
             .clickable(role = Role.Button, onClickLabel = "Open routing source") { uri.openUri(url) }
             .padding(horizontal = 4.dp, vertical = 4.dp),

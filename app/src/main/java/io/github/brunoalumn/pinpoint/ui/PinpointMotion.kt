@@ -54,17 +54,17 @@ internal object PinpointMotion {
         scaleOut(targetScale = 0.94f, animationSpec = tween(140, easing = FastOutLinearInEasing)) +
         slideOutVertically(animationSpec = tween(140, easing = FastOutLinearInEasing)) { -it / 3 }
 
-    fun screenEnter(wide: Boolean): EnterTransition = if (wide) {
+    fun screenEnter(wide: Boolean, rtl: Boolean = false): EnterTransition = if (wide) {
         fadeIn(tween(200, easing = LinearOutSlowInEasing)) +
-            slideInHorizontally(animationSpec = slideSpring) { -it / 4 }
+            slideInHorizontally(animationSpec = slideSpring) { if (rtl) it / 4 else -it / 4 }
     } else {
         fadeIn(tween(190, easing = LinearOutSlowInEasing)) +
             slideInVertically(animationSpec = slideSpring) { it / 20 }
     }
 
-    fun screenExit(wide: Boolean): ExitTransition = if (wide) {
+    fun screenExit(wide: Boolean, rtl: Boolean = false): ExitTransition = if (wide) {
         fadeOut(tween(150, easing = FastOutLinearInEasing)) +
-            slideOutHorizontally(animationSpec = tween(170, easing = FastOutLinearInEasing)) { -it / 4 }
+            slideOutHorizontally(animationSpec = tween(170, easing = FastOutLinearInEasing)) { if (rtl) it / 4 else -it / 4 }
     } else {
         fadeOut(tween(140, easing = FastOutLinearInEasing)) +
             slideOutVertically(animationSpec = tween(160, easing = FastOutLinearInEasing)) { it / 24 }

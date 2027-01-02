@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -34,14 +35,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -123,6 +129,12 @@ internal fun isWideLayout(maxWidth: Dp): Boolean = maxWidth >= 600.dp
 internal fun sidePaneWidth(maxWidth: Dp, hinge: Dp? = null): Dp =
     hinge?.minus(24.dp)?.takeIf { it >= 280.dp && it < maxWidth - 280.dp } ?: (maxWidth * 0.45f).coerceIn(330.dp, 400.dp)
 
+/** Whether the full map screen sits behind a phone overlay and should be hidden from TalkBack & keyboard focus. */
+internal fun isMapPaneOccluded(screen: Screen, wide: Boolean): Boolean = !wide && screen != Screen.MAP
+
+/** Whether the map's start-side bar and bottom dock sit behind a docked screen rail and should be hidden from focus. */
+internal fun isMapRailChromeOccluded(screen: Screen): Boolean = screen != Screen.MAP
+
 @Composable
 fun PinpointUi(
     vm: MainViewModel,
@@ -131,6 +143,10 @@ fun PinpointUi(
     onSystemBarsDark: (statusDark: Boolean, navDark: Boolean) -> Unit = { _, _ -> },
 ) {
     val snackbars = remember { SnackbarHostState() }
+    val focusManager = LocalFocusManager.current
+    LaunchedEffect(vm.screen) {
+        if (vm.screen != Screen.SEARCH) focusManager.clearFocus(force = true)
+    }
     LaunchedEffect(vm) {
         // The latest one replaces the one before.
         vm.notices.receiveAsFlow().collectLatest { notice ->
@@ -150,20 +166,24 @@ fun PinpointUi(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
         val fold = rememberFoldPosture()
-        val bookSplit = fold.hasBookSplit(maxWidth)
         val direction = LocalLayoutDirection.current
         val rtl = direction == LayoutDirection.Rtl
-        val paneWidth = sidePaneWidth(maxWidth, fold.startHingeEdge(maxWidth, rtl))
-        val startInset = WindowInsets.safeDrawing.asPaddingValues().calculateStartPadding(direction)
-        // Matches the search bar and panel on the map, which keep clear of the inset themselves.
-        val railWidth = (if (bookSplit) paneWidth else paneWidth + startInset) + 24.dp
+        val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+        val startInset = safePadding.calculateStartPadding(direction)
+        val endInset = safePadding.calculateEndPadding(direction)
+        val railWidth = sideRailFrameWidth(maxWidth, startInset, fold, rtl)
         val mapStart = rightPaneStart(maxWidth, startInset, fold, rtl)
+        var mapTopBarHeight by remember { mutableStateOf(TopBarHeight) }
         val activeLayer = activeMapLayer(settings.layer, dark)
         val statusBarDark = isStatusBarDark(dark, activeLayer, vm.screen, wide)
         val navBarDark = isNavBarDark(dark, activeLayer, vm.screen, wide)
         LaunchedEffect(statusBarDark, navBarDark) { onSystemBarsDark(statusBarDark, navBarDark) }
 
-        CompositionLocalProvider(LocalSnackbars provides snackbars) { MapScreen(vm, settings, activeLayer, fold) }
+        Box(Modifier.fillMaxSize().occludedFromAccessibilityAndFocus(isMapPaneOccluded(vm.screen, wide))) {
+            CompositionLocalProvider(LocalSnackbars provides snackbars) {
+                MapScreen(vm, settings, activeLayer, fold, onTopBarHeightChanged = { mapTopBarHeight = it })
+            }
+        }
 
         // On unfolded foldables & tablets, Search/Library/Routines/Settings dock on the left rail
         // as a single matte-ceramic floating card so the live interactive map remains visible on the right.
@@ -173,11 +193,16 @@ fun PinpointUi(
             AnimatedVisibility(
                 vm.screen == screen,
                 modifier = if (wide) Modifier.align(Alignment.CenterStart).fillMaxHeight().width(railWidth) else Modifier.fillMaxSize(),
-                enter = PinpointMotion.screenEnter(wide),
-                exit = PinpointMotion.screenExit(wide),
+                enter = PinpointMotion.screenEnter(wide, rtl),
+                exit = PinpointMotion.screenExit(wide, rtl),
             ) {
                 CompositionLocalProvider(LocalInSideRail provides wide) {
-                    ScreenFrame(wide) {
+                    ScreenFrame(
+                        wide = wide,
+                        modifier = Modifier
+                            .occludedFromAccessibilityAndFocus(vm.screen != screen)
+                            .semantics { isTraversalGroup = true },
+                    ) {
                         when (screen) {
                             Screen.SEARCH -> SearchScreen(vm)
                             Screen.LIBRARY -> LibraryScreen(vm, settings.units)
@@ -190,15 +215,18 @@ fun PinpointUi(
         }
 
         // Keep snackbars centered inside the visible map viewport on wide screens and clear of top bars on phones.
+        val phoneMapSnackbarTop = (
+            maxOf(mapTopBarHeight, if (vm.directionsOpen) directionsBarHeight(vm.waypoints.size) else TopBarHeight) + 16.dp
+            ).coerceAtMost((maxHeight - 96.dp).coerceAtLeast(0.dp))
         val place = when {
             wide -> Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(start = mapStart + 12.dp, end = 12.dp, top = 12.dp)
+                .padding(start = mapStart + 12.dp, end = endInset + 12.dp, top = 12.dp)
             vm.screen == Screen.MAP -> Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = (if (vm.directionsOpen) directionsBarHeight(vm.waypoints.size) else TopBarHeight) + 16.dp)
+                .padding(top = phoneMapSnackbarTop)
             else -> Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -231,17 +259,19 @@ internal fun Snackbars(state: SnackbarHostState, modifier: Modifier = Modifier) 
  * phone keeps what is inside: scroll position, filters, open dialogs and the keyboard.
  */
 @Composable
-private fun ScreenFrame(wide: Boolean, content: @Composable () -> Unit) {
+private fun ScreenFrame(wide: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     Panel(
-        modifier = if (wide) {
-            Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(bars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
-                .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)
-        } else {
-            Modifier.fillMaxSize()
-        },
+        modifier = modifier.then(
+            if (wide) {
+                Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(bars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+                    .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp)
+            } else {
+                Modifier.fillMaxSize()
+            },
+        ),
         shape = if (wide) MaterialTheme.shapes.extraLarge else RectangleShape,
         useGlass = false,
         floating = wide,

@@ -318,4 +318,57 @@ class StartScheduleTest {
         assertEquals(listOf("A", "A", "A"), phone.started)
         assertEquals(at(8, 0, day = 24), phone.pending)
     }
+
+    @Test fun `spring-forward DST gap orders routines chronologically and fall-back never double-fires`() {
+        val madrid = ZoneId.of("Europe/Madrid")
+        // Spring forward: 2027-03-28 02:00 jumps to 03:00 (+02:00). 02:30 resolves to 03:30+02:00, after 03:15+02:00.
+        val beforeSpring = ZonedDateTime.of(2027, 3, 28, 1, 30, 0, 0, madrid).toInstant().toEpochMilli()
+        val spring315 = ZonedDateTime.of(2027, 3, 28, 3, 15, 0, 0, madrid).toInstant().toEpochMilli()
+        val spring330 = ZonedDateTime.of(2027, 3, 28, 3, 30, 0, 0, madrid).toInstant().toEpochMilli()
+        val monday230 = ZonedDateTime.of(2027, 3, 29, 2, 30, 0, 0, madrid).toInstant().toEpochMilli()
+
+        val phoneSpring = FakePhone(listOf(daily("A", 2, 30), daily("B", 3, 15)), beforeSpring).apply { zone = madrid }
+        val schedSpring = StartSchedule(phoneSpring)
+        schedSpring.schedule(phoneSpring.routines)
+        assertEquals(spring315, phoneSpring.pending)
+        phoneSpring.passTo(spring315); phoneSpring.fire(schedSpring)
+        assertEquals(listOf("B"), phoneSpring.started)
+        assertEquals(spring330, phoneSpring.pending)
+        phoneSpring.passTo(spring330); phoneSpring.fire(schedSpring)
+        assertEquals(listOf("B", "A"), phoneSpring.started)
+        assertEquals(monday230, phoneSpring.pending)
+
+        // Fall back: 2026-10-25 repeats 02:00..03:00 (+02:00 then +01:00).
+        val first200 = ZonedDateTime.of(2026, 10, 25, 2, 0, 0, 0, madrid).withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+        val first230 = ZonedDateTime.of(2026, 10, 25, 2, 30, 0, 0, madrid).withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+        val second215 = ZonedDateTime.of(2026, 10, 25, 2, 15, 0, 0, madrid).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
+        val nextDay230 = ZonedDateTime.of(2026, 10, 26, 2, 30, 0, 0, madrid).toInstant().toEpochMilli()
+
+        val phoneFall = FakePhone(listOf(daily("A", 2, 30)), first200).apply { zone = madrid }
+        val schedFall = StartSchedule(phoneFall)
+        schedFall.schedule(phoneFall.routines)
+        assertEquals(first230, phoneFall.pending)
+        phoneFall.passTo(first230); phoneFall.fire(schedFall)
+        assertEquals(listOf("A"), phoneFall.started)
+        // Re-scheduling during the repeated 02:15 (+01:00) hour must not re-schedule or double-fire today.
+        phoneFall.passTo(second215)
+        schedFall.schedule(phoneFall.routines)
+        assertEquals(nextDay230, phoneFall.pending)
+    }
+
+    @Test fun `late alarm across midnight picks the newer routine and avoids re-firing it`() {
+        // 2026-12-21 is Monday (dayOfWeek = 1); 2026-12-22 is Tuesday (dayOfWeek = 2).
+        val mon2355 = Routine("A", "Late", listOf(Step(home)), schedule = Schedule(23 * 60 + 55, setOf(1), on = true))
+        val tue0005 = Routine("B", "Early", listOf(Step(home)), schedule = Schedule(5, setOf(2), on = true))
+        val phone = FakePhone(listOf(mon2355, tue0005), at(23, 50, day = 21))
+        val schedule = StartSchedule(phone)
+        schedule.schedule(phone.routines)
+        assertEquals(at(23, 55, day = 21), phone.pending)
+
+        // Alarm arrives late on Tuesday at 00:06: B (00:05) supersedes A (23:55) and is not scheduled again until next week.
+        phone.passTo(at(0, 6, day = 22))
+        schedule.onAlarm(at(23, 55, day = 21))
+        assertEquals(listOf("Early"), phone.started)
+        assertEquals(at(23, 55, day = 28), phone.pending)
+    }
 }

@@ -352,6 +352,7 @@ class MockSession {
             publish {
                 it.copy(
                     mode = MoveMode.LINGER,
+                    name = it.route?.let { r -> r.route.path.lastOrNull()?.name ?: r.route.name } ?: it.name,
                     bearing = active.bearing,
                     speedMps = if (it.run == RunState.PAUSED) 0.0 else active.speedMps,
                     route = null,
@@ -371,6 +372,8 @@ class MockSession {
         val cached = cachedBuilding?.takeIf { it.first == anchor } ?: now.building?.let { anchor to it }
         if (cached != null) {
             lookupGeneration++
+            simulator = null
+            physics.halt()
             val b = cached.second
             val existing = lingering
             val active = if (existing != null && now.mode == MoveMode.LINGER && now.origin == anchor) {
@@ -383,8 +386,11 @@ class MockSession {
             publish {
                 it.copy(
                     mode = MoveMode.LINGER,
+                    name = it.route?.let { r -> r.route.path.lastOrNull()?.name ?: b?.name ?: r.route.name } ?: it.name,
                     bearing = active.bearing,
                     speedMps = if (it.run == RunState.PAUSED) 0.0 else active.speedMps,
+                    route = null,
+                    joystick = it.joystick.copy(cruise = false),
                     origin = anchor,
                     lingerAt = null,
                     building = b,
@@ -400,6 +406,8 @@ class MockSession {
         // Preserve the in-flight lookup generation if we are only adjusting pace/radius while already searching this exact anchor.
         val continuingSameLookup = now.lingerConfig.mode == LingerMode.BUILDING && now.lingerAt == anchor
         if (!continuingSameLookup) lookupGeneration++
+        simulator = null
+        physics.halt()
         val existing = lingering
         val active = if (existing != null && now.mode == MoveMode.LINGER && now.origin == anchor) {
             existing.reconfigure(building = null, areaRadiusM = null, paceProfile = clean.pace, center = anchor)
@@ -411,8 +419,11 @@ class MockSession {
         publish {
             it.copy(
                 mode = MoveMode.LINGER,
+                name = it.route?.let { r -> r.route.path.lastOrNull()?.name ?: r.route.name } ?: it.name,
                 bearing = active.bearing,
                 speedMps = if (it.run == RunState.PAUSED) 0.0 else active.speedMps,
+                route = null,
+                joystick = it.joystick.copy(cruise = false),
                 origin = anchor,
                 lingerAt = anchor,
                 building = null,

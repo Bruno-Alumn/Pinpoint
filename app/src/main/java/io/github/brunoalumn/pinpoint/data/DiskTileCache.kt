@@ -56,7 +56,9 @@ class DiskTileCache(
     private var saved: Set<String>? = null
     /** Areas on their way in, which are not among the saved ones yet. */
     private val arriving = ArrayList<Set<String>>()
-    private var generation = 0L
+    /** Clear counters per top-level prefix and for full clears, so clearing one bucket never aborts another. */
+    private val prefixClearGen = HashMap<String, Long>()
+    private var fullClearGen = 0L
     /** When single keys were removed, which matters only to those being written at that time. */
     private val removedAt = HashMap<String, Long>()
     private var removals = 0L
@@ -222,70 +224,82 @@ class DiskTileCache(
 
     fun put(key: String, bytes: ByteArray) {
         if (!isSafeKey(key) || bytes.isEmpty()) return
-        val gen: Long
+        val prefix = key.substringBefore('/')
+        val prefixGen: Long
+        val fullGen: Long
         val removalsBefore: Long
         val toDelete = ArrayList<File>()
         synchronized(this) {
             if (bytes.size > limitBytes) return
             // Loading clears away unfinished files, so it has to come before this one is begun.
             ensureLoaded(toDelete, keepKey = key)
-            gen = generation
+            prefixGen = prefixClearGen[prefix] ?: 0L
+            fullGen = fullClearGen
             removalsBefore = removals
             writers++
         }
         try {
             deleteFiles(toDelete)
-            write(key, bytes) { gen == generation && (removedAt[key] ?: 0L) <= removalsBefore }
+            write(key, bytes) {
+                if ((removedAt[key] ?: 0L) > removalsBefore) return@write false
+                if (key in savedKeys() || arriving.any { key in it }) return@write true
+                (prefixClearGen[prefix] ?: 0L) == prefixGen && fullClearGen == fullGen
+            }
         } finally {
             synchronized(this) { if (--writers == 0) removedAt.clear() }
         }
     }
 
-    /** [wanted] is asked with the lock held, once the file is there. */
+    /** [wanted] is asked with the lock held, before renaming the temporary file into place. */
     private fun write(key: String, bytes: ByteArray, wanted: () -> Boolean) {
         val file = File(dir, key)
         var temp: File? = null
-        var committed = false
+        val toDelete = ArrayList<File>()
         try {
             temp = tempFileIn(file.parentFile)
             temp.writeBytes(bytes)
-            if (temp.renameTo(file)) {
-                temp = null
-                committed = true
+            synchronized(this) {
+                val actualLen = temp.length()
+                if (!wanted()) {
+                    // Unwanted write never overwrites the live file; temp is removed in finally.
+                } else if (actualLen <= 0L) {
+                    // File vanished or was truncated externally before index update; drop stale metadata.
+                    ensureLoaded(toDelete)
+                    metaByKey.remove(key)?.let {
+                        total = (total - it.size).coerceAtLeast(0L)
+                        toDelete += file
+                    }
+                    lru.remove(key)
+                } else if (actualLen > limitBytes) {
+                    // Budget shrank while temp was written: drop oversized tile and any prior entry so total <= limitBytes.
+                    ensureLoaded(toDelete)
+                    metaByKey.remove(key)?.let {
+                        total = (total - it.size).coerceAtLeast(0L)
+                        toDelete += file
+                    }
+                    lru.remove(key)
+                } else {
+                    file.parentFile?.mkdirs()
+                    if (temp.renameTo(file)) {
+                        temp = null
+                        ensureLoaded(toDelete, keepKey = key)
+                        metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
+                        lru.remove(key)
+                        metaByKey[key] = Meta(actualLen, clock())
+                        lru[key] = true
+                        total += actualLen
+                        evictToLimit(keepKey = key, out = toDelete)
+                        if (key in metaByKey) toDelete.removeAll { it == file }
+                    }
+                }
             }
         } catch (_: IOException) {
             // Storage-full or transient write failure leaves cache state intact.
         } finally {
-            temp?.delete()
-            if (!committed) pruneEmptyParents(file.parentFile)
-        }
-        if (!committed) return
-        val toDelete = ArrayList<File>()
-        synchronized(this) {
-            val actualLen = file.length()
-            if (!wanted()) {
-                // Only remove the file we wrote if another thread has not already stored a newer entry for the same key.
-                if (key !in metaByKey) toDelete += file
-            } else if (actualLen <= 0L) {
-                // File vanished or was truncated externally before index update; drop stale metadata.
-                ensureLoaded(toDelete)
-                metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
-                lru.remove(key)
-            } else if (actualLen > limitBytes) {
-                // Budget shrank while temp was written: drop oversized tile and any stale metadata so total <= limitBytes.
-                ensureLoaded(toDelete)
-                metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
-                lru.remove(key)
-                toDelete += file
-            } else {
-                ensureLoaded(toDelete, keepKey = key)
-                metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
-                lru.remove(key)
-                metaByKey[key] = Meta(actualLen, clock())
-                lru[key] = true
-                total += actualLen
-                evictToLimit(keepKey = key, out = toDelete)
-                if (key in metaByKey) toDelete.removeAll { it == file }
+            val leftover = temp
+            if (leftover != null) {
+                leftover.delete()
+                pruneEmptyParents(file.parentFile)
             }
         }
         deleteFiles(toDelete)
@@ -327,21 +341,26 @@ class DiskTileCache(
         return removed
     }
 
-    /** Removes the cached tiles whose top-level prefix is in [prefixes], except those of saved areas. */
+    /** Removes the cached tiles whose top-level prefix is in [prefixes], except those of saved or arriving areas. */
     fun clearPrefixes(prefixes: Set<String>): Int =
-        if (prefixes.isEmpty()) 0 else clearUnsaved { it.substringBefore('/') in prefixes }
+        if (prefixes.isEmpty()) 0 else clearUnsaved(prefixes)
 
-    private fun clearUnsaved(which: (String) -> Boolean): Int {
+    private fun clearUnsaved(prefixes: Set<String>?): Int {
         val toDelete = ArrayList<File>()
         var removed = 0
         synchronized(this) {
-            generation++
+            if (prefixes != null) {
+                for (p in prefixes) prefixClearGen[p] = (prefixClearGen[p] ?: 0L) + 1L
+            } else {
+                fullClearGen++
+            }
             ensureLoaded(toDelete)
             val savedKeys = savedKeys()
             val it = metaByKey.entries.iterator()
             while (it.hasNext()) {
                 val (key, meta) = it.next()
-                if (key !in savedKeys && which(key)) {
+                val protected = key in savedKeys || arriving.any { area -> key in area }
+                if (!protected && (prefixes == null || key.substringBefore('/') in prefixes)) {
                     lru.remove(key)
                     total = (total - meta.size).coerceAtLeast(0L)
                     toDelete += File(dir, key)
@@ -354,12 +373,12 @@ class DiskTileCache(
         return removed
     }
 
-    /** Removes everything except the tiles of saved areas. */
+    /** Removes everything except the tiles of saved or arriving areas. */
     fun clear() {
         val everything = synchronized(this) {
-            savedKeys().isEmpty().also {
+            (savedKeys().isEmpty() && arriving.isEmpty()).also {
                 if (it) {
-                    generation++
+                    fullClearGen++
                     dir.deleteRecursively()
                     metaByKey.clear()
                     lru.clear()
@@ -368,7 +387,7 @@ class DiskTileCache(
                 }
             }
         }
-        if (!everything) clearUnsaved { true }
+        if (!everything) clearUnsaved(null)
     }
 
     private fun savedKeys(): Set<String> = saved ?: initiallySaved().also { saved = it }

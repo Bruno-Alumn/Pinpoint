@@ -16,10 +16,10 @@ data class FoldPosture(
     val horizontalBottom: Dp? = null,
 ) {
     /** True when a vertical separating hinge splits the window left/right with enough space on both pages. */
-    fun hasBookSplit(maxWidth: Dp): Boolean {
-        val left = verticalLeft ?: return false
-        val right = verticalRight ?: left
-        return left - 24.dp >= 280.dp && maxWidth - right >= 280.dp
+    fun hasBookSplit(maxWidth: Dp, startInset: Dp = 0.dp, rtl: Boolean = false): Boolean {
+        val startEdge = startHingeEdge(maxWidth, rtl) ?: return false
+        val clearance = startPaneClearance(maxWidth, rtl) ?: return false
+        return startEdge - startInset - 24.dp >= 280.dp && maxWidth - clearance >= 280.dp
     }
 
     /** True when a horizontal separating hinge splits the window top/bottom with enough room for map + dock. */
@@ -59,11 +59,43 @@ internal fun rightPaneStart(
     fold: FoldPosture = FoldPosture.Flat,
     rtl: Boolean = false,
 ): Dp {
-    if (fold.hasBookSplit(maxWidth)) {
+    if (fold.hasBookSplit(maxWidth, startInset, rtl)) {
         return fold.startPaneClearance(maxWidth, rtl)
             ?: (sidePaneWidth(maxWidth) + startInset + 24.dp)
     }
-    return sidePaneWidth(maxWidth, fold.startHingeEdge(maxWidth, rtl)) + startInset + 24.dp
+    return sidePaneWidth(maxWidth) + startInset + 24.dp
+}
+
+/** Width of the map search/dock card inside the start-side rail, respecting book-mode hinges and cutouts. */
+internal fun sidePanelContentWidth(
+    maxWidth: Dp,
+    startInset: Dp,
+    fold: FoldPosture = FoldPosture.Flat,
+    rtl: Boolean = false,
+): Dp = if (fold.hasBookSplit(maxWidth, startInset, rtl)) {
+    ((fold.startHingeEdge(maxWidth, rtl) ?: sidePaneWidth(maxWidth)) - startInset - 24.dp).coerceAtLeast(280.dp)
+} else {
+    sidePaneWidth(maxWidth)
+}
+
+/** Outer width of a docked screen rail (`Search`/`Library`/`Routine`/`Settings`) matching the map's side rail. */
+internal fun sideRailFrameWidth(
+    maxWidth: Dp,
+    startInset: Dp,
+    fold: FoldPosture = FoldPosture.Flat,
+    rtl: Boolean = false,
+): Dp = sidePanelContentWidth(maxWidth, startInset, fold, rtl) + startInset + 24.dp
+
+/** True when the vertical 3-button map capsule (`146 dp` + gap) would collide with the top bar on compact viewports. */
+internal fun useHorizontalMapControls(
+    maxWidth: Dp,
+    maxHeight: Dp,
+    topInset: Dp,
+    headerHeight: Dp,
+    controlsBottom: Dp,
+): Boolean {
+    val topClear = if (isWideLayout(maxWidth)) topInset else topInset + headerHeight
+    return maxHeight - topClear - controlsBottom < 154.dp
 }
 
 /**

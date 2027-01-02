@@ -59,6 +59,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -204,14 +205,19 @@ fun SearchScreen(vm: MainViewModel) {
                         focus.requestFocus()
                     })
                 } else {
-                    PinpointChip(
-                        label = "Paste",
-                        selected = false,
-                        onClick = pasteFromClipboard,
-                        modifier = Modifier.padding(end = 4.dp),
-                        icon = Icons.Rounded.ContentPaste,
-                        horizontalPadding = 10.dp,
-                    )
+                    val fontScale = LocalDensity.current.fontScale
+                    if (fontScale >= 1.45f || (inRail && fontScale >= 1.3f)) {
+                        PlainIconButton(Icons.Rounded.ContentPaste, "Paste from clipboard", pasteFromClipboard)
+                    } else {
+                        PinpointChip(
+                            label = "Paste",
+                            selected = false,
+                            onClick = pasteFromClipboard,
+                            modifier = Modifier.padding(end = 4.dp),
+                            icon = Icons.Rounded.ContentPaste,
+                            horizontalPadding = 10.dp,
+                        )
+                    }
                 }
             }
         }

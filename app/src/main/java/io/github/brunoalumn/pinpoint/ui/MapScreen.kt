@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -57,6 +58,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -102,6 +104,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -219,7 +222,13 @@ fun rememberWithReal(vm: MainViewModel, then: (LatLng) -> Unit): () -> Unit {
 }
 
 @Composable
-fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: FoldPosture = FoldPosture.Flat) {
+fun MapScreen(
+    vm: MainViewModel,
+    settings: Settings,
+    layer: MapLayer,
+    fold: FoldPosture = FoldPosture.Flat,
+    onTopBarHeightChanged: (Dp) -> Unit = {},
+) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
@@ -369,7 +378,6 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
     val glassValue = remember(glass, busy) { Glass(glass, busy) }
     CompositionLocalProvider(LocalGlass provides glassValue) { BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = isWideLayout(maxWidth)
-        val bookSplit = fold.hasBookSplit(maxWidth)
         val safe = WindowInsets.safeDrawing.asPaddingValues()
         val direction = LocalLayoutDirection.current
         val rtl = direction == LayoutDirection.Rtl
@@ -380,13 +388,14 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding().coerceAtMost(48.dp)
         var panel by remember { mutableStateOf(0.dp) }
         var topBarHeight by remember { mutableStateOf(TopBarHeight) }
-        val panelWidth = if (wide) sidePaneWidth(maxWidth, fold.startHingeEdge(maxWidth, rtl)) - (if (bookSplit) start else 0.dp) else maxWidth - start - end - 24.dp
+        val panelWidth = if (wide) sidePanelContentWidth(maxWidth, start, fold, rtl) else maxWidth - start - end - 24.dp
         val mapStart = rightPaneStart(maxWidth, start, fold, rtl)
+        val railChromeOccluded = isMapRailChromeOccluded(vm.screen)
 
         // The crosshair glides with the panel (or centers in the upper half in tabletop posture).
         val coverage = with(density) { mapBottomInset(maxWidth, maxHeight, bottom, panel, fold).toPx() }
         val covered by animateFloatAsState(coverage, tween(200), label = "covered")
-        val header = (if (vm.directionsOpen) topBarHeight.coerceAtLeast(directionsBarHeight(vm.waypoints.size)) else TopBarHeight) + 12.dp
+        val header = topBarHeight.coerceAtLeast(if (vm.directionsOpen) directionsBarHeight(vm.waypoints.size) else TopBarHeight) + 12.dp
         val topTargetPx = with(density) { (if (wide) top else top + header).toPx() }
         val topCovered by animateFloatAsState(topTargetPx, tween(200), label = "topCovered")
         val settled by rememberUpdatedState(panel > 0.dp && covered == coverage && topCovered == topTargetPx)
@@ -464,9 +473,15 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 .background(Brush.verticalGradient(listOf(scrim.copy(alpha = if (layer == MapLayer.SATELLITE) 0.78f else 0.72f), scrim.copy(alpha = 0f)))),
         )
 
-        val bar = Modifier.padding(start = start + 12.dp, end = end + 12.dp, top = top + 8.dp)
+        val bar = Modifier
+            .padding(start = start + 12.dp, end = if (wide) 0.dp else end + 12.dp, top = top + 8.dp)
             .then(if (wide) Modifier.width(panelWidth) else Modifier.fillMaxWidth())
-            .onSizeChanged { topBarHeight = with(density) { it.height.toDp() } }
+            .occludedFromAccessibilityAndFocus(railChromeOccluded)
+            .onSizeChanged {
+                val measured = with(density) { it.height.toDp() }
+                topBarHeight = measured
+                onTopBarHeightChanged(measured)
+            }
         AnimatedContent(
             targetState = vm.directionsOpen,
             modifier = bar,
@@ -483,8 +498,8 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         val showLivePill = chrome.active && vm.directionsOpen
         Column(
             Modifier.align(Alignment.TopCenter).padding(
-                start = if (wide) mapStart + 12.dp else 16.dp,
-                end = 16.dp,
+                start = if (wide) mapStart + 12.dp else start + 16.dp,
+                end = end + 16.dp,
                 top = top + if (wide) 12.dp else header + 8.dp,
             ),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -536,37 +551,70 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
         // and clears the horizontal crease above the bottom dock in half-folded tabletop posture.
         val simulatedAccent = MaterialTheme.extra.simulated
         val controlsBottom = mapControlsBottomPadding(maxWidth, maxHeight, bottom, panel, fold)
+        val horizontalControls = useHorizontalMapControls(maxWidth, maxHeight, top, header, controlsBottom)
+        val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
         Panel(
             Modifier.align(Alignment.BottomEnd)
                 .padding(end = end + 12.dp, bottom = controlsBottom),
             shape = RoundedCornerShape(24.dp),
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                MapButton(
-                    Icons.Rounded.Layers,
-                    "Map layers & offline map",
-                    { vm.layersSheetOpen = true },
-                    on = vm.offlineDownload?.active == true || (settings.showFavoritesOnMap && reconciledMapTag != null),
-                    activeTint = MaterialTheme.colorScheme.primary,
-                )
-                HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                MapButton(
-                    Icons.Rounded.SportsEsports,
-                    "Joystick",
-                    vm::toggleJoystick,
-                    on = chrome.joystickVisible,
-                    activeTint = simulatedAccent,
-                )
-                HorizontalDivider(Modifier.width(24.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                Box(contentAlignment = Alignment.Center) {
+            if (horizontalControls) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     MapButton(
-                        Icons.Rounded.MyLocation,
-                        if (!chrome.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
-                        locate,
-                        on = vm.following && chrome.injecting,
+                        Icons.Rounded.Layers,
+                        "Map layers & offline map",
+                        { vm.layersSheetOpen = true },
+                        on = vm.offlineDownload?.active == true || (settings.showFavoritesOnMap && reconciledMapTag != null),
+                        activeTint = MaterialTheme.colorScheme.primary,
+                    )
+                    VerticalDivider(Modifier.height(24.dp), color = dividerColor)
+                    MapButton(
+                        Icons.Rounded.SportsEsports,
+                        "Joystick",
+                        vm::toggleJoystick,
+                        on = chrome.joystickVisible,
                         activeTint = simulatedAccent,
                     )
-                    if (vm.locating) CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
+                    VerticalDivider(Modifier.height(24.dp), color = dividerColor)
+                    Box(contentAlignment = Alignment.Center) {
+                        MapButton(
+                            Icons.Rounded.MyLocation,
+                            if (!chrome.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
+                            locate,
+                            on = vm.following && chrome.injecting,
+                            activeTint = simulatedAccent,
+                        )
+                        if (vm.locating) CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
+                    }
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    MapButton(
+                        Icons.Rounded.Layers,
+                        "Map layers & offline map",
+                        { vm.layersSheetOpen = true },
+                        on = vm.offlineDownload?.active == true || (settings.showFavoritesOnMap && reconciledMapTag != null),
+                        activeTint = MaterialTheme.colorScheme.primary,
+                    )
+                    HorizontalDivider(Modifier.width(24.dp), color = dividerColor)
+                    MapButton(
+                        Icons.Rounded.SportsEsports,
+                        "Joystick",
+                        vm::toggleJoystick,
+                        on = chrome.joystickVisible,
+                        activeTint = simulatedAccent,
+                    )
+                    HorizontalDivider(Modifier.width(24.dp), color = dividerColor)
+                    Box(contentAlignment = Alignment.Center) {
+                        MapButton(
+                            Icons.Rounded.MyLocation,
+                            if (!chrome.injecting) "My location" else if (vm.following && real != null) "Show my real location" else "Center on mock location",
+                            locate,
+                            on = vm.following && chrome.injecting,
+                            activeTint = simulatedAccent,
+                        )
+                        if (vm.locating) CircularProgressIndicator(Modifier.size(34.dp), strokeWidth = 2.dp)
+                    }
                 }
             }
         }
@@ -585,7 +633,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 .padding(
                     start = if (wide) mapStart + 6.dp else start + 14.dp,
                     bottom = (creditsBottom - 2.dp).coerceAtLeast(0.dp),
-                    end = 62.dp,
+                    end = end + if (horizontalControls) 166.dp else 68.dp,
                 )
                 // Keeps the names of places underneath from running through the words.
                 .background(
@@ -607,6 +655,7 @@ fun MapScreen(vm: MainViewModel, settings: Settings, layer: MapLayer, fold: Fold
                 .padding(start = start + 12.dp, bottom = bottom + 12.dp)
                 .width(panelWidth)
                 .heightIn(max = dockMaxHeight(maxWidth, maxHeight, top, bottom, header, fold))
+                .occludedFromAccessibilityAndFocus(railChromeOccluded)
                 .onSizeChanged { panel = with(density) { it.height.toDp() } },
             shape = MaterialTheme.shapes.extraLarge,
         ) {
@@ -791,7 +840,7 @@ private fun TopMapBar(vm: MainViewModel, modifier: Modifier) = Row(
 @Composable
 private fun TopIconPill(icon: ImageVector, label: String, onClick: () -> Unit) = Panel(Modifier.size(TopBarHeight), CircleShape) {
     Box(
-        Modifier.fillMaxSize().clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+        Modifier.fillMaxSize().clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurface)
@@ -818,7 +867,7 @@ private fun FavoriteTagFilterPill(tag: String, count: Int, onClear: () -> Unit) 
         )
         Icon(
             Icons.Rounded.Close,
-            "Clear tag filter",
+            null,
             Modifier.size(15.dp),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -857,29 +906,19 @@ private fun LayerSheet(
         Box {
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
                 Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
-                val wrapLayers = LocalDensity.current.fontScale >= 1.35f
-                if (wrapLayers) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
-                            LayerTile(MapLayer.STANDARD.label, MapLayer.STANDARD, selected == MapLayer.STANDARD, Modifier.weight(1f)) { onSelect(MapLayer.STANDARD) }
-                            LayerTile(MapLayer.DARK.label, MapLayer.DARK, selected == MapLayer.DARK, Modifier.weight(1f)) { onSelect(MapLayer.DARK) }
+                val fontScale = LocalDensity.current.fontScale
+                val allLayers: List<Pair<String, MapLayer?>> = listOf("Auto" to null) + MapLayer.entries.map { it.label to it }
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    val cols = layerGridColumns(maxWidth.value, fontScale)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        allLayers.chunked(cols).forEach { rowItems ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                rowItems.forEach { (label, tileLayer) ->
+                                    LayerTile(label, tileLayer, selected == tileLayer, Modifier.weight(1f)) { onSelect(tileLayer) }
+                                }
+                                repeat(cols - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                            }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LayerTile(MapLayer.SATELLITE.label, MapLayer.SATELLITE, selected == MapLayer.SATELLITE, Modifier.weight(1f)) { onSelect(MapLayer.SATELLITE) }
-                            LayerTile(MapLayer.TERRAIN.label, MapLayer.TERRAIN, selected == MapLayer.TERRAIN, Modifier.weight(1f)) { onSelect(MapLayer.TERRAIN) }
-                        }
-                    }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        LayerTile("Auto", null, selected == null, Modifier.weight(1f)) { onSelect(null) }
-                        MapLayer.entries.forEach { l -> LayerTile(l.label, l, selected == l, Modifier.weight(1f)) { onSelect(l) } }
                     }
                 }
                 Text(
@@ -1026,9 +1065,20 @@ private fun LayerTile(name: String, layer: MapLayer?, on: Boolean, modifier: Mod
             style = if (on) MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp) else MaterialTheme.typography.labelMedium,
             color = textColor,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/** Column count (5, 3, or 2) for the map-layer preview grid so labels stay legible across widths and font scales. */
+internal fun layerGridColumns(availableWidthDp: Float, fontScale: Float): Int {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val safeWidth = if (availableWidthDp.isFinite() && availableWidthDp > 0f) availableWidthDp else 320f
+    return when {
+        (safeWidth - 32f) / 5f >= 64f * safeScale -> 5
+        (safeWidth - 16f) / 3f >= 68f * safeScale -> 3
+        else -> 2
     }
 }
 

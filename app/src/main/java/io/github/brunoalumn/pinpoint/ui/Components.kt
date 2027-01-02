@@ -80,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -95,8 +96,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -126,6 +129,16 @@ import io.github.brunoalumn.pinpoint.ui.theme.tabular
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/** Hides an occluded subtree (e.g. map behind an overlay screen) from TalkBack and keyboard focus traversal. */
+internal fun Modifier.occludedFromAccessibilityAndFocus(occluded: Boolean): Modifier =
+    if (!occluded) this
+    else this
+        .clearAndSetSemantics { hideFromAccessibility() }
+        .focusProperties {
+            canFocus = false
+            onEnter = { cancelFocusChange() }
+        }
 
 /** The map behind the floating controls, for them to refract. Null where a panel should stay matte-ceramic. */
 val LocalGlass = compositionLocalOf<Glass?> { null }
@@ -480,7 +493,7 @@ fun PinpointChip(
     )
     val ink by animateColorAsState(
         when {
-            selected && accent != null -> accent
+            selected && accent != null -> MaterialTheme.extra.inkFor(accent, colors)
             selected -> colors.onPrimaryContainer
             else -> colors.onSurfaceVariant
         },
@@ -835,6 +848,23 @@ internal fun shouldWrapSegmented(
     return neededDp > perItemDp
 }
 
+/** Whether measured single-line [Segmented] items exceed a single row's per-item slot width. */
+internal fun shouldWrapSegmentedMeasured(
+    optionCount: Int,
+    maxItemNeedPx: Int,
+    availableWidthPx: Int,
+): Boolean {
+    if (optionCount <= 1 || availableWidthPx <= 0) return false
+    return maxItemNeedPx > availableWidthPx / optionCount
+}
+
+/** Whether a slider value readout should stack above the slider so the track keeps comfortable travel. */
+internal fun shouldStackSliderValue(availableWidthDp: Float, fontScale: Float): Boolean {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val safeWidth = if (availableWidthDp.isFinite() && availableWidthDp > 0f) availableWidthDp else 320f
+    return safeScale >= 1.35f || safeWidth < 280f
+}
+
 /** A compact single-choice row. A concentric sliding thumb highlights the active option without shouting. */
 @Composable
 fun <T> Segmented(
@@ -846,21 +876,30 @@ fun <T> Segmented(
 ) {
     val thumbShape = RoundedCornerShape(11.dp)
     val haptics = LocalHapticFeedback.current
-    val fontScale = LocalDensity.current.fontScale
-    val maxChars = options.maxOfOrNull { it.second.length } ?: 0
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val compactStyle = MaterialTheme.typography.labelMedium
+    val standardStyle = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp)
     BoxWithConstraints(
         modifier
             .clip(MaterialTheme.shapes.medium)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .padding(3.dp),
     ) {
-        val wrap = shouldWrapSegmented(
-            optionCount = options.size,
-            maxLabelChars = maxChars,
-            hasIcons = icons.isNotEmpty(),
-            availableWidthDp = maxWidth.value,
-            fontScale = fontScale,
-        )
+        val perItem = if (options.isNotEmpty()) maxWidth / options.size else maxWidth
+        val compact = (icons.isNotEmpty() && perItem < 88.dp) || perItem < 78.dp
+        val rowStyle = if (compact) compactStyle else standardStyle
+        val iconAndPadPx = with(density) {
+            val hPad = if (compact) 6.dp else 12.dp
+            val iconExtra = if (icons.isEmpty()) 0.dp else if (compact) 18.dp else 23.dp
+            (hPad + iconExtra).roundToPx()
+        }
+        val maxNeedPx = options.maxOfOrNull { (value, label) ->
+            val hasIcon = value in icons
+            val extra = if (hasIcon) iconAndPadPx else with(density) { (if (compact) 6.dp else 12.dp).roundToPx() }
+            measurer.measure(label, style = rowStyle, softWrap = false, maxLines = 1).size.width + extra
+        } ?: 0
+        val wrap = shouldWrapSegmentedMeasured(options.size, maxNeedPx, constraints.maxWidth)
         val dark = MaterialTheme.extra.dark
         val thumbFill = if (dark) {
             // One step up from the track is hard to tell apart on a dark screen.
@@ -928,8 +967,6 @@ fun <T> Segmented(
                 }
             }
         } else {
-            val perItem = if (options.isNotEmpty()) maxWidth / options.size else maxWidth
-            val compact = (icons.isNotEmpty() && perItem < 88.dp) || perItem < 78.dp
             val index = options.indexOfFirst { it.first == selected }
             Box(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                 if (index >= 0) {
@@ -953,7 +990,7 @@ fun <T> Segmented(
                         Row(
                             Modifier
                                 .weight(1f)
-                                .heightIn(min = 36.dp)
+                                .heightIn(min = 40.dp)
                                 .clip(thumbShape)
                                 .selectable(on, role = Role.RadioButton) {
                                     if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -996,6 +1033,8 @@ fun PaceControl(
     modifier: Modifier = Modifier,
     accentColor: Color = MaterialTheme.colorScheme.primary,
 ) {
+    val fontScale = LocalDensity.current.fontScale
+    val speedText = Format.speed(kmh, units)
     Column(modifier) {
         Segmented(
             Pace.entries.map { it to it.label },
@@ -1003,14 +1042,42 @@ fun PaceControl(
             { onChange(it.kmh) },
             Modifier.fillMaxWidth(),
         )
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-            ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", Format.speed(kmh, units), Modifier.weight(1f), accentColor = accentColor)
-            Text(
-                Format.speed(kmh, units),
-                Modifier.padding(start = 12.dp).widthIn(min = 72.dp),
-                style = MaterialTheme.typography.titleSmall.tabular,
-                textAlign = TextAlign.End,
-            )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            if (shouldStackSliderValue(maxWidth.value, fontScale)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 4.dp).semantics(mergeDescendants = true) {},
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Speed",
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            speedText,
+                            style = MaterialTheme.typography.titleSmall.tabular,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", speedText, Modifier.fillMaxWidth(), accentColor = accentColor)
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ThinSlider(SpeedScale.toSlider(kmh), { onChange(SpeedScale.toKmh(it)) }, "Speed", speedText, Modifier.weight(1f), accentColor = accentColor)
+                    Text(
+                        speedText,
+                        Modifier.padding(start = 12.dp).widthIn(min = 72.dp),
+                        style = MaterialTheme.typography.titleSmall.tabular,
+                        textAlign = TextAlign.End,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
         }
     }
 }

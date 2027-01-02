@@ -619,4 +619,91 @@ class OfflineMapCacheTest {
             assertEquals(emptyList<Int>(), lost)
         }
     }
+
+    @Test
+    fun plannerHandlesNegativeAntimeridianFullWorldAndInvertedBounds() {
+        val posBounds = OfflineBounds(
+            leftX = 0.9998,
+            topY = 0.4998,
+            rightX = 1.0002,
+            bottomY = 0.5002,
+            center = LatLng(0.0, 180.0),
+            zoom = 11.0,
+        )
+        val negBounds = posBounds.copy(leftX = -0.0002, rightX = 0.0002)
+        val posPlan = OfflineRegionPlanner.plan(posBounds, MapLayer.STANDARD, OfflineDetail.OVERVIEW)
+        val negPlan = OfflineRegionPlanner.plan(negBounds, MapLayer.STANDARD, OfflineDetail.OVERVIEW)
+        assertEquals(posPlan.tiles.map { it.path }.toSet(), negPlan.tiles.map { it.path }.toSet())
+        assertTrue(negPlan.tiles.any { it.x == 0 })
+        assertTrue(negPlan.tiles.any { it.x == (1 shl it.z) - 1 })
+
+        // Full-world horizontal span deduplicates cleanly to 0 until n columns per zoom.
+        val fullWorld = OfflineBounds(
+            leftX = -0.2,
+            topY = 0.4,
+            rightX = 1.2,
+            bottomY = 0.6,
+            center = LatLng(0.0, 0.0),
+            zoom = 2.0,
+        )
+        val worldPlan = OfflineRegionPlanner.plan(fullWorld, MapLayer.STANDARD, OfflineDetail.OVERVIEW)
+        assertEquals(worldPlan.tiles.size, worldPlan.tiles.map { it.path }.toSet().size)
+        val z2Tiles = worldPlan.tiles.filter { it.z == 2 }
+        assertEquals(setOf(0, 1, 2, 3), z2Tiles.map { it.x }.toSet())
+
+        // Inverted bounds clamp safely to a valid non-empty minimal plan.
+        val inverted = OfflineBounds(
+            leftX = 0.52,
+            topY = 0.48,
+            rightX = 0.48,
+            bottomY = 0.44,
+            center = LatLng(0.0, 0.0),
+            zoom = 11.0,
+        )
+        val invPlan = OfflineRegionPlanner.plan(inverted, MapLayer.STANDARD, OfflineDetail.OVERVIEW)
+        assertTrue(invPlan.totalTiles > 0)
+        assertFalse(invPlan.exceedsLimit)
+    }
+
+    @Test
+    fun savedRegionLimitsAllowSameBucketReplacementAndUnionCoverageAtCapacity() {
+        val existing = (0 until OfflineMapCache.MAX_SAVED_REGIONS).map { i ->
+            val lat = 10.0 + i * 2.0
+            val b = boundsAround(LatLng(lat, 2.0), zoom = 12.0, halfSpan = 0.0002)
+            val p = OfflineRegionPlanner.plan(b, MapLayer.STANDARD, OfflineDetail.OVERVIEW)
+            OfflineRegion(
+                id = "r$i",
+                name = "Area $i",
+                layer = MapLayer.STANDARD,
+                detail = OfflineDetail.OVERVIEW,
+                bounds = b,
+                minZoom = p.minZoom,
+                maxZoom = p.maxZoom,
+                tileCount = p.totalTiles,
+                bytes = 1_000L,
+                savedAt = 1_000L,
+                missing = 0,
+            )
+        }
+        // DARK shares the VECTOR bucket with STANDARD: covering r0 has room and replaces r0 at 24/24.
+        val coverBounds = boundsAround(LatLng(10.0, 2.0), zoom = 12.0, halfSpan = 0.0004)
+        val darkPlan = OfflineRegionPlanner.plan(coverBounds, MapLayer.DARK, OfflineDetail.OVERVIEW)
+        assertTrue(OfflineRegionPlanner.hasRoom(darkPlan, existing))
+        val darkRegion = existing.first().copy(
+            id = "dark-cover",
+            layer = MapLayer.DARK,
+            bounds = coverBounds,
+            minZoom = darkPlan.minZoom,
+            maxZoom = darkPlan.maxZoom,
+            tileCount = darkPlan.totalTiles,
+        )
+        val afterDark = OfflineRegionPlanner.withRegion(existing, darkRegion)
+        assertEquals(OfflineMapCache.MAX_SAVED_REGIONS, afterDark.size)
+        assertTrue(afterDark.any { it.id == "dark-cover" })
+        assertFalse(afterDark.any { it.id == "r0" })
+
+        // SATELLITE is a different bucket: cannot replace STANDARD r0 when already at 24/24.
+        val satPlan = OfflineRegionPlanner.plan(coverBounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW)
+        assertFalse(OfflineRegionPlanner.hasRoom(satPlan, existing))
+    }
 }

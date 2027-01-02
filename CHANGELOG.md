@@ -2,6 +2,20 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.23
+
+Cleaner cache concurrency, stronger contrast, TalkBack focus hygiene, and RTL polish.
+
+### Reliability
+- **Offline map**: clearing one cache bucket no longer interrupts an in-flight download on another layer, clearing all cache spares tiles currently downloading, and deleting a saved area cleans up its tiles even if you leave the app right away.
+- **Linger on arrival**: changing building linger settings right as a route finishes now clears the finished route cleanly instead of leaving the route player attached.
+- **Restoring after a restart**: unnamed dropped pins and incomplete directions stops resume looking up their place names after Android recreates the app.
+
+### Design
+- **Accessibility**: map controls behind open screens are hidden from TalkBack and keyboard focus, redundant button announcements are removed, and tappable coordinates, tags, credits, weekday chips, and routine place prompts meet comfortable touch sizes.
+- **Contrast**: tinted chips, route profile readouts, scrubbing ETAs, and warning captions use high-contrast text inks in both light and dark themes.
+- **Foldables, large text & RTL**: book-mode splits account for display cutouts and right-to-left layouts, the map button capsule switches to a horizontal pill when vertical room is tight, segmented controls measure real text widths, sliders and joystick preset rows stack cleanly with large text, and routine timelines, side-rail transitions, and chart axis labels align cleanly in right-to-left layouts.
+
 ## 1.15.22
 
 Directions, unsaved routes and map picking stay intact across restarts, foldables and large text.

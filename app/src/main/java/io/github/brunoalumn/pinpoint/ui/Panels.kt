@@ -305,14 +305,14 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                         else -> pin.name ?: "Dropped pin"
                     },
                     style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Box(
                 Modifier
                     .clip(MaterialTheme.shapes.extraSmall)
-                    .heightIn(min = 32.dp)
+                    .heightIn(min = 44.dp)
                     .clickable(onClickLabel = "Copy coordinates", role = Role.Button) {
                         scope.launch {
                             clipboard.setClipEntry(ClipData.newPlainText("Coordinates", Format.coordinates(target)).toClipEntry())
@@ -331,19 +331,25 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                 )
             }
             if (favorite != null && favorite.tags.isNotEmpty()) {
-                Text(
-                    favorite.tags.joinToString(", "),
+                Box(
                     Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
                         .clip(MaterialTheme.shapes.extraSmall)
                         .clickable(onClickLabel = "Edit favorite tags", role = Role.Button) {
                             vm.editingFavoriteId = favorite.id
                         }
                         .padding(vertical = 4.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        favorite.tags.joinToString(", "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         PlainIconButton(
@@ -656,6 +662,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
             )
             PlainIconButton(Icons.Rounded.Place, "Browse map", vm::browseMap)
         }
+        val statusInk = MaterialTheme.extra.inkFor(statusAccent, MaterialTheme.colorScheme)
         Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 when {
@@ -685,7 +692,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                     ).joinToString("  ·  ")
                 },
                 style = MaterialTheme.typography.bodyMedium.tabular,
-                color = if (scrubbing != null) statusAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
             )
         }
@@ -734,7 +741,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                 Text(
                     middle,
                     style = MaterialTheme.typography.labelSmall.tabular,
-                    color = if (scrubbing != null) statusAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Text(

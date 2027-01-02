@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -63,30 +65,63 @@ fun JoystickPresetsContent(
     val customized = remember(clean) { !JoystickSpeedPresets.isDefault(clean) }
     /** Null while closed, blank for a new preset, or else the id of the one being edited. */
     var dialogTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val fontScale = LocalDensity.current.fontScale
 
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 60.dp)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f).padding(end = 4.dp)) {
-            Text("Speed presets", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                "${clean.size} of ${JoystickSpeedPresets.MAX_PRESETS} · Tap a preset to edit",
-                style = MaterialTheme.typography.bodySmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stack = fontScale >= 1.35f || maxWidth < 300.dp
+        if (stack) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+            ) {
+                Text("Speed presets", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "${clean.size} of ${JoystickSpeedPresets.MAX_PRESETS} · Tap a preset to edit",
+                    style = MaterialTheme.typography.bodySmall.tabular,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (customized) {
+                        AccentTextButton("Reset", { onChange(JoystickSpeedPresets.DEFAULTS) })
+                    }
+                    RowAction(
+                        "Add",
+                        { dialogTarget = "" },
+                        enabled = clean.size < JoystickSpeedPresets.MAX_PRESETS,
+                    )
+                }
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 60.dp)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                    Text("Speed presets", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "${clean.size} of ${JoystickSpeedPresets.MAX_PRESETS} · Tap a preset to edit",
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (customized) {
+                    AccentTextButton("Reset", { onChange(JoystickSpeedPresets.DEFAULTS) })
+                }
+                RowAction(
+                    "Add",
+                    { dialogTarget = "" },
+                    enabled = clean.size < JoystickSpeedPresets.MAX_PRESETS,
+                )
+            }
         }
-        if (customized) {
-            AccentTextButton("Reset", { onChange(JoystickSpeedPresets.DEFAULTS) })
-        }
-        RowAction(
-            "Add",
-            { dialogTarget = "" },
-            enabled = clean.size < JoystickSpeedPresets.MAX_PRESETS,
-        )
     }
 
     clean.forEachIndexed { index, preset ->
@@ -148,49 +183,80 @@ private fun PresetSettingsRow(
 ) {
     val colors = MaterialTheme.colorScheme
     val speedLabel = Format.speedFine(preset.kmh, units)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(role = Role.Button, onClickLabel = "Edit ${preset.label} preset", onClick = onEdit)
-            .heightIn(min = 56.dp)
-            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Surface(
-            modifier = Modifier.widthIn(min = 82.dp).heightIn(min = 32.dp),
-            shape = MaterialTheme.shapes.small,
-            color = colors.surfaceContainerHigh,
-            border = BorderStroke(1.dp, colors.outlineVariant),
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stack = fontScale >= 1.35f || maxWidth < 300.dp
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClickLabel = "Edit ${preset.label} preset", onClick = onEdit)
+                .heightIn(min = 56.dp)
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+            if (stack) {
+                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        preset.label,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Surface(
+                        modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 28.dp),
+                        shape = MaterialTheme.shapes.small,
+                        color = colors.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
+                        Box(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                speedLabel,
+                                style = MaterialTheme.typography.labelLarge.tabular,
+                                color = colors.primary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    modifier = Modifier.widthIn(min = 82.dp).heightIn(min = 32.dp),
+                    shape = MaterialTheme.shapes.small,
+                    color = colors.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                ) {
+                    Box(Modifier.padding(horizontal = 10.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            speedLabel,
+                            style = MaterialTheme.typography.labelLarge.tabular,
+                            color = colors.primary,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 Text(
-                    speedLabel,
-                    style = MaterialTheme.typography.labelLarge.tabular,
-                    color = colors.primary,
+                    preset.label,
+                    Modifier.weight(1f).padding(horizontal = 12.dp),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.onSurface,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            ReorderButton(
+                icon = Icons.Rounded.KeyboardArrowUp,
+                label = "Move ${preset.label} up",
+                enabled = canMoveUp,
+                onClick = onMoveUp,
+            )
+            ReorderButton(
+                icon = Icons.Rounded.KeyboardArrowDown,
+                label = "Move ${preset.label} down",
+                enabled = canMoveDown,
+                onClick = onMoveDown,
+            )
         }
-        Text(
-            preset.label,
-            Modifier.weight(1f).padding(horizontal = 12.dp),
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        ReorderButton(
-            icon = Icons.Rounded.KeyboardArrowUp,
-            label = "Move ${preset.label} up",
-            enabled = canMoveUp,
-            onClick = onMoveUp,
-        )
-        ReorderButton(
-            icon = Icons.Rounded.KeyboardArrowDown,
-            label = "Move ${preset.label} down",
-            enabled = canMoveDown,
-            onClick = onMoveDown,
-        )
     }
 }
 

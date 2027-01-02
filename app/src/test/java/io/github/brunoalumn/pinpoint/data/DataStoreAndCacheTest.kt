@@ -700,4 +700,69 @@ class DataStoreAndCacheTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun `disk tile cache spares arriving tiles on clear, isolates prefix clears, and unwinds arriving on failure`() = runBlocking {
+        val dir = folder.newFolder("tiles_arriving_prefix")
+        val cache = DiskTileCache(dir, maxBytes = 10_000L)
+        val tile = ByteArray(120) { 7 }
+
+        // Clearing an unrelated prefix does not abort arriving or other-prefix tiles.
+        cache.put("elevation/1/0/0", tile)
+        cache.keepingArriving(setOf("clean/1/0/0")) {
+            cache.put("clean/1/0/0", tile)
+            assertEquals(1, cache.clearPrefixes(setOf("elevation")))
+            assertTrue("arriving vector tile must survive unrelated prefix clear", cache.contains("clean/1/0/0"))
+            // Full clear with no saved areas yet still spares arriving tiles instead of wiping the directory.
+            cache.put("topo/1/0/0", tile)
+            cache.clear()
+            assertTrue("arriving vector tile must survive clear()", cache.contains("clean/1/0/0"))
+            assertFalse("unsaved non-arriving tile is cleared", cache.contains("topo/1/0/0"))
+            // Arriving-only tiles are not counted in savedBytes until keepSaved promotes them.
+            assertEquals(0L, cache.stats().savedBytes)
+            assertEquals(120L, cache.stats().totalBytes)
+        }
+
+        // Exception inside keepingArriving still removes arriving protection in finally.
+        val thrown = runCatching {
+            cache.keepingArriving(setOf("clean/2/0/0")) {
+                cache.put("clean/2/0/0", tile)
+                throw IllegalStateException("simulated download failure")
+            }
+        }.isFailure
+        assertTrue(thrown)
+        cache.clear()
+        assertEquals("aborted arriving keys must not leak eviction immunity", 0L, cache.sizeBytes)
+
+        // Concurrent clearPrefixes on one bucket never drops in-flight puts on another bucket.
+        val pool = Executors.newFixedThreadPool(3)
+        try {
+            val done = CountDownLatch(2)
+            val lost = java.util.concurrent.atomic.AtomicInteger(0)
+            pool.execute {
+                try {
+                    repeat(60) { i ->
+                        cache.put("elevation/1/0/$i", tile)
+                        cache.clearPrefixes(setOf("elevation"))
+                    }
+                } finally {
+                    done.countDown()
+                }
+            }
+            pool.execute {
+                try {
+                    repeat(60) { i ->
+                        val key = "clean/5/0/$i"
+                        cache.put(key, tile)
+                        if (!cache.contains(key)) lost.incrementAndGet()
+                    }
+                } finally {
+                    done.countDown()
+                }
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertEquals("clearing elevation must never invalidate clean writes", 0, lost.get())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

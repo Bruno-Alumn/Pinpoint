@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -274,8 +276,8 @@ private fun MetricPill(
     onClick: () -> Unit,
 ) {
     val dark = MaterialTheme.extra.dark
-    val fill = if (selected) accentColor.copy(alpha = if (dark) 0.22f else 0.14f) else Color.Transparent
-    val ink = if (selected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant
+    val fill = if (selected) accentColor.copy(alpha = if (dark) 0.24f else 0.14f) else Color.Transparent
+    val ink = if (selected) MaterialTheme.extra.inkFor(accentColor, MaterialTheme.colorScheme) else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier
             .heightIn(min = 40.dp)
@@ -313,7 +315,12 @@ private fun InspectReadoutRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
-        Text(primary, style = MaterialTheme.typography.labelLarge.tabular, color = accentColor, maxLines = 1)
+        Text(
+            primary,
+            style = MaterialTheme.typography.labelLarge.tabular,
+            color = MaterialTheme.extra.inkFor(accentColor, MaterialTheme.colorScheme),
+            maxLines = 1,
+        )
         Text(
             listOfNotNull(secondary, Format.distance(point.distanceMeters, units)).joinToString(" · "),
             Modifier.weight(1f),
@@ -542,9 +549,9 @@ private fun InteractiveProfileCanvas(
             }
         }
 
-        // Crisp, unobtrusive Y-axis bounds tucked inside the left edge.
-        AxisTag(topLabel, labelColor, labelBackdrop, Modifier.align(Alignment.TopStart).padding(start = 6.dp, top = 4.dp))
-        AxisTag(bottomLabel, labelColor, labelBackdrop, Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 4.dp))
+        // Crisp, unobtrusive Y-axis bounds tucked inside the physical left edge (matching the LTR canvas plot).
+        AxisTag(topLabel, labelColor, labelBackdrop, Modifier.align(AbsoluteAlignment.TopLeft).absolutePadding(left = 6.dp, top = 4.dp))
+        AxisTag(bottomLabel, labelColor, labelBackdrop, Modifier.align(AbsoluteAlignment.BottomLeft).absolutePadding(left = 6.dp, bottom = 4.dp))
     }
 }
 

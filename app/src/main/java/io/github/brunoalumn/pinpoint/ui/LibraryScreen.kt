@@ -204,7 +204,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
         ScreenHeader("Library", { vm.screen = Screen.MAP }) {
             when (shelf) {
                 Shelf.RECENT -> if (library.history.isNotEmpty()) AccentTextButton("Clear", vm::clearHistory)
-                Shelf.ROUTES -> AccentTextButton("Import route", { importGpx.launch(arrayOf("*/*")) })
+                Shelf.ROUTES -> AccentTextButton("Import", { importGpx.launch(arrayOf("*/*")) })
                 Shelf.ROUTINES -> AccentTextButton("New", { vm.editRoutine(null) })
                 Shelf.FAVORITES -> Unit
             }

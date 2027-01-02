@@ -92,23 +92,37 @@ private val Light = lightColorScheme(
 data class ExtraColors(
     val dark: Boolean,
     val live: Color,
+    val onLiveContainer: Color,
     val simulated: Color,
     val simulatedContainer: Color,
     val onSimulatedContainer: Color,
     val real: Color,
+    val onRealContainer: Color,
     val paused: Color,
     val pausedContainer: Color,
     val onPausedContainer: Color,
     val star: Color,
-)
+) {
+    /** High-contrast text/icon ink for [accent] on light/dark cards and tinted chip containers. */
+    fun inkFor(accent: Color, scheme: ColorScheme): Color = when (accent) {
+        simulated -> onSimulatedContainer
+        paused -> onPausedContainer
+        real -> onRealContainer
+        live -> onLiveContainer
+        scheme.primary -> scheme.onPrimaryContainer
+        else -> accent
+    }
+}
 
 private val DarkExtra = ExtraColors(
     dark = true,
     live = Color(0xFF34D399),
+    onLiveContainer = Color(0xFF86EFAC),
     simulated = Color(0xFFFF7E33),
     simulatedContainer = Color(0xFF331D10),
     onSimulatedContainer = Color(0xFFFFC29B),
     real = Color(0xFF4D9BFF),
+    onRealContainer = Color(0xFFA6D0FF),
     paused = Color(0xFFF2B84B),
     pausedContainer = Color(0xFF302512),
     onPausedContainer = Color(0xFFFAD893),
@@ -118,10 +132,12 @@ private val DarkExtra = ExtraColors(
 private val LightExtra = ExtraColors(
     dark = false,
     live = Color(0xFF15803D),
+    onLiveContainer = Color(0xFF0D5E2C),
     simulated = Simulated,
     simulatedContainer = Color(0xFFFDECE1),
     onSimulatedContainer = Color(0xFF7A2D00),
     real = You,
+    onRealContainer = Color(0xFF0E56C4),
     paused = Color(0xFFA86400),
     pausedContainer = Color(0xFFFAF0DC),
     onPausedContainer = Color(0xFF663B00),
