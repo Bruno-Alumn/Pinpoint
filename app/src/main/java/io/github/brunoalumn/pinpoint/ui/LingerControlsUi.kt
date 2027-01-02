@@ -181,7 +181,7 @@ fun LingerControls(
                 imageVector = if (config.mode == LingerMode.AREA) Icons.Rounded.Radar else Icons.Rounded.Apartment,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = accent,
+                tint = MaterialTheme.extra.inkFor(accent, MaterialTheme.colorScheme),
             )
             Text(
                 text = summary,

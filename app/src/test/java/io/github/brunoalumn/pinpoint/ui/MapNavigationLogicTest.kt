@@ -979,4 +979,13 @@ class MapNavigationLogicTest {
         assertTrue(shouldStackPinActions(330f, 1.4f))
         assertFalse(shouldStackPinActions(360f, 1.4f))
     }
+
+    @Test
+    fun sessionBarStacksOnlyWhenItsTextWouldNotFitBesideTheButtons() {
+        assertFalse("dock beside the map on a foldable", shouldStackSessionBar(285f, 1f))
+        assertFalse("phone", shouldStackSessionBar(360f, 1.4f))
+        assertTrue(shouldStackSessionBar(360f, 1.45f))
+        assertTrue(shouldStackSessionBar(285f, 1.3f))
+        assertTrue(shouldStackSessionBar(230f, 0.85f))
+    }
 }

@@ -219,4 +219,80 @@ class AppUpdatesTest {
         }
         assertEquals(0L, host.lastCheck)
     }
+
+    @Test fun `handles manual up to date, rate limit 429, unknown size progress, install failed and evicted waiting apk`() = test { host, updates ->
+        // 1. Manual check when already on latest emits up-to-date notice.
+        host.latest = { null }
+        updates.check(manual = true)
+        runCurrent()
+        assertEquals(UpdateState.UpToDate, updates.state)
+        assertEquals(listOf("Pinpoint is up to date"), host.said)
+
+        // 2. HTTP 429 maps to the rate-limit error message.
+        host.latest = { throw HttpStatusException(429) }
+        updates.check(manual = true)
+        runCurrent()
+        assertEquals(UpdateState.Error("GitHub allows no more checks right now. Try again later"), updates.state)
+
+        // 3. onResume(autoCheck = true) retries quietly from UpdateState.Error when due.
+        host.lastCheck = 0L
+        host.latest = { update }
+        updates.onResume(autoCheck = true)
+        runCurrent()
+        assertEquals(UpdateState.Available(update), updates.state)
+
+        // 4. cancelDownload() outside Downloading is a no-op.
+        updates.cancelDownload()
+        assertEquals(UpdateState.Available(update), updates.state)
+
+        // 5. Unknown total size (<= 0) keeps progress percent null.
+        updates.download(update)
+        runCurrent()
+        host.progress(50L, -1L)
+        assertEquals(UpdateState.Downloading(update, null), updates.state)
+        host.progress(100L, 0L)
+        assertEquals(UpdateState.Downloading(update, null), updates.state)
+
+        // 6. Evicted waiting APK clears waiting without installing even if recreated later.
+        val apkFile = folder.newFile("Pinpoint-evicted.apk")
+        host.allowed = false
+        host.apk.complete(apkFile)
+        runCurrent()
+        assertTrue(host.installed.isEmpty())
+
+        assertTrue(apkFile.delete())
+        host.allowed = true
+        updates.onResume(autoCheck = false)
+        assertTrue("deleted waiting APK must not install", host.installed.isEmpty())
+
+        apkFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+        updates.onResume(autoCheck = false)
+        assertTrue("cleared waiting state must not install recreated file", host.installed.isEmpty())
+
+        // 7. InstallStart.FAILED emits error notice and does not arm waiting.
+        val failedSaid = ArrayList<String>()
+        var failedInstallCalls = 0
+        val failingHost = object : UpdateHost {
+            override var lastCheck = 0L
+            override val mocking = false
+            override fun now() = host.time
+            override suspend fun fetchLatest(): ReleaseUpdate? = null
+            override suspend fun download(update: ReleaseUpdate, onProgress: (Long, Long) -> Unit): File = apkFile
+            override fun canInstall() = true
+            override fun install(apk: File): InstallStart {
+                failedInstallCalls++
+                return InstallStart.FAILED
+            }
+            override fun say(text: String, action: String?, onAction: () -> Unit) {
+                failedSaid += text
+            }
+            override fun openSettings(section: SettingsSection) = Unit
+        }
+        val failingUpdates = AppUpdates(failingHost, backgroundScope)
+        failingUpdates.install(apkFile)
+        assertEquals(1, failedInstallCalls)
+        assertEquals(listOf("Could not open Android's installer"), failedSaid)
+        failingUpdates.onResume(autoCheck = false)
+        assertEquals("FAILED must not arm waiting retry", 1, failedInstallCalls)
+    }
 }

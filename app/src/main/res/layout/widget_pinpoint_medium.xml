@@ -32,6 +32,7 @@
                 android:layout_height="24dp"
                 android:layout_alignParentStart="true"
                 android:layout_centerVertical="true"
+                android:layout_marginEnd="10dp"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_pin" />
 
@@ -39,7 +40,6 @@
                 android:id="@+id/widget_title_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
                 android:layout_toEndOf="@id/widget_pin_icon">
 
                 <TextView
@@ -50,6 +50,7 @@
                     android:layout_alignParentStart="true"
                     android:layout_centerVertical="true"
                     android:background="@drawable/widget_badge_ready"
+                    android:importantForAccessibility="no"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:paddingStart="6dp"
@@ -68,8 +69,10 @@
                     android:layout_centerVertical="true"
                     android:layout_toEndOf="@id/widget_badge"
                     android:ellipsize="end"
+                    android:importantForAccessibility="no"
                     android:maxLines="1"
                     android:text="@string/app_name"
+                    android:textAlignment="viewStart"
                     android:textColor="@color/widget_on_surface"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -80,12 +83,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_below="@id/widget_title_row"
-                android:layout_marginStart="10dp"
                 android:layout_marginTop="2dp"
                 android:layout_toEndOf="@id/widget_pin_icon"
                 android:ellipsize="end"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/widget_favorites_empty"
+                android:textAlignment="viewStart"
                 android:textColor="@color/widget_on_surface_variant"
                 android:textSize="12sp" />
         </RelativeLayout>
@@ -116,6 +120,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="4dp"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/widget_teleport"
                 android:textColor="@color/widget_on_primary"
@@ -229,8 +234,10 @@
                 android:layout_marginStart="6dp"
                 android:layout_toEndOf="@id/widget_fav_icon_0"
                 android:ellipsize="end"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/widget_preview_fav_1"
+                android:textAlignment="viewStart"
                 android:textColor="@color/widget_on_surface"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -266,8 +273,10 @@
                 android:layout_marginStart="6dp"
                 android:layout_toEndOf="@id/widget_fav_icon_1"
                 android:ellipsize="end"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/widget_preview_fav_2"
+                android:textAlignment="viewStart"
                 android:textColor="@color/widget_on_surface"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -304,8 +313,10 @@
                 android:layout_marginStart="6dp"
                 android:layout_toEndOf="@id/widget_fav_icon_2"
                 android:ellipsize="end"
+                android:importantForAccessibility="no"
                 android:maxLines="1"
                 android:text="@string/widget_preview_fav_3"
+                android:textAlignment="viewStart"
                 android:textColor="@color/widget_on_surface"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -316,6 +327,7 @@
         android:id="@+id/widget_favorites_empty"
         android:layout_width="match_parent"
         android:layout_height="0dp"
+        android:minHeight="40dp"
         android:layout_weight="1"
         android:background="@drawable/widget_chip_bg"
         android:ellipsize="end"

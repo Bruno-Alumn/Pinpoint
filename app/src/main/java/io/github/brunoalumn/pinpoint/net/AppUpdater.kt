@@ -276,22 +276,23 @@ object AppUpdater {
         context: Context,
         update: ReleaseUpdate,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
-    ): File {
-        val apk = downloadApk(File(context.cacheDir, "updates"), update, onProgress = onProgress)
-        try {
-            if (withContext(Dispatchers.IO) { replacesThisApp(context, apk) }) return apk
-            throw if (update.apkSha256 != null) ReleaseDamagedException() else IOException("Downloaded APK is not an update of this app")
-        } catch (e: IOException) {
-            apk.delete()
-            throw e
-        }
-    }
+    ): File = downloadApk(
+        dir = File(context.cacheDir, "updates"),
+        update = update,
+        onProgress = onProgress,
+        verify = { apk ->
+            if (!replacesThisApp(context, apk)) {
+                throw if (update.apkSha256 != null) ReleaseDamagedException() else IOException("Downloaded APK is not an update of this app")
+            }
+        },
+    )
 
     /** Leaves the APK of [update] in [dir]. One that is already there and intact is not downloaded again. */
     internal suspend fun downloadApk(
         dir: File,
         update: ReleaseUpdate,
         open: (String) -> HttpURLConnection = ::connect,
+        verify: (File) -> Unit = {},
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ): File = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
@@ -303,7 +304,15 @@ object AppUpdater {
             val safeVer = safeFileVersion(update.version)
             val tmp = File(dir, "pinpoint-$safeVer.apk.tmp")
             val target = File(dir, "pinpoint-$safeVer.apk")
-            if (update.apkSha256 != null && target.isFile && sha256Of(target) == update.apkSha256) return@withLock target
+            if (update.apkSha256 != null && target.isFile && sha256Of(target) == update.apkSha256) {
+                try {
+                    verify(target)
+                    return@withLock target
+                } catch (e: IOException) {
+                    target.delete()
+                    throw e
+                }
+            }
             dir.listFiles()?.forEach { old -> if (old.name.endsWith(".apk") || old.name.endsWith(".tmp")) old.delete() }
 
             var currentUrl = update.apkUrl
@@ -331,7 +340,15 @@ object AppUpdater {
                 } finally {
                     conn.disconnect()
                 }
-                if (nextUrl == null) return@withLock target
+                if (nextUrl == null) {
+                    try {
+                        verify(target)
+                        return@withLock target
+                    } catch (e: IOException) {
+                        target.delete()
+                        throw e
+                    }
+                }
                 if (!visited.add(nextUrl)) throw IOException("Release redirect loop")
                 currentUrl = nextUrl
             }

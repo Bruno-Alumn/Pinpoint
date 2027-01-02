@@ -826,4 +826,101 @@ class DataStoreAndCacheTest {
             pool.shutdownNow()
         }
     }
+
+    @Test
+    fun pinpointStoreRestoreHistoryMergesDedupesCapsAndSalvagePrefsDropsOrphanHeldAlongAndBadRun() {
+        var clockMs = 100L
+        val storeDir = folder.newFolder("store-restore-salvage")
+        val store = PinpointStore(storeDir, { it.run() }, clock = { clockMs })
+
+        val paris = LatLng(48.8566, 2.3522)
+        val parisNear = LatLng(48.85661, 2.3522) // ~1.1 m away
+        val madrid = LatLng(40.4168, -3.7038)
+        val tokyo = LatLng(35.6762, 139.6503)
+        val tripPath = listOf(RoutePoint(40.0, -3.0), RoutePoint(40.01, -3.0))
+
+        clockMs = 200L
+        store.recordPlace("Paris", paris)
+        clockMs = 150L
+        store.recordRoute(SavedRoute("rt1", "Trip", path = tripPath))
+
+        // 1. restoreHistory merges, deduplicates nearby places and same-path routes, and sorts newest first.
+        store.restoreHistory(
+            listOf(
+                HistoryEntry("old-paris", "Old Paris", parisNear, usedAt = 100L),
+                HistoryEntry("new-madrid", "Madrid", madrid, usedAt = 300L),
+                HistoryEntry("dup-trip", "Trip Copy", tripPath.first().latLng, usedAt = 120L, route = SavedRoute("rt2", "Trip Copy", path = tripPath)),
+                HistoryEntry("old-tokyo", "Tokyo", tokyo, usedAt = 50L),
+            ),
+        )
+        assertEquals(listOf("Madrid", "Paris", "Trip", "Tokyo"), store.library.value.history.map { it.name })
+
+        // Merging 40 live + 30 restored distinct entries caps strictly at MAX_HISTORY with highest usedAt retained.
+        store.clearHistory()
+        for (i in 1..40) {
+            clockMs = i.toLong() * 10L
+            store.recordPlace("Live-$i", LatLng(10.0 + i * 0.1, 10.0))
+        }
+        val extra = (41..70).map { i ->
+            HistoryEntry("rest-$i", "Rest-$i", LatLng(20.0 + i * 0.1, 20.0), usedAt = i.toLong() * 10L)
+        }
+        store.restoreHistory(extra)
+        val capped = store.library.value.history
+        assertEquals(PinpointStore.MAX_HISTORY, capped.size)
+        assertEquals(700L, capped.first().usedAt)
+        assertEquals(210L, capped.last().usedAt)
+
+        // 2. applyBackup preserves synthetic id="" RoutineRun on REPLACE, but clears saved RoutineRun whose steps changed.
+        val home = Place("h", "Home", madrid)
+        val work = Place("w", "Work", paris)
+        val syntheticRun = RoutineRun(Routine(id = "", name = "Ad-hoc", steps = listOf(Step(home))), step = 0, until = 999L)
+        store.updatePrefs { it.copy(run = syntheticRun) }
+        store.applyBackup(
+            BackupDocument(format = PinpointBackup.FORMAT, version = PinpointBackup.CURRENT_VERSION, exportedAt = 1L, routines = emptyList()),
+            BackupSelection(favorites = false, routes = false, routines = true, settings = false),
+            BackupMode.REPLACE,
+        )
+        assertEquals(syntheticRun, store.prefs.value.run)
+
+        val savedRoutine = store.saveRoutine(Routine(id = "rt-saved", name = "Daily", steps = listOf(Step(home))))
+        store.updatePrefs { it.copy(run = RoutineRun(savedRoutine, step = 0, until = 999L)) }
+        val modifiedRoutine = savedRoutine.copy(steps = listOf(Step(work)))
+        store.applyBackup(
+            BackupDocument(format = PinpointBackup.FORMAT, version = PinpointBackup.CURRENT_VERSION, exportedAt = 2L, routines = listOf(modifiedRoutine)),
+            BackupSelection(favorites = false, routes = false, routines = true, settings = false),
+            BackupMode.REPLACE,
+        )
+        assertNull("changing steps of active saved routine must clear prefs.run", store.prefs.value.run)
+
+        // 3. salvagePrefs drops orphan heldAlong, out-of-bounds run.step, invalid offlineRegions, and corrupt camera while keeping valid fields.
+        val salvageDir = folder.newFolder("store-salvage")
+        File(salvageDir, "prefs.json").writeText(
+            """
+            {
+              "camera": "bad",
+              "askedLocation": true,
+              "held": {"id":"last","name":"Broken","at":{"lat":999.0,"lng":0.0}},
+              "heldAlong": {"distance":0.5,"time":0.5},
+              "run": {
+                "routine": {"id":"r1","name":"Bad","steps":[{"place":{"id":"p","name":"Home","at":{"lat":40.0,"lng":-3.0}}}]},
+                "step": 5
+              },
+              "offlineRegions": [
+                {
+                  "id":"reg1","name":"Broken","layer":"STANDARD","detail":"STREETS",
+                  "bounds":{"minX":0.1,"minY":0.1,"maxX":0.2,"maxY":0.2,"center":{"lat":999.0,"lng":0.0},"zoom":12.0},
+                  "minZoom":10,"maxZoom":14,"tileCount":5,"bytes":100,"savedAt":1000
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val salvaged = PinpointStore(salvageDir, { it.run() })
+        assertTrue(salvaged.prefs.value.askedLocation)
+        assertNull(salvaged.prefs.value.camera)
+        assertNull(salvaged.prefs.value.held)
+        assertNull(salvaged.prefs.value.heldAlong)
+        assertNull(salvaged.prefs.value.run)
+        assertTrue(salvaged.prefs.value.offlineRegions.isEmpty())
+    }
 }

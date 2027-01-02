@@ -66,9 +66,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -241,7 +244,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 onClear = { filterQuery = "" },
             )
         }
-        val showTagFilterRow = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty() && (showFilterBar || tagFilter != FavoriteTagFilter.All)
+        val showTagFilterRow = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty()
         LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding)) {
             if (showTagFilterRow) {
                 item(key = "tagFilterRow") {
@@ -318,7 +321,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 mock.origin?.let { Geo.distance(it, place.at) <= 5.0 } == true
                             )
                         val about = favoriteDetail(place, (tagFilter as? FavoriteTagFilter.Tag)?.name)
-                        val detail = if (activeHere) "${if (paused) "Paused" else "Active"}  ·  $about" else about
+                        val detail = if (activeHere) {
+                            val aboutText = if (place.tags.isEmpty()) "\u2066$about\u2069" else about
+                            underWay(paused, aboutText)
+                        } else about
                         ListRow(
                             icon = Icons.Rounded.Star,
                             title = place.name,
@@ -328,12 +334,12 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             tint = MaterialTheme.extra.star,
                             clickLabel = "Show on map",
                             detailLines = 2,
+                            detailLtr = place.tags.isEmpty() && !activeHere,
                         ) {
                             if (activeHere) {
                                 LiveBeaconDot(
                                     color = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated,
                                     active = !paused,
-                                    label = if (paused) "Mock location paused here" else "Active mock location",
                                     modifier = Modifier.padding(end = 4.dp),
                                 )
                             }
@@ -361,8 +367,10 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                     items(filteredRoutes, key = { it.id }) { route ->
                         val activeRoute = route.id.isNotEmpty() && mock.activeRouteId == route.id
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.simulated
+                        val routeDesc = describe(route, units, routeLengthCache)
+                        val routeDetail = if (activeRoute) underWay(paused, routeDesc) else routeDesc
                         ListRow(
-                            Icons.Rounded.Route, route.name, describe(route, units, routeLengthCache), { vm.openRoute(route) },
+                            Icons.Rounded.Route, route.name, routeDetail, { vm.openRoute(route) },
                             Modifier.animateItem(),
                             tint = if (activeRoute) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                             clickLabel = "Show on map",
@@ -372,7 +380,6 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 LiveBeaconDot(
                                     color = statusColor,
                                     active = !paused,
-                                    label = if (paused) "Route paused" else "Route active",
                                     modifier = Modifier.padding(end = 4.dp),
                                 )
                             }
@@ -403,7 +410,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         val now = running?.takeIf { it.routine.id == r.id }
                         val statusColor = if (paused) MaterialTheme.extra.paused else MaterialTheme.extra.live
                         ListRow(
-                            Icons.Rounded.EventRepeat, r.name, now?.text ?: describe(r, is24Hour), { vm.editRoutine(r) },
+                            Icons.Rounded.EventRepeat, r.name, now?.let { routineUnderWay(paused, it.text) } ?: describe(r, is24Hour), { vm.editRoutine(r) },
                             Modifier.animateItem(), clickLabel = "Edit", detailLines = 2,
                             tint = if (now != null) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         ) {
@@ -411,7 +418,6 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                 LiveBeaconDot(
                                     color = statusColor,
                                     active = !paused,
-                                    label = if (paused) "Routine paused" else "Routine running",
                                     modifier = Modifier.padding(end = 4.dp),
                                 )
                                 PlainIconButton(Icons.Rounded.Stop, "Stop ${r.name}", vm.runner::cancel, tint = MaterialTheme.colorScheme.error)
@@ -441,7 +447,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                         ListRow(
                             if (route == null) Icons.Rounded.Place else Icons.Rounded.Route,
                             entry.name,
-                            "${ago(entry.usedAt)}  ·  ${route?.let { describe(it, units, routeLengthCache) } ?: Format.coordinates(entry.at, 5)}",
+                            "${ago(entry.usedAt)}  ·  ${route?.let { describe(it, units, routeLengthCache) } ?: "\u2066${Format.coordinates(entry.at, 5)}\u2069"}",
                             { vm.openHistory(entry) }, Modifier.animateItem(), clickLabel = "Show on map", detailLines = 2,
                         ) {
                             PlainIconButton(
@@ -524,6 +530,7 @@ private fun LibraryFilterBar(
                 if (query.isEmpty()) {
                     Text(
                         placeholder,
+                        Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -548,14 +555,22 @@ private fun LibraryFilterBar(
     }
 }
 
+/** The detail of the place or route in use. Its dot says nothing to screen readers, so the words have to. */
+internal fun underWay(paused: Boolean, about: String) = "${if (paused) "Paused" else "Active"}  ·  $about"
+
+/** What a routine is doing already tells that it runs, but not that it is paused. */
+internal fun routineUnderWay(paused: Boolean, doing: String) = if (paused) underWay(true, doing) else doing
+
 @Composable
 private fun FilteredEmptyState(title: String, onClear: () -> Unit) {
-    EmptyState(
-        Icons.Rounded.SearchOff,
-        title,
-        "Try a different search or clear your filters.",
-        action = { SecondaryButton("Clear filters", onClear) },
-    )
+    Box(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+        EmptyState(
+            Icons.Rounded.SearchOff,
+            title,
+            "Try a different search or clear your filters.",
+            action = { SecondaryButton("Clear filters", onClear) },
+        )
+    }
 }
 
 @Composable

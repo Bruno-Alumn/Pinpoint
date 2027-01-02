@@ -28,13 +28,32 @@ class SharedLocationResolver(
             }
         }
 
-        // Scan every URL in shared prose so a non-map link ahead of the map link does not mask it.
-        var url = URL_TOKEN.findAll(input)
+        // Collect map-host URLs in prose, prioritizing dedicated map hosts/paths ahead of generic *.google.* links.
+        val candidates = URL_TOKEN.findAll(input)
             .map { it.value.trimEnd('.', ',', ')', '>', ';', ']', '"', '\'') }
-            .firstOrNull(::isMapHost)
+            .filter(::isMapHost)
             // Android refuses plain http, and all of these hosts answer to https.
-            ?.replaceFirst(PLAIN_HTTP, "https://")
-            ?: return null
+            .map { it.replaceFirst(PLAIN_HTTP, "https://") }
+            .distinct()
+            .sortedBy { if (isDedicatedMapUrl(it)) 0 else 1 }
+            .take(MAX_CANDIDATE_URLS)
+            .toList()
+        if (candidates.isEmpty()) return null
+
+        var lastError: IOException? = null
+        for (candidate in candidates) {
+            try {
+                resolveCandidate(candidate, input)?.let { return it }
+            } catch (e: IOException) {
+                lastError = e
+            }
+        }
+        lastError?.let { throw it }
+        return null
+    }
+
+    private suspend fun resolveCandidate(startUrl: String, input: String): ParsedLocation? {
+        var url = startUrl
         val visited = hashSetOf(url)
         unwrapConsentUrl(url)?.let { unwrapped ->
             url = unwrapped
@@ -85,12 +104,29 @@ class SharedLocationResolver(
 
     internal companion object {
         const val MAX_HOPS = 6
+        const val MAX_CANDIDATE_URLS = 4
         const val MAX_INPUT_CHARS = 8_192
         val GOOGLE = Regex("""(?:[a-z0-9-]+\.)*google\.[a-z]{2,3}(?:\.[a-z]{2})?""")
         val CONSENT_GOOGLE = Regex("""consent\.google\.[a-z]{2,3}(?:\.[a-z]{2})?""")
         val URL_TOKEN = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
         val PLAIN_HTTP = Regex("^http://", RegexOption.IGNORE_CASE)
         val GEO_URI = Regex("""geo:\S.*""", RegexOption.IGNORE_CASE)
+
+        internal fun isDedicatedMapUrl(url: String): Boolean {
+            val parsed = try {
+                URL(url.trim())
+            } catch (_: MalformedURLException) {
+                return false
+            }
+            val host = parsed.host.lowercase(Locale.ROOT)
+            val path = parsed.path.lowercase(Locale.ROOT)
+            return host == "goo.gl" || host.endsWith(".goo.gl") || host == "g.co" || host == "g.page" ||
+                host.startsWith("maps.") || host == "osm.org" ||
+                host == "openstreetmap.org" || host.endsWith(".openstreetmap.org") ||
+                host == "waze.com" || host.endsWith(".waze.com") ||
+                host == "share.here.com" || host == "wego.here.com" ||
+                path.startsWith("/maps")
+        }
 
         internal fun isMapHost(url: String): Boolean {
             val trimmed = url.trim()

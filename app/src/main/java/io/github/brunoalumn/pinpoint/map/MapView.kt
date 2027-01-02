@@ -882,11 +882,11 @@ private fun DrawScope.drawIntermediateEnd(
     text: TextMeasurer,
     scratch: MarkerScratch,
 ) {
-    val r = 11.dp.toPx()
+    val label = text.measure(number.toString(), scratch.intermediateStopStyle)
+    val r = maxOf(11.dp.toPx(), maxOf(label.size.width, label.size.height) / 2f + 4.dp.toPx())
     drawCircle(Color.Black.copy(alpha = 0.24f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
     drawCircle(Color.White, r, o)
     drawCircle(style.stopFill, r - 2.dp.toPx(), o)
-    val label = text.measure(number.toString(), scratch.intermediateStopStyle)
     drawText(label, topLeft = o - Offset(label.size.width / 2f, label.size.height / 2f))
 }
 
@@ -916,13 +916,6 @@ private fun DrawScope.drawStops(
         val o = state.toScreen(stop.latLng)
         if (o.x < -60 || o.y < -60 || o.x > size.width + 60 || o.y > size.height + 60) return@forEachIndexed
         val selected = i == markers.selectedStop
-        val r = (if (selected) 14.5.dp else 12.dp).toPx()
-        if (selected) {
-            drawCircle(style.selectedStopFill.copy(alpha = 0.26f), r + 5.dp.toPx(), o)
-        }
-        drawCircle(Color.Black.copy(alpha = 0.26f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
-        drawCircle(Color.White, r, o)
-        drawCircle(if (selected) style.selectedStopFill else style.stopFill, r - 2.25.dp.toPx(), o)
         val labelStyle = when {
             selected && i > 98 -> scratch.selectedStopCompactStyle
             selected -> scratch.selectedStopStyle
@@ -930,6 +923,13 @@ private fun DrawScope.drawStops(
             else -> scratch.stopStyle
         }
         val label = text.measure((i + 1).toString(), labelStyle)
+        val r = maxOf((if (selected) 14.5.dp else 12.dp).toPx(), maxOf(label.size.width, label.size.height) / 2f + 4.dp.toPx())
+        if (selected) {
+            drawCircle(style.selectedStopFill.copy(alpha = 0.26f), r + 5.dp.toPx(), o)
+        }
+        drawCircle(Color.Black.copy(alpha = 0.26f), r + 1.5.dp.toPx(), o + Offset(0f, 1.dp.toPx()))
+        drawCircle(Color.White, r, o)
+        drawCircle(if (selected) style.selectedStopFill else style.stopFill, r - 2.25.dp.toPx(), o)
         drawText(label, topLeft = o - Offset(label.size.width / 2f, label.size.height / 2f))
     }
 }
@@ -1067,11 +1067,11 @@ private fun DrawScope.drawFavoriteCluster(
     val o = Offset(item.x, item.y)
     val countText = if (item.places.size > 99) "99+" else item.places.size.toString()
     val measured = text.measure(countText, scratch.favoriteClusterStyle)
-    val h = 23.dp.toPx()
+    val h = maxOf(23.dp.toPx(), measured.size.height + 8.dp.toPx())
     val starR = 4.6.dp.toPx()
     val padX = 8.dp.toPx()
     val gap = 4.dp.toPx()
-    val w = (padX * 2 + starR * 2 + gap + measured.size.width).coerceAtLeast(36.dp.toPx())
+    val w = (padX * 2 + starR * 2 + gap + measured.size.width).coerceAtLeast(maxOf(36.dp.toPx(), h))
     val outerCorner = Offset(o.x - w / 2f, o.y - h / 2f)
     val outerSize = Size(w, h)
     val outerRadius = CornerRadius(h / 2f)

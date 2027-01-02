@@ -291,6 +291,10 @@ fun LiveBeaconDot(
     }
 }
 
+/** Whether the buttons of [LiveSessionBar] go below its text. The dock beside the map on a foldable still has room for one row. */
+internal fun shouldStackSessionBar(availableWidthDp: Float, fontScale: Float): Boolean =
+    fontScale >= 1.45f || availableWidthDp < 240f * fontScale.coerceAtLeast(1f)
+
 /**
  * First-class active mock session bar: Signal Orange while broadcasting, Amber while paused.
  * Tap the status area to recenter on the mock position.
@@ -316,34 +320,76 @@ fun LiveSessionBar(
         color = container,
         contentColor = ink,
     ) {
-        Row(
-            Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp).heightIn(min = 52.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            LiveBeaconDot(color = accent, active = !paused)
-            Column(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 44.dp)
-                    .padding(start = 10.dp, end = 4.dp)
-                    .clip(MaterialTheme.shapes.extraSmall)
-                    .clickable(onClickLabel = "Show mock position on map", onClick = onRecenter)
-                    .padding(vertical = 4.dp),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(title, style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = ink.copy(alpha = 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (shouldStackSessionBar(maxWidth.value, fontScale)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable(onClickLabel = "Show mock position on map", onClick = onRecenter)
+                            .padding(end = 8.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LiveBeaconDot(color = accent, active = !paused)
+                        Column(Modifier.weight(1f).padding(start = 10.dp), verticalArrangement = Arrangement.Center) {
+                            Text(title, style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = ink.copy(alpha = 0.82f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (onSkip != null) {
+                            PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", onSkip, tint = ink)
+                        }
+                        PlainIconButton(
+                            if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                            if (paused) "Resume" else "Pause",
+                            onTogglePause,
+                            tint = ink,
+                        )
+                        PlainIconButton(Icons.Rounded.Stop, "Stop", onStop, tint = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    LiveBeaconDot(color = accent, active = !paused)
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .padding(start = 10.dp, end = 4.dp)
+                            .clip(MaterialTheme.shapes.extraSmall)
+                            .clickable(onClickLabel = "Show mock position on map", onClick = onRecenter)
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(title, style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = ink.copy(alpha = 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (onSkip != null) {
+                        PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", onSkip, tint = ink)
+                    }
+                    PlainIconButton(
+                        if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        if (paused) "Resume" else "Pause",
+                        onTogglePause,
+                        tint = ink,
+                    )
+                    PlainIconButton(Icons.Rounded.Stop, "Stop", onStop, tint = MaterialTheme.colorScheme.error)
+                }
             }
-            if (onSkip != null) {
-                PlainIconButton(Icons.Rounded.SkipNext, "Go to next step", onSkip, tint = ink)
-            }
-            PlainIconButton(
-                if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
-                if (paused) "Resume" else "Pause",
-                onTogglePause,
-                tint = ink,
-            )
-            PlainIconButton(Icons.Rounded.Stop, "Stop", onStop, tint = MaterialTheme.colorScheme.error)
         }
     }
 }
@@ -810,14 +856,22 @@ fun AccentTextButton(text: String, onClick: () -> Unit, enabled: Boolean = true)
 
 /** An [AccentTextButton] ending a row. Its text, not its invisible padding, lines up with the row's edge. */
 @Composable
-fun RowAction(text: String, onClick: () -> Unit, enabled: Boolean = true) = TextButton(
-    onClick, Modifier.offset(x = 12.dp), enabled,
+fun RowAction(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    description: String? = null,
+) = TextButton(
+    onClick,
+    Modifier.offset(x = 12.dp).let { m -> if (description != null) m.semantics { contentDescription = description } else m },
+    enabled,
     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.secondary),
 ) {
     // As wide as the narrowest button, so that short words end at the edge too.
     Text(
         text,
-        Modifier.widthIn(min = ButtonDefaults.MinWidth - 24.dp),
+        Modifier.widthIn(min = ButtonDefaults.MinWidth - 24.dp)
+            .then(if (description != null) Modifier.clearAndSetSemantics {} else Modifier),
         textAlign = TextAlign.End,
         style = MaterialTheme.typography.labelLarge,
     )
@@ -1160,6 +1214,7 @@ fun ListRow(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel: String? = null,
     detailLines: Int = 1,
+    titleLtr: Boolean = false,
     detailLtr: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
@@ -1177,7 +1232,12 @@ fun ListRow(
         ) { Icon(icon, null, Modifier.size(20.dp), tint = tint) }
         val titleMaxLines = if (LocalDensity.current.fontScale >= 1.35f) 2 else 1
         Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = if (titleLtr) MaterialTheme.typography.bodyLarge.tabularLtr else MaterialTheme.typography.bodyLarge,
+                maxLines = titleMaxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
             if (!detail.isNullOrEmpty()) {
                 Text(
                     detail,

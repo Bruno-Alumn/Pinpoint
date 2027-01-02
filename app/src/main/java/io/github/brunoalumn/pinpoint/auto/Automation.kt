@@ -55,6 +55,7 @@ class Automation(private val app: PinpointApp) : Stage {
     override val zone: ZoneId get() = ZoneId.systemDefault()
     override val is24Hour: Boolean get() = DateFormat.is24HourFormat(app)
     override fun now(): Long = System.currentTimeMillis()
+    override fun elapsed(): Long = SystemClock.elapsedRealtime()
     override fun teleport(place: Place, linger: Boolean) = app.controller.teleport(place.name, place.at, linger, byRoutine = true)
     override fun play(route: SavedRoute, listed: Boolean, along: RouteProgress?) =
         app.controller.playRoute(route, byRoutine = true, listed = listed, along = along)
@@ -122,7 +123,7 @@ class Automation(private val app: PinpointApp) : Stage {
     fun startDue(time: Long) = starts.onAlarm(time)
 
     /** Keeps the phone awake long enough to get going. Safe across overlapping broadcasts. */
-    fun stayAwake(timeoutMs: Long = 30_000) {
+    override fun stayAwake(timeoutMs: Long) {
         synchronized(wakeLock) {
             val acquireMs = wakeLockGate.acquire(SystemClock.elapsedRealtime(), timeoutMs)
             wakeLock.acquire(acquireMs)
@@ -130,7 +131,7 @@ class Automation(private val app: PinpointApp) : Stage {
     }
 
     /** Releases the short handoff wake lock once all active overlapping holders finish. */
-    fun releaseWakeLock() {
+    override fun releaseWakeLock() {
         synchronized(wakeLock) {
             if (wakeLockGate.release() && wakeLock.isHeld) {
                 try {

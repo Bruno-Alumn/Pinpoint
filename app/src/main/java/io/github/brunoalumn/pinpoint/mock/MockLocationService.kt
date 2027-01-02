@@ -79,13 +79,15 @@ class MockLocationService : Service() {
     private var loop: Job? = null
     private val loopGen = AtomicLong(0L)
 
-    // Written by the lookup, read by the clock.
-    @Volatile private var ground: Ground? = null
-    @Volatile private var altitudeAt: LatLng? = null
+    // Protected by [altitudeLock] across the clock (Dispatchers.Default) and IO lookup coroutines.
+    private val altitudeLock = Any()
+    private var ground: Ground? = null
+    private var altitudeAt: LatLng? = null
     private var altitude: Double? = null
-    @Volatile private var altitudeLookup: Job? = null
-    @Volatile private var altitudeLookupAt: LatLng? = null
-    private val altitudeGen = AtomicLong(0L)
+    private var altitudeLookup: Job? = null
+    private var altitudeLookupAt: LatLng? = null
+    private var altitudeLookupNeedsTerrain = false
+    private var altitudeGen = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -376,64 +378,119 @@ class MockLocationService : Service() {
     /** A route's own elevation wins, then the terrain. Null until the first lookup is back. */
     private fun altitude(fix: MockFix, auto: Boolean, manual: Double, dt: Double): AltitudeSample? {
         if (!auto) {
-            if (altitudeLookup?.isActive == true || ground != null || altitudeAt != null || altitudeLookupAt != null) {
-                altitudeGen.incrementAndGet()
-                altitudeLookup?.cancel()
-                altitudeLookup = null
-                altitudeLookupAt = null
-                ground = null
-                altitude = null
-                altitudeAt = null
+            val toCancel = synchronized(altitudeLock) {
+                if (altitudeLookup?.isActive == true || ground != null || altitudeAt != null || altitudeLookupAt != null) {
+                    altitudeGen++
+                    val prev = altitudeLookup
+                    altitudeLookup = null
+                    altitudeLookupAt = null
+                    altitudeLookupNeedsTerrain = false
+                    ground = null
+                    altitudeAt = null
+                    prev
+                } else {
+                    null
+                }
             }
+            toCancel?.cancel()
+            altitude = null
             return AltitudeSample(manual, mslM = null)
         }
-        val looked = altitudeAt
-        val staleCache = isStaleAltitudeCache(looked, fix.position)
-        // Only clear cached altitude on a true teleport (>50 km); continuous driving refreshes geoid seamlessly without 3D dropouts.
-        if (staleCache) {
-            altitudeGen.incrementAndGet()
-            altitudeAt = null
-            ground = null
-            altitude = null
-        }
-        if (altitudeLookup?.isActive == true && shouldCancelAltitudeLookup(altitudeLookupAt, fix.position)) {
-            altitudeGen.incrementAndGet()
-            altitudeLookup?.cancel()
-            altitudeLookup = null
-            altitudeLookupAt = null
-        }
-        val effectiveLooked = if (staleCache) null else looked
-        val refreshGeoid = needsGeoidRefresh(effectiveLooked, fix.position)
         val needTerrain = fix.elevation == null
-        val needsLookup = shouldLookupAltitude(
-            looked = effectiveLooked,
-            position = fix.position,
-            hasGround = ground?.covers(needTerrain) == true,
-            needTerrain = needTerrain,
-            jumped = refreshGeoid,
-        )
-        if (altitudeLookup?.isActive != true && needsLookup) {
-            val gen = altitudeGen.get()
+        var toCancel: Job? = null
+        var launchGen = 0L
+        var launchRefreshGeoid = false
+        var fallbackGeoidOffset = 0.0
+        var shouldLaunch = false
+        var staleCache = false
+        val here: Ground?
+        synchronized(altitudeLock) {
+            val looked = altitudeAt
+            staleCache = isStaleAltitudeCache(looked, fix.position)
+            // Only clear cached altitude on a true teleport (>50 km); continuous driving refreshes geoid seamlessly without 3D dropouts.
+            if (staleCache) {
+                altitudeGen++
+                altitudeAt = null
+                ground = null
+            }
+            val currentGround = ground
+            if (altitudeLookup?.isActive == true && shouldCancelAltitudeLookup(
+                    lookupAt = altitudeLookupAt,
+                    position = fix.position,
+                    lookupNeedsTerrain = altitudeLookupNeedsTerrain,
+                    needTerrain = needTerrain,
+                    hasGround = currentGround != null,
+                )
+            ) {
+                altitudeGen++
+                toCancel = altitudeLookup
+                altitudeLookup = null
+                altitudeLookupAt = null
+                altitudeLookupNeedsTerrain = false
+            }
+            val effectiveLooked = if (staleCache) null else looked
+            val refreshGeoid = needsGeoidRefresh(effectiveLooked, fix.position)
+            val needsLookup = shouldLookupAltitude(
+                looked = effectiveLooked,
+                position = fix.position,
+                hasGround = currentGround?.covers(needTerrain) == true,
+                needTerrain = needTerrain,
+                jumped = refreshGeoid,
+            )
+            if (altitudeLookup?.isActive != true && needsLookup) {
+                launchGen = altitudeGen
+                launchRefreshGeoid = refreshGeoid
+                fallbackGeoidOffset = currentGround?.geoidOffset ?: 0.0
+                altitudeLookupAt = fix.position
+                altitudeLookupNeedsTerrain = needTerrain
+                shouldLaunch = true
+            }
+            here = currentGround
+        }
+        if (staleCache) altitude = null
+        toCancel?.cancel()
+        if (shouldLaunch) {
             val target = fix.position
-            altitudeLookupAt = target
-            altitudeLookup = scope.launch(Dispatchers.IO) {
-                val offset = if (refreshGeoid) app.elevation.geoidOffset(target) else ground?.geoidOffset ?: 0.0
+            val job = scope.launch(Dispatchers.IO) {
+                val offset = if (launchRefreshGeoid) app.elevation.geoidOffset(target) else fallbackGeoidOffset
                 val found = if (needTerrain) app.elevation.at(target) else null
-                if (altitudeGen.get() != gen) return@launch
-                if (!needTerrain || found != null) {
-                    ground = Ground(found, offset)
-                    altitudeAt = target
-                    altitudeLookupAt = null
+                val wake = synchronized(altitudeLock) {
+                    if (altitudeGen != launchGen) return@launch
+                    if (!needTerrain || found != null) {
+                        ground = Ground(found, offset)
+                        altitudeAt = target
+                        altitudeLookupAt = null
+                        altitudeLookupNeedsTerrain = false
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (wake) {
                     session.wake.trySend(Unit)
                 } else {
                     // Offline: keep altitudeAt unset so coming back online fetches real ground height,
                     // while keeping altitudeLookupAt intact so the 30 s backoff is not self-cancelled on the next tick.
                     delay(OFFLINE_ALTITUDE_BACKOFF_MS)
-                    if (altitudeGen.get() == gen) altitudeLookupAt = null
+                    synchronized(altitudeLock) {
+                        if (altitudeGen == launchGen) {
+                            altitudeLookupAt = null
+                            altitudeLookupNeedsTerrain = false
+                        }
+                    }
                 }
             }
+            val cancelNew = synchronized(altitudeLock) {
+                if (altitudeGen == launchGen && !destroyed) {
+                    altitudeLookup = job
+                    false
+                } else {
+                    true
+                }
+            }
+            if (cancelNew) job.cancel()
         }
-        val here = ground ?: return null
+        if (here == null) return null
         // Past the end of a route with elevation of its own, the last height holds until the terrain is known.
         val next = when (val height = fix.elevation ?: here.height) {
             null -> altitude
@@ -499,8 +556,12 @@ class MockLocationService : Service() {
             destroyed = true
         }
         scope.cancel()
-        altitudeLookup = null
-        altitudeLookupAt = null
+        synchronized(altitudeLock) {
+            altitudeGen++
+            altitudeLookup = null
+            altitudeLookupAt = null
+            altitudeLookupNeedsTerrain = false
+        }
         overlay.hide()
         providers.close()
         try {
@@ -701,8 +762,16 @@ class MockLocationService : Service() {
         internal fun isStaleAltitudeCache(looked: LatLng?, position: LatLng): Boolean =
             looked != null && Geo.distance(looked, position) > TELEPORT_RESET_M
 
-        internal fun shouldCancelAltitudeLookup(lookupAt: LatLng?, position: LatLng): Boolean =
-            lookupAt == null || Geo.distance(lookupAt, position) > TELEPORT_RESET_M
+        internal fun shouldCancelAltitudeLookup(
+            lookupAt: LatLng?,
+            position: LatLng,
+            lookupNeedsTerrain: Boolean = false,
+            needTerrain: Boolean = true,
+            hasGround: Boolean = false,
+        ): Boolean =
+            lookupAt == null ||
+                Geo.distance(lookupAt, position) > TELEPORT_RESET_M ||
+                (lookupNeedsTerrain && !needTerrain && !hasGround)
 
         internal fun needsGeoidRefresh(looked: LatLng?, position: LatLng): Boolean =
             looked == null || Geo.distance(looked, position) > GEOID_REFRESH_M

@@ -573,6 +573,7 @@ class MainViewModel(
     private var replanJob: Job? = null
     private var elevationJob: Job? = null
     private var elevationGen = 0
+    private var elevationTargetPath: List<RoutePoint>? = null
     private var searchJob: Job? = null
     private var searchGen = 0
     private var nameJob: Job? = null
@@ -1367,11 +1368,17 @@ class MainViewModel(
         wayless = null
         planJob?.cancel()
         planning = false
+        elevationGen++
+        elevationJob?.cancel()
+        elevationTargetPath = null
+        loadingElevation = false
+        elevationFailed = false
         selectedStop = null
         cancelScrub()
         draft = cleared
         persistSavedState()
         if (lacksWay(cleared)) replan()
+        else if (routeProfileOpen && profileMetric == ProfileMetric.ELEVATION) fetchElevationIfNeeded()
         if (!newer.isEmpty) say("Earlier route is back", "Undo") { bringBack(newer) }
     }
 
@@ -1473,9 +1480,10 @@ class MainViewModel(
             elevationFailed = false
             return
         }
-        if (loadingElevation && !force) return
+        if (loadingElevation && !force && elevationTargetPath === targetPath) return
         val gen = ++elevationGen
         elevationJob?.cancel()
+        elevationTargetPath = targetPath
         loadingElevation = true
         elevationFailed = false
         elevationJob = viewModelScope.launch {
@@ -1484,15 +1492,19 @@ class MainViewModel(
                 if (elevationGen != gen) return@launch
                 if (enriched == null) {
                     elevationFailed = true
-                } else if (activePath != null) {
-                    if (session.state.value.route?.route?.path === activePath) {
-                        activeRouteElevation = activePath to enriched
+                } else {
+                    if (session.state.value.route?.route?.path === targetPath) {
+                        activeRouteElevation = targetPath to enriched
                     }
-                } else if (!routeActive && draft.path === targetPath) {
-                    draft = draft.copy(path = enriched)
+                    if (!routeActive && draft.path === targetPath) {
+                        draft = draft.copy(path = enriched)
+                    }
                 }
             } finally {
-                if (elevationGen == gen) loadingElevation = false
+                if (elevationGen == gen) {
+                    loadingElevation = false
+                    elevationTargetPath = null
+                }
             }
         }
     }
@@ -2199,15 +2211,17 @@ class MainViewModel(
                 removal?.join()
                 graph.cacheOpMutex.withLock {
                     val statsGen = ++cacheStatsGen
-                    val stats = withContext(Dispatchers.IO) {
-                        graph.tileCache.setMaxBytes(bytes)
-                        graph.tileCache.stats()
-                    }
-                    if (cacheStatsGen == statsGen) cacheStats = stats
+                    val currentStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
                     // The areas saved on this phone need more than the backup allows.
-                    if (stats.savedBytes > bytes && currentSettings.mapCacheLimitMb < previousCacheLimitMb) {
+                    if (currentStats.savedBytes > bytes && currentSettings.mapCacheLimitMb < previousCacheLimitMb) {
                         updateSettings { it.copy(mapCacheLimitMb = previousCacheLimitMb) }
-                        withContext(Dispatchers.IO) { graph.tileCache.setMaxBytes(OfflineMapCache.limitBytes(previousCacheLimitMb)) }
+                        if (cacheStatsGen == statsGen) cacheStats = currentStats
+                    } else {
+                        val stats = withContext(Dispatchers.IO) {
+                            graph.tileCache.setMaxBytes(bytes)
+                            graph.tileCache.stats()
+                        }
+                        if (cacheStatsGen == statsGen) cacheStats = stats
                     }
                 }
             }
@@ -2418,7 +2432,7 @@ class MainViewModel(
                     updatedStats = withContext(Dispatchers.IO) { graph.tileCache.stats() }
                 }
                 if (offlineGen != gen) return@launch
-                tiles.onDiskUpdated()
+                tiles.onDiskUpdated(evictMemory = of != null)
                 updatedStats?.let { if (cacheStatsGen == statsGen) cacheStats = it }
                 noticeText?.let { say(it) }
             } catch (e: CancellationException) {

@@ -496,7 +496,7 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
                     else -> "Tap to add another stop"
                 },
                 style = MaterialTheme.typography.titleMedium.tabular,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
@@ -585,11 +585,11 @@ internal fun RouteEditorPanel(vm: MainViewModel, session: DockSessionState, sett
 
     if (draft.isEmpty) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            PrimaryButton("Directions", Icons.Rounded.Directions, vm::openDirections, Modifier.weight(1f))
+            PrimaryButton("Directions", Icons.Rounded.Directions, vm::openDirections, Modifier.weight(1f), maxLines = 2)
             TonalIconButton(Icons.Rounded.FileOpen, "Import route", { open.launch(arrayOf("*/*")) })
         }
     } else if (allowed) {
-        PrimaryButton("Start route", Icons.Rounded.PlayArrow, vm::playDraft, Modifier.fillMaxWidth(), enabled = draft.playable && !vm.planning)
+        PrimaryButton("Start route", Icons.Rounded.PlayArrow, vm::playDraft, Modifier.fillMaxWidth(), enabled = draft.playable && !vm.planning, maxLines = 2)
     } else {
         SetupCard(vm.access, context)
     }
@@ -648,6 +648,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
         Format.arrivalTime(shownEta, nowMillis, is24Hour)
     } else null
 
+    val fontScale = LocalDensity.current.fontScale
     Column(Modifier.padding(start = 4.dp, end = 4.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LiveBeaconDot(
@@ -660,7 +661,7 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                 r.route.name,
                 Modifier.weight(1f).padding(start = 8.dp),
                 style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
+                maxLines = if (fontScale >= 1.35f) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
             PlainIconButton(Icons.Rounded.Place, "Browse map", vm::browseMap)
@@ -685,7 +686,6 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
                 etaClock?.let { "ETA $it" },
             ).joinToString("  ·  ")
         }
-        val fontScale = LocalDensity.current.fontScale
         BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 2.dp)) {
             if (fontScale >= 1.35f || maxWidth < 300.dp) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {

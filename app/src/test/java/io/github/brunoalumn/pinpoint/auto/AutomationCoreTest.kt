@@ -910,4 +910,84 @@ class AutomationCoreTest {
         assertEquals(io.github.brunoalumn.pinpoint.mock.RunState.RUNNING, baseStage.session.state.value.run)
         runner.cancel()
     }
+
+    @Test fun `duration stays preserve elapsed time across backward wall-clock jumps`() = runTest {
+        val baseStage = FakeStage(this)
+        var wallShiftMs = 0L
+        val jumpingStage = object : Stage by baseStage {
+            override fun now(): Long = baseStage.now() + wallShiftMs
+            override fun elapsed(): Long = currentTime
+        }
+        val runner = RoutineRunner(jumpingStage, backgroundScope)
+        val routine = Routine(
+            id = "clock-jump-stay",
+            name = "Shift",
+            steps = listOf(
+                Step(home, minutes = 10, linger = false),
+                Step(work, by = Travel.TELEPORT, linger = false),
+            ),
+        )
+        runner.start(routine)
+        advanceTimeBy(4 * 60_000L)
+        runCurrent()
+        assertEquals(0, runner.status.value?.step)
+        val initialUntil = requireNotNull(baseStage.run?.until)
+
+        // 15-minute backward jump must adjust target backward rather than stretching the 10m stay to 25m.
+        wallShiftMs = -15 * 60_000L
+        runner.wake()
+        advanceTimeBy(2 * 60_000L)
+        runCurrent()
+        assertEquals(0, runner.status.value?.step)
+        assertTrue("target should shift backward after 15m wall-clock step", requireNotNull(baseStage.run?.until) < initialUntil)
+
+        // 1-hour backward jump after 6m elapsed must keep only 4m left instead of resetting to 10m.
+        wallShiftMs = -75 * 60_000L
+        runner.wake()
+        advanceTimeBy(3 * 60_000L)
+        runCurrent()
+        assertEquals(0, runner.status.value?.step)
+
+        // Crossing 10m total monotonic elapsed time finishes cleanly at Work.
+        advanceTimeBy(2 * 60_000L)
+        runCurrent()
+        assertNull("STAY routine finishes upon arriving at final step Work", runner.status.value)
+        assertEquals("Work", baseStage.session.state.value.name)
+    }
+
+    @Test fun `routine runner holds wake lock while planning a departure and releases it on cancel`() = runTest {
+        val baseStage = FakeStage(this)
+        var acquires = 0
+        var releases = 0
+        var heldDuringDirections = false
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<List<Suggestion>>()
+        val wakeStage = object : Stage by baseStage {
+            override fun stayAwake(timeoutMs: Long) {
+                acquires++
+            }
+            override fun releaseWakeLock() {
+                releases++
+            }
+            override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> {
+                heldDuringDirections = acquires > releases
+                started.complete(Unit)
+                return gate.await()
+            }
+        }
+        val runner = RoutineRunner(wakeStage, backgroundScope)
+        baseStage.session.teleport("Home", home.at)
+
+        // Synthetic id="" triggers immediate walk planning on step 0.
+        runner.start(Routine(id = "", name = "Walk", steps = listOf(Step(work, by = Travel.WALK, linger = false))))
+        runCurrent()
+        assertTrue("planning should have entered directions", started.isCompleted)
+        assertTrue("CPU wake lock must be held during directions lookup", heldDuringDirections)
+        assertTrue(acquires > releases)
+
+        // Cancelling mid-lookup releases the wake lock cleanly.
+        runner.cancel()
+        runCurrent()
+        assertEquals("wake lock must be released on cancel", acquires, releases)
+    }
 }

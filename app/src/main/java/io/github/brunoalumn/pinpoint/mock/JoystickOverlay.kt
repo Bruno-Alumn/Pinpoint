@@ -1,5 +1,6 @@
 package io.github.brunoalumn.pinpoint.mock
 
+import android.annotation.SuppressLint
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.res.Configuration
@@ -38,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -77,6 +79,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.RequestDisallowInterceptTouchEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.pointerInteropFilter
 import androidx.compose.ui.platform.ComposeView
@@ -90,7 +93,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -173,6 +178,7 @@ class JoystickOverlay(
     private var draggedWhileExpanded = false
     private var systemDark by mutableStateOf(isNightMode(context.resources.configuration))
     private var maxHeightDp by mutableIntStateOf(520)
+    @SuppressLint("RtlHardcoded")
     private val params = WindowManager.LayoutParams(
         WindowManager.LayoutParams.WRAP_CONTENT,
         WindowManager.LayoutParams.WRAP_CONTENT,
@@ -180,7 +186,8 @@ class JoystickOverlay(
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
         PixelFormat.TRANSLUCENT,
     ).apply {
-        gravity = Gravity.TOP or Gravity.START
+        // Physical LEFT matches MotionEvent.rawX and WindowMetrics.bounds in both LTR and RTL locales.
+        gravity = Gravity.TOP or Gravity.LEFT
         title = "Pinpoint joystick"
         if (Build.VERSION.SDK_INT >= 28) {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
@@ -383,9 +390,12 @@ class JoystickOverlay(
     private fun Modifier.dragWindow(onTap: () -> Unit = {}): Modifier {
         val drag = remember { WindowDrag() }
         val currentOnTap by rememberUpdatedState(onTap)
-        return pointerInteropFilter { e ->
+        // The panel scrolls when it is taller than the screen, and would take over every drag up or down.
+        val keepFromScrolling = remember { RequestDisallowInterceptTouchEvent() }
+        return pointerInteropFilter(keepFromScrolling) { e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    keepFromScrolling(true)
                     drag.start(e, params)
                     true
                 }
@@ -631,14 +641,18 @@ class JoystickOverlay(
                             Text(
                                 activePreset?.label ?: "Custom",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = if (activePreset != null) accent else colors.onSurfaceVariant,
+                                color = if (activePreset != null) extra.inkFor(accent, colors) else colors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                Format.speedFine(kmh, units),
+                                // A word joiner, so that a line never ends inside "km/h".
+                                Format.speedFine(kmh, units).replace("/", "/\u2060"),
                                 color = colors.onSurface,
-                                maxLines = 1,
+                                // With large text the unit moves to a second line instead of being cut off.
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp).tabular,
                             )
                         }
@@ -650,24 +664,34 @@ class JoystickOverlay(
                         )
                     }
                     val cruise = state.cruise
+                    val cruiseFill = when {
+                        cruise && paused -> extra.pausedContainer
+                        cruise -> extra.simulatedContainer
+                        else -> colors.surfaceContainerHigh
+                    }
+                    val cruiseInk = when {
+                        cruise && paused -> extra.onPausedContainer
+                        cruise -> extra.onSimulatedContainer
+                        else -> colors.onSurface
+                    }
                     Box(
                         Modifier
-                            .size(40.dp)
+                            .size(44.dp)
                             .clip(MaterialTheme.shapes.small)
-                            .background(if (cruise) accent else colors.surfaceContainerHigh)
+                            .background(cruiseFill)
                             .border(1.dp, if (cruise) accent else colors.outlineVariant, MaterialTheme.shapes.small)
-                            .clickable(role = Role.Switch) {
+                            .toggleable(value = cruise, role = Role.Switch) { next ->
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                session.setCruise(!cruise)
+                                session.setCruise(next)
                             }
-                            .semantics { contentDescription = if (cruise) "Cruise lock, on" else "Cruise lock, off" },
+                            .semantics { contentDescription = "Cruise lock" },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             if (cruise) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
                             null,
                             Modifier.size(19.dp),
-                            tint = if (cruise) Color.White else colors.onSurface,
+                            tint = cruiseInk,
                         )
                     }
                 }
@@ -675,8 +699,8 @@ class JoystickOverlay(
                     value = JoystickSpeedPresets.toSlider(kmh),
                     onChange = { setSpeed(JoystickSpeedPresets.fromSlider(it, units)) },
                     label = "Speed",
-                    valueText = Format.speed(kmh, units),
-                    modifier = Modifier.height(34.dp).padding(horizontal = 4.dp),
+                    valueText = Format.speedFine(kmh, units),
+                    modifier = Modifier.padding(horizontal = 4.dp),
                     accentColor = accent,
                 )
                 PresetGrid(
@@ -708,8 +732,7 @@ class JoystickOverlay(
         val tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.32f)
         Box(
             Modifier
-                .width(34.dp)
-                .height(40.dp)
+                .size(44.dp)
                 .semantics {
                     contentDescription = label
                     role = Role.Button
@@ -819,7 +842,7 @@ class JoystickOverlay(
         val fullSpeed = Format.speedFine(preset.kmh, units)
 
         val chipModifier = modifier
-            .heightIn(min = if (compact) 38.dp else 34.dp)
+            .heightIn(min = 44.dp)
             .clip(shape)
             .background(fill)
             .border(1.dp, stroke, shape)
@@ -882,7 +905,7 @@ class JoystickOverlay(
 
     @Composable
     private fun SmallButton(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
-        Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(44.dp).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Icon(icon, label, Modifier.size(19.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
 
@@ -906,11 +929,18 @@ class JoystickOverlay(
         DisposableEffect(Unit) {
             onDispose { session.stick(0.0, 0.0, held = false) }
         }
+        val stickState = when {
+            state.run == RunState.PAUSED -> "Paused"
+            state.cruise -> "Cruising"
+            moving -> "Moving"
+            else -> "Stopped"
+        }
         Box(
             modifier
                 .size(STICK_DP.dp)
                 .semantics {
                     contentDescription = "Joystick"
+                    stateDescription = stickState
                     fun go(label: String, x: Double, y: Double) = CustomAccessibilityAction(label) {
                         session.stick(x, y, held = true)
                         true
@@ -1013,7 +1043,8 @@ class JoystickOverlay(
     )
 
     internal companion object {
-        const val WIDTH_DP = 204
+        /** Leaves room for "10.5 km/h" between the two step buttons. */
+        const val WIDTH_DP = 220
         const val WIDE_WIDTH_DP = 244
         const val STICK_DP = 124
         const val KNOB_DP = 50

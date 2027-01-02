@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -351,7 +352,12 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
 @Composable
 private fun UpdateRow(vm: MainViewModel) {
     val updates = vm.updates
-    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+    val announce = updates.state !is UpdateState.Downloading
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+    ) {
         when (val state = updates.state) {
             UpdateState.Idle -> TextRow("App updates", "Signed releases from GitHub", stackTrailing = true) {
                 RowAction("Check", { updates.check() })
@@ -416,17 +422,18 @@ private fun TextRow(
     detail: String?,
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    clickLabel: String? = null,
     stackTrailing: Boolean = false,
     trailing: @Composable () -> Unit = {},
 ) {
     val fontScale = LocalDensity.current.fontScale
     val base = modifier
         .fillMaxWidth()
-        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick) else Modifier)
         .heightIn(min = 64.dp)
         .padding(horizontal = 16.dp, vertical = 10.dp)
     if (stackTrailing) {
-        BoxWithConstraints(base) {
+        BoxWithConstraints(base, contentAlignment = Alignment.CenterStart) {
             if (fontScale >= 1.45f || maxWidth < 300.dp) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
@@ -475,6 +482,7 @@ private fun ActionTextRow(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 64.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         if (fontScale >= 1.45f || maxWidth < 300.dp) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -500,13 +508,14 @@ private fun ActionTextRow(
 }
 
 @Composable
-private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () -> Unit) = TextRow(title, detail, onClick = onClick) {
-    if (ok) {
-        Icon(Icons.Rounded.CheckCircle, "Ready", Modifier.size(22.dp), tint = MaterialTheme.extra.live)
-    } else {
-        Text("Set up", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () -> Unit) =
+    TextRow(title, detail, onClick = onClick, stackTrailing = !ok) {
+        if (ok) {
+            Icon(Icons.Rounded.CheckCircle, "Ready", Modifier.size(22.dp), tint = MaterialTheme.extra.live)
+        } else {
+            Text("Set up", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+        }
     }
-}
 
 private class SetupItem(val title: String, val detail: String, val ok: Boolean, val open: () -> Unit)
 
@@ -527,8 +536,9 @@ private fun ColumnScope.SetupRows(complete: Boolean, items: List<SetupItem>) {
         // Once open, the rows below say the same.
         detail = ready.takeIf { !expanded }
             ?.mapIndexed { i, it -> if (i == 0) it.title else it.title.replaceFirstChar(Char::lowercase) }?.joinToString(", "),
-        onClick = { expanded = !expanded },
         modifier = Modifier.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+        onClick = { expanded = !expanded },
+        clickLabel = if (expanded) "Hide ready items" else "Show ready items",
     ) {
         Icon(
             Icons.Rounded.ExpandMore,
@@ -551,7 +561,10 @@ private fun ColumnScope.SetupRows(complete: Boolean, items: List<SetupItem>) {
 private fun SliderRow(title: String, value: Float, range: ClosedFloatingPointRange<Float>, show: (Float) -> String, onChange: (Float) -> Unit) {
     var live by remember(value) { mutableFloatStateOf(value) }
     Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)) {
-        Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+        Row(
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
             Text(show(live), style = MaterialTheme.typography.titleSmall.tabular)
         }
@@ -584,8 +597,11 @@ private fun <T> ChoiceRow(
 private fun AltitudeField(meters: Double, units: Units, onChange: (Double) -> Unit) {
     val focus = LocalFocusManager.current
     val imperial = units == Units.IMPERIAL
-    var text by remember(units) {
-        mutableStateOf((if (imperial) meters * FEET_PER_M else meters).roundToInt().toString())
+    val formatted = (if (imperial) meters * FEET_PER_M else meters).roundToInt().toString()
+    var text by rememberSaveable(units) { mutableStateOf(formatted) }
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(formatted, focused) {
+        if (!focused && text != formatted) text = formatted
     }
     val parsedMeters = text.trim().replace(',', '.').toDoubleOrNull()
         ?.let { if (imperial) it / FEET_PER_M else it }
@@ -604,7 +620,11 @@ private fun AltitudeField(meters: Double, units: Units, onChange: (Double) -> Un
                 ?.let(onChange)
         },
         label = "Altitude ($unitSuffix)",
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 14.dp)
+            .onFocusChanged { focused = it.isFocused },
         isError = parsedMeters == null,
         supportingText = if (parsedMeters == null) "From $minDisplay to $maxDisplay $unitSuffix" else null,
         textStyle = MaterialTheme.typography.bodyLarge.tabularLtr,

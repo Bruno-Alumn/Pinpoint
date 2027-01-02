@@ -134,4 +134,11 @@ class FormatTest {
         assertEquals("01:15 +1d", Format.clockTime(nextDay, base, is24Hour = true, zone = ZoneOffset.UTC, locale = Locale.US))
         assertEquals("1:15 AM +1d", Format.clockTime(nextDay, base, is24Hour = false, zone = ZoneOffset.UTC, locale = Locale.US))
     }
+
+    @Test fun `library rows say in words when what they show is paused`() {
+        assertEquals("Active  ·  2 km", underWay(paused = false, "2 km"))
+        assertEquals("Paused  ·  2 km", underWay(paused = true, "2 km"))
+        assertEquals("At Home until 17:00", routineUnderWay(paused = false, "At Home until 17:00"))
+        assertEquals("Paused  ·  At Home until 17:00", routineUnderWay(paused = true, "At Home until 17:00"))
+    }
 }

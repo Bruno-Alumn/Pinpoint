@@ -115,8 +115,13 @@ class PinpointApp : Application() {
         }
         scope.launch(Dispatchers.IO) {
             // tileCache already initializes with the current limit; only react to subsequent changes so cold start stays lazy.
-            store.prefs.map { it.settings.mapCacheLimitMb }.distinctUntilChanged().drop(1).collect { limitMb ->
-                tileCache.setMaxBytes(OfflineMapCache.limitBytes(limitMb))
+            store.prefs.map { it.settings.mapCacheLimitMb }.distinctUntilChanged().drop(1).collect {
+                cacheOpMutex.withLock {
+                    val bytes = OfflineMapCache.limitBytes(store.prefs.value.settings.mapCacheLimitMb)
+                    if (bytes >= tileCache.maxBytes || tileCache.stats().savedBytes <= bytes) {
+                        tileCache.setMaxBytes(bytes)
+                    }
+                }
             }
         }
         scope.launch(Dispatchers.IO) {

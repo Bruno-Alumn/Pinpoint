@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -224,7 +225,7 @@ private fun OfflineProgressCard(progress: OfflineDownloadProgress, onCancel: () 
             Spacer(Modifier.height(10.dp))
             LinearProgressIndicator(
                 progress = { progress.fraction },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+                modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).clearAndSetSemantics {},
                 color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 strokeCap = StrokeCap.Round,
@@ -408,7 +409,7 @@ fun StorageAndOfflineContent(
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
             progress = { fraction },
-            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
+            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).clearAndSetSemantics {},
             color = if (fraction >= 0.9f) MaterialTheme.extra.paused else MaterialTheme.colorScheme.primary,
             trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             strokeCap = StrokeCap.Round,
@@ -426,21 +427,44 @@ fun StorageAndOfflineContent(
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             }
             val bucketBytes = bucket.bytesIn(stats)
-            Row(
+            val clearEnabled = bucketBytes > stats.savedBytesFor(bucket.prefixes)
+            val clearDesc = "Clear ${bucket.label} cache"
+            BoxWithConstraints(
                 Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
-                    Text(bucket.label, style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "${Format.bytes(bucketBytes)} · ${bucket.detail}",
-                        style = MaterialTheme.typography.bodySmall.tabular,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                val stack = fontScale >= 1.45f || maxWidth < 300.dp
+                if (stack) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                            Text(bucket.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${Format.bytes(bucketBytes)} · ${bucket.detail}",
+                                style = MaterialTheme.typography.bodySmall.tabular,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            RowAction("Clear", { onClearBucket(bucket) }, enabled = clearEnabled, description = clearDesc)
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
+                            Text(bucket.label, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                "${Format.bytes(bucketBytes)} · ${bucket.detail}",
+                                style = MaterialTheme.typography.bodySmall.tabular,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        RowAction("Clear", { onClearBucket(bucket) }, enabled = clearEnabled, description = clearDesc)
+                    }
                 }
-                RowAction("Clear", { onClearBucket(bucket) }, enabled = bucketBytes > stats.savedBytesFor(bucket.prefixes))
             }
         }
     }
@@ -471,6 +495,7 @@ fun StorageAndOfflineContent(
             .clickable(role = Role.Button, onClick = vm::openOfflineDownload)
             .heightIn(min = 64.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart,
     ) {
         val stack = fontScale >= 1.45f || maxWidth < 300.dp
         val detailText = if (regions.isEmpty()) "Save the current view for offline use"

@@ -597,24 +597,45 @@ private fun Stay(step: Step, onChange: ((Step) -> Step) -> Unit) {
             maxLines = 2,
         )
     } else {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp).semantics(mergeDescendants = true) {},
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                "Duration",
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                Format.duration(step.minutes * 60.0),
-                style = MaterialTheme.typography.titleSmall.tabular,
-                textAlign = TextAlign.End,
-            )
+        val fontScale = LocalDensity.current.fontScale
+        val durationText = Format.duration(step.minutes * 60.0)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            if (shouldStackSliderValue(maxWidth.value, fontScale)) {
+                Column(
+                    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        "Duration",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        durationText,
+                        style = MaterialTheme.typography.titleSmall.tabular,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Duration",
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        durationText,
+                        style = MaterialTheme.typography.titleSmall.tabular,
+                        textAlign = TextAlign.End,
+                    )
+                }
+            }
         }
         val at = STAYS.indices.minBy { abs(STAYS[it] - step.minutes) }
-        ThinSlider(at.toFloat(), { v -> onChange { it.copy(minutes = STAYS[v.roundToInt()]) } }, "Length of stay", Format.duration(step.minutes * 60.0), range = 0f..STAYS.lastIndex.toFloat())
+        ThinSlider(at.toFloat(), { v -> onChange { it.copy(minutes = STAYS[v.roundToInt()]) } }, "Length of stay", durationText, range = 0f..STAYS.lastIndex.toFloat())
     }
     if (picking) TimeDialog("Stay until", until ?: (17 * 60), { picking = false }) { minute -> onChange { it.copy(until = minute) } }
 }
@@ -717,6 +738,7 @@ private fun ScheduleDayChip(
     ) {
         Text(
             label,
+            Modifier.clearAndSetSemantics {},
             style = MaterialTheme.typography.labelMedium,
             maxLines = 1,
             softWrap = false,
@@ -763,12 +785,8 @@ private fun TimeDialog(title: String, minute: Int, onDismiss: () -> Unit, onPick
                     periodSelectorSelectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     periodSelectorSelectedContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
-                if (useInput) {
-                    Box(Modifier.horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
-                        TimeInput(state, colors = colors)
-                    }
-                } else {
-                    TimePicker(state, colors = colors)
+                Box(Modifier.horizontalScroll(rememberScrollState()), contentAlignment = Alignment.Center) {
+                    if (useInput) TimeInput(state, colors = colors) else TimePicker(state, colors = colors)
                 }
             }
         },

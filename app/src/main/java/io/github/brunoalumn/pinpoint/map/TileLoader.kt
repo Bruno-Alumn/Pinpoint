@@ -113,10 +113,23 @@ class TileLoader(
     }
 
     /** Refreshes map state after offline tiles are written directly to disk. */
-    fun onDiskUpdated() {
+    fun onDiskUpdated(evictMemory: Boolean = false) {
+        val toCancel = ArrayList<Job>(jobs.size + flights.size).apply {
+            addAll(jobs.values)
+            addAll(flights.values)
+        }
+        jobs.clear()
+        flights.clear()
+        // Cancel only after clearing maps so synchronous Main.immediate finally blocks cannot race.
+        toCancel.forEach { it.cancel() }
+        if (evictMemory) {
+            memory.evictAll()
+            shapes.evictAll()
+        }
         missing.clear()
         offline = false
         arrivals++
+        if (lastWanted.isNotEmpty()) want(lastWanted)
     }
 
     /** Cancels sleeping retry timers, clears cached 404s, and immediately retries the currently visible tiles. */

@@ -62,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -178,6 +179,7 @@ fun SearchScreen(vm: MainViewModel) {
                 Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
                     if (field.text.isEmpty()) Text(
                         searchHint,
+                        Modifier.clearAndSetSemantics {},
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -234,7 +236,13 @@ fun SearchScreen(vm: MainViewModel) {
         LazyColumn(contentPadding = PaddingValues(top = 4.dp, bottom = bottomPadding)) {
             when {
                 typed != null -> item {
-                    PlaceRow(typed.label ?: Format.coordinates(typed.latLng), "Coordinates", typed.latLng, vm)
+                    PlaceRow(
+                        typed.label ?: Format.coordinates(typed.latLng),
+                        "Coordinates",
+                        typed.latLng,
+                        vm,
+                        titleLtr = typed.label == null,
+                    )
                 }
                 link != null -> item {
                     ListRow(Icons.Rounded.Link, "Open map link", link, { vm.openText(vm.query) })
@@ -283,7 +291,7 @@ fun SearchScreen(vm: MainViewModel) {
                     if (library.favorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
                         items(library.favorites.take(5), key = { "f" + it.id }) {
-                            PlaceRow(it.name, favoriteDetail(it), it.at, vm, star = true)
+                            PlaceRow(it.name, favoriteDetail(it), it.at, vm, star = true, detailLtr = it.tags.isEmpty())
                         }
                     }
                     // Only places can be picked, so past routes are no use there.
@@ -318,7 +326,7 @@ fun SearchScreen(vm: MainViewModel) {
                     if (swapped != null) item {
                         ListRow(
                             icon = Icons.Rounded.SwapHoriz,
-                            title = "Swap to ${Format.coordinates(swapped)}?",
+                            title = "Swap to \u2066${Format.coordinates(swapped)}\u2069?",
                             detail = "Latitude and longitude looked reversed",
                             onClick = { vm.show(null, swapped) },
                             tint = MaterialTheme.colorScheme.primary,
@@ -328,7 +336,7 @@ fun SearchScreen(vm: MainViewModel) {
                     if (matchingFavorites.isNotEmpty()) {
                         item { SectionLabel("Favorites") }
                         items(matchingFavorites, key = { "mf" + it.id }) {
-                            PlaceRow(it.name, favoriteDetail(it), it.at, vm, star = true)
+                            PlaceRow(it.name, favoriteDetail(it), it.at, vm, star = true, detailLtr = it.tags.isEmpty())
                         }
                     }
                     if (matchingRecent.isNotEmpty()) {
@@ -408,6 +416,8 @@ private fun PlaceRow(
     vm: MainViewModel,
     star: Boolean = false,
     detailLines: Int = 1,
+    titleLtr: Boolean = false,
+    detailLtr: Boolean = false,
 ) = ListRow(
     icon = if (star) Icons.Rounded.Star else Icons.Rounded.Place,
     title = name,
@@ -416,6 +426,8 @@ private fun PlaceRow(
     tint = if (star) MaterialTheme.extra.star else MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel = "Show on map",
     detailLines = detailLines,
+    titleLtr = titleLtr,
+    detailLtr = detailLtr,
 ) {
     if (vm.picking == null) PlainIconButton(Icons.Rounded.NearMe, "Teleport to $name", { vm.teleportTo(name, at) }, tint = MaterialTheme.colorScheme.secondary)
 }

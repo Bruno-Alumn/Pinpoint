@@ -835,4 +835,122 @@ class MapLabelsAndTilesTest {
         assertTrue("${at.x}", at.x <= 1080 - MapState.CONTROLS_DP * 2.625f + 1f)
         assertTrue("still fills the width", at.x > 780f)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun tileLoaderDeduplicatesSharedVectorFlightsRefreshesStaleDiskAndHandlesRefillAndDiskUpdates() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var clockMs = 10_000L
+        val disk = DiskTileCache(tempFolder.newFolder("tiles-shared-flight"), maxBytes = 4L * 1024 * 1024, clock = { clockMs })
+        val validMvtV1 = byteArrayOf(0x1A, 0x07, 0x0A, 0x05, 'w'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(), 'e'.code.toByte(), 'r'.code.toByte())
+        val validMvtV2 = byteArrayOf(0x1A, 0x07, 0x0A, 0x05, 'p'.code.toByte(), 'a'.code.toByte(), 'r'.code.toByte(), 'k'.code.toByte(), 's'.code.toByte())
+        val corruptMvt = byteArrayOf(0x1A, 0x7F)
+        val picture = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }
+            .get(null).let { it.javaClass.getMethod("allocateInstance", Class::class.java).invoke(it, Bitmap::class.java) as Bitmap }
+
+        val childA = TileKey(TileSource.CLEAN_LIGHT, 16, 400, 600)
+        val childB = TileKey(TileSource.CLEAN_LIGHT, 16, 401, 600)
+        assertEquals(childA.data, childB.data)
+
+        val k404 = TileKey(TileSource.IMAGERY, 14, 1, 1)
+        val kOff = TileKey(TileSource.IMAGERY, 14, 2, 1)
+
+        var fetchCount = 0
+        var attempts404 = 0
+        var attemptsOff = 0
+        var vectorMode = 0 // 0 = v1, 1 = corrupt, 2 = offline, 3 = v2
+        val paintedKeys = mutableListOf<TileKey>()
+
+        val loader = TileLoader(
+            disk = disk,
+            mainDispatcher = dispatcher,
+            diskWork = dispatcher,
+            netWork = dispatcher,
+            paintWork = dispatcher,
+            fetchBytes = { key ->
+                when (key) {
+                    childA.data -> {
+                        fetchCount++
+                        when (vectorMode) {
+                            0 -> validMvtV1
+                            1 -> corruptMvt
+                            2 -> throw IOException("offline")
+                            else -> validMvtV2
+                        }
+                    }
+                    k404 -> {
+                        attempts404++
+                        throw HttpStatusException(404)
+                    }
+                    kOff -> {
+                        attemptsOff++
+                        throw IOException("offline")
+                    }
+                    else -> byteArrayOf(1)
+                }
+            },
+            paintTile = { _, _, key ->
+                paintedKeys += key
+                picture
+            },
+            decodeBitmap = { picture },
+        )
+        try {
+            // 1. Two children sharing z=14 data tile deduplicate into a single network fetch and paint both.
+            loader.want(listOf(childA, childB))
+            runCurrent()
+            assertEquals(1, fetchCount)
+            assertTrue(childA in paintedKeys && childB in paintedKeys)
+            assertArrayEquals(validMvtV1, disk.get(childA.data.path)?.bytes)
+
+            // 2. Stale disk tile: corrupt refresh and offline refresh never clobber valid disk bytes or flip offline.
+            clockMs += TileLoader.FRESH_MS + 1L
+            vectorMode = 1
+            loader.onDiskUpdated(evictMemory = true)
+            runCurrent()
+            assertFalse(loader.offline)
+            assertArrayEquals(validMvtV1, disk.get(childA.data.path)?.bytes)
+
+            vectorMode = 2
+            loader.onDiskUpdated(evictMemory = true)
+            runCurrent()
+            assertFalse(loader.offline)
+            assertArrayEquals(validMvtV1, disk.get(childA.data.path)?.bytes)
+
+            // Valid stale refresh replaces disk bytes cleanly.
+            vectorMode = 3
+            loader.onDiskUpdated(evictMemory = true)
+            runCurrent()
+            assertArrayEquals(validMvtV2, disk.get(childA.data.path)?.bytes)
+
+            // 3. onDiskUpdated clears missing & immediately re-requests active tiles; refill retries when offline.
+            loader.want(listOf(k404))
+            runCurrent()
+            assertEquals(1, attempts404)
+            assertFalse(loader.offline)
+
+            loader.refill()
+            runCurrent()
+            assertEquals("online refill preserves 404 missing cache", 1, attempts404)
+
+            val arrivalsBefore = loader.arrivals
+            loader.onDiskUpdated()
+            runCurrent()
+            assertTrue(loader.arrivals > arrivalsBefore)
+            assertFalse(loader.offline)
+            assertEquals("onDiskUpdated clears missing and re-requests wanted tiles", 2, attempts404)
+
+            loader.want(listOf(k404, kOff))
+            runCurrent()
+            assertTrue(loader.offline)
+            val before404 = attempts404
+            val beforeOff = attemptsOff
+            loader.refill()
+            runCurrent()
+            assertEquals("offline refill retries missing 404 tile immediately", before404 + 1, attempts404)
+            assertEquals("offline refill retries failed tile immediately", beforeOff + 1, attemptsOff)
+        } finally {
+            loader.clearCache()
+        }
+    }
 }

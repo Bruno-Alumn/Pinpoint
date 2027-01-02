@@ -1120,7 +1120,7 @@ class MockEdgeCasesTest {
 
     @Test
     fun joystickLayoutSpecAdaptsForLargeFontAndBuildingRetryRecoversOffline() {
-        // Normal font keeps 204 dp and 3 columns for 3/5/6 presets (2 columns for 2/4 presets).
+        // Normal font keeps the base width and 3 columns for 3/5/6 presets (2 columns for 2/4 presets).
         val normal6 = JoystickOverlay.layoutSpec(presetCount = 6, fontScale = 1.0f)
         assertEquals(JoystickOverlay.WIDTH_DP, normal6.widthDp)
         assertEquals(3, normal6.presetColumns)
@@ -1593,5 +1593,40 @@ class MockEdgeCasesTest {
         session.teleport("Office", anchor, linger = true, lingerConfig = cfg)
         assertEquals(BuildingLookupState.SEARCHING, session.state.value.buildingLookup)
         assertNull(session.state.value.building)
+    }
+
+    @Test
+    fun shouldCancelAltitudeLookupCancelsSleepingTerrainBackoffWhenElevatedRouteNoLongerNeedsTerrain() {
+        val spot = LatLng(43.3183, -1.9812)
+        // Terrain lookup in flight/backoff when route already supplies elevation -> cancel immediately.
+        assertTrue(
+            MockLocationService.shouldCancelAltitudeLookup(
+                lookupAt = spot,
+                position = spot,
+                needTerrain = false,
+                hasGround = false,
+                lookupNeedsTerrain = true,
+            ),
+        )
+        // Non-terrain lookup at same spot when terrain is not needed -> keep running.
+        assertFalse(
+            MockLocationService.shouldCancelAltitudeLookup(
+                lookupAt = spot,
+                position = spot,
+                needTerrain = false,
+                hasGround = false,
+                lookupNeedsTerrain = false,
+            ),
+        )
+        // Terrain lookup still needed at same spot -> keep running.
+        assertFalse(
+            MockLocationService.shouldCancelAltitudeLookup(
+                lookupAt = spot,
+                position = spot,
+                needTerrain = true,
+                hasGround = false,
+                lookupNeedsTerrain = true,
+            ),
+        )
     }
 }

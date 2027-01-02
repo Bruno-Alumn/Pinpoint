@@ -1,6 +1,7 @@
 package io.github.brunoalumn.pinpoint.net
 
 import io.github.brunoalumn.pinpoint.core.LatLng
+import io.github.brunoalumn.pinpoint.core.Mercator
 import io.github.brunoalumn.pinpoint.core.RoutePoint
 import io.github.brunoalumn.pinpoint.data.DiskTileCache
 import kotlinx.coroutines.Dispatchers
@@ -8,11 +9,13 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
+import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -208,5 +211,95 @@ class ElevationTest {
         assertEquals("off San Diego", 0.0, at(32.7, -117.35, -80.0), 0.0)
         assertEquals("the inlet beside Lake Assal", 0.0, at(11.55, 42.5, -150.0), 0.0)
         assertEquals("Rotterdam", -6.0, at(51.95, 4.57, -6.0), 0.0)
+    }
+
+    @Test
+    fun elevationBilinearSamplesGridEvictsDecodedLruToDiskAndShortCircuitsEnrichPath() = runTest {
+        // 1. Bilinear pixel-center sampling & axis orientation on a 2x2 grid.
+        val gridTile = object : ElevationTile {
+            override val width = 2
+            override val height = 2
+            override fun heightAt(x: Int, y: Int): Double = when {
+                x == 0 && y == 0 -> 100.0
+                x == 1 && y == 0 -> 200.0
+                x == 0 && y == 1 -> 300.0
+                else -> 500.0
+            }
+        }
+        val n = (1 shl Elevation.ZOOM).toDouble()
+        val sampleEle = Elevation(
+            context = null,
+            disk = DiskTileCache(folder.newFolder("ele-bilinear")),
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = { byteArrayOf(1) },
+            decodeTile = { gridTile },
+        )
+        assertEquals(275.0, requireNotNull(sampleEle.at(Mercator.toLatLng((2000 + 0.5) / n, (1500 + 0.5) / n))), 1e-4)
+        assertEquals(100.0, requireNotNull(sampleEle.at(Mercator.toLatLng((2000 + 0.05) / n, (1500 + 0.05) / n))), 1e-4)
+        assertEquals(200.0, requireNotNull(sampleEle.at(Mercator.toLatLng((2000 + 0.75) / n, (1500 + 0.25) / n))), 1e-4)
+        assertEquals(500.0, requireNotNull(sampleEle.at(Mercator.toLatLng((2000 + 0.95) / n, (1500 + 0.95) / n))), 1e-4)
+
+        // 2. Decoded LRU eviction (capacity = 8) falls back to disk without re-fetching from network.
+        val lruFetches = AtomicInteger(0)
+        val lruDecodes = AtomicInteger(0)
+        val lruEle = Elevation(
+            context = null,
+            disk = DiskTileCache(folder.newFolder("ele-lru")),
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = {
+                lruFetches.incrementAndGet()
+                byteArrayOf(7, 8, 9)
+            },
+            decodeTile = {
+                lruDecodes.incrementAndGet()
+                ConstantTile(42.0)
+            },
+        )
+        for (tx in 2000..(2000 + Elevation.MAX_DECODED_TILES)) {
+            assertEquals(42.0, requireNotNull(lruEle.at(Mercator.toLatLng((tx + 0.5) / n, (1500 + 0.5) / n))), 1e-6)
+        }
+        assertEquals(Elevation.MAX_DECODED_TILES + 1, lruFetches.get())
+        assertEquals(Elevation.MAX_DECODED_TILES + 1, lruDecodes.get())
+        // Newest tile hits memory LRU (0 fetch, 0 decode).
+        lruEle.at(Mercator.toLatLng((2000 + Elevation.MAX_DECODED_TILES + 0.5) / n, (1500 + 0.5) / n))
+        assertEquals(Elevation.MAX_DECODED_TILES + 1, lruFetches.get())
+        assertEquals(Elevation.MAX_DECODED_TILES + 1, lruDecodes.get())
+        // Oldest tile was evicted from memory LRU, so it re-decodes from disk without a network fetch.
+        lruEle.at(Mercator.toLatLng((2000 + 0.5) / n, (1500 + 0.5) / n))
+        assertEquals(Elevation.MAX_DECODED_TILES + 1, lruFetches.get())
+        assertEquals(Elevation.MAX_DECODED_TILES + 2, lruDecodes.get())
+
+        // 3. enrichPath short-circuits & NoRouteToHostException stops multi-tile fanout promptly.
+        val shortFetches = AtomicInteger(0)
+        val shortEle = Elevation(
+            context = null,
+            disk = DiskTileCache(folder.newFolder("ele-short")),
+            dispatcher = Dispatchers.Unconfined,
+            fetchTile = {
+                shortFetches.incrementAndGet()
+                throw NoRouteToHostException("airplane mode")
+            },
+            decodeTile = { ConstantTile(10.0) },
+        )
+        assertNull(shortEle.enrichPath(listOf(RoutePoint(40.0, -3.0))))
+        assertEquals(0, shortFetches.get())
+
+        val alreadyElevated = listOf(RoutePoint(40.0, -3.0, 10.0), RoutePoint(40.01, -3.0, 20.0))
+        assertSame(alreadyElevated, shortEle.enrichPath(alreadyElevated))
+        assertEquals(0, shortFetches.get())
+
+        val onlyOneValid = listOf(RoutePoint(Double.NaN, 0.0), RoutePoint(40.0, -3.0), RoutePoint(95.0, 0.0))
+        assertNull(shortEle.enrichPath(onlyOneValid))
+        assertEquals(0, shortFetches.get())
+
+        val tenTileRoute = List(10) { i ->
+            val p = Mercator.toLatLng((2010 + i + 0.5) / n, (1500 + 0.5) / n)
+            RoutePoint(p.lat, p.lng)
+        }
+        assertNull(shortEle.enrichPath(tenTileRoute))
+        assertTrue(
+            "Expected NoRouteToHostException to cap fetches at ENRICH_CONCURRENCY, got ${shortFetches.get()}",
+            shortFetches.get() <= Elevation.ENRICH_CONCURRENCY,
+        )
     }
 }

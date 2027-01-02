@@ -2,6 +2,23 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.25
+
+Routines keep time when the phone's clock is turned back, the offline map keeps its saved areas, and the joystick, widgets and large text are easier to use.
+
+### Reliability
+- **Routines**: a stay of a set length keeps that length when the phone's clock is turned back, and the phone stays awake while the way to the next place is looked up.
+- **Offline map**: a smaller cache limit, such as one from a restored backup, never goes below what the saved areas need, and updating a saved area shows its new tiles right away.
+- **Altitude**: starting a route with its own elevation no longer waits for a terrain lookup that failed offline, and undoing a replaced route loads its elevation chart again.
+- **Shared links**: a message with other links ahead of the map link now opens the map link.
+- **Updates**: a downloaded update that turns out not to be usable is removed before another download can pick it up.
+
+### Design
+- **Joystick**: the panel can be dragged up and down all the way again instead of stopping after a few millimetres, and dragging follows the finger in right-to-left languages. Buttons and presets are larger, and the cruise lock and active preset are easier to read. Screen readers hear the exact speed.
+- **Map and panels**: on wide screens messages appear at the bottom of the map, on phones they stay clear of the status pills. Numbers on the map, the live session bar and the cache list adapt to large text. Library shows tag filters as soon as a favorite has a tag.
+- **Widgets**: icons stand out more, and screen readers no longer repeat text.
+- **Accessibility**: download progress and search hints are no longer read out repeatedly, coordinates stay in order in right-to-left layouts, and the time picker can be scrolled sideways at large text.
+
 ## 1.15.24
 
 Stronger location permission and background-restart reliability, tighter offline cache protection, and deeper large-text, landscape, contrast, and accessibility craft.

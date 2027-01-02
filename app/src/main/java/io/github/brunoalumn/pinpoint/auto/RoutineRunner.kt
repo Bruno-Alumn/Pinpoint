@@ -46,6 +46,8 @@ interface Stage {
     val state: StateFlow<MockState>
     val zone: ZoneId
     fun now(): Long
+    /** Monotonic clock in milliseconds for duration stays; defaults to [now] for virtual-clock tests. */
+    fun elapsed(): Long = now()
     /** Whether the phone shows 14:32 rather than 2:32 PM. */
     val is24Hour: Boolean get() = true
     fun teleport(place: Place, linger: Boolean): Boolean
@@ -59,6 +61,10 @@ interface Stage {
     fun wakeAt(time: Long?)
     fun remember(run: RoutineRun?)
     fun failed(routine: Routine)
+
+    /** Keeps the CPU awake during off-screen route planning between steps. */
+    fun stayAwake(timeoutMs: Long = 30_000L) {}
+    fun releaseWakeLock() {}
 }
 
 /** Carries out one routine at a time. Anything the user does by hand ends it. */
@@ -217,7 +223,12 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                 if (plan == null) {
                     val waiting = stage.state.value.run == RunState.PAUSED
                     val skips = skipSignal.value
-                    plan = plan(step, before, stage.now())
+                    stage.stayAwake(PLAN_WAKE_TIMEOUT_MS)
+                    plan = try {
+                        plan(step, before, stage.now())
+                    } finally {
+                        stage.releaseWakeLock()
+                    }
                     // Pausing meanwhile gives the real location back, which setting off now would undo.
                     if (!waiting && stage.state.value.run == RunState.PAUSED) {
                         skippedAhead = skippedAhead || holdWhilePaused(skips)
@@ -401,27 +412,45 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
     ): Boolean {
         skipped = false
         var target = initialTarget
-        var lastNow = stage.now()
+        val elapsedDeadline = if (adjustBackwardJump) {
+            stage.elapsed() + (initialTarget - stage.now()).coerceAtLeast(0L)
+        } else {
+            null
+        }
         var lastZone = stage.zone
         while (!skipped) {
             val now = stage.now()
             val currentZone = stage.zone
             var updated = false
-            if (adjustBackwardJump && now < lastNow - CLOCK_JUMP_THRESHOLD_MS) {
-                target = (target - (lastNow - now)).coerceAtLeast(now)
-                updated = true
-            }
-            if (currentZone != lastZone) {
-                lastZone = currentZone
-                if (onTimezoneChange != null) {
-                    target = onTimezoneChange(now, currentZone, target)
+            val left = if (elapsedDeadline != null) {
+                val monoLeft = elapsedDeadline - stage.elapsed()
+                val wallLeft = target - now
+                if (monoLeft <= 0L || wallLeft <= 0L) break
+                val nextLeft = if (wallLeft - monoLeft > CLOCK_JUMP_THRESHOLD_MS) {
+                    target = now + monoLeft
+                    updated = true
+                    monoLeft
+                } else {
+                    minOf(wallLeft, monoLeft)
                 }
-                updated = true
+                if (currentZone != lastZone) {
+                    lastZone = currentZone
+                    updated = true
+                }
+                nextLeft
+            } else {
+                if (currentZone != lastZone) {
+                    lastZone = currentZone
+                    if (onTimezoneChange != null) {
+                        target = onTimezoneChange(now, currentZone, target)
+                    }
+                    updated = true
+                }
+                val remaining = target - now
+                if (remaining <= 0L) break
+                remaining
             }
-            lastNow = now
             if (updated) onTargetUpdated?.invoke(target)
-            val left = target - now
-            if (left <= 0) break
             stage.wakeAt(target)
             withTimeoutOrNull(left) { nudge.receive() }
         }
@@ -486,6 +515,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         private const val LONGEST_WAIT_MS = 2 * 3_600_000L
         private const val STALE_DEPARTURE_MS = 15 * 60_000L
         private const val CLOCK_JUMP_THRESHOLD_MS = 60_000L
+        private const val PLAN_WAKE_TIMEOUT_MS = 60_000L
         private val CLOCK_24: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         private val CLOCK_12: DateTimeFormatter get() = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
     }

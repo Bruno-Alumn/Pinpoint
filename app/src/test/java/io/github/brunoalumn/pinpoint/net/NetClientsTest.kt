@@ -946,4 +946,195 @@ class NetClientsTest {
         assertEquals("the server is left alone", 1, calls)
         assertEquals("and nobody waits", 0L, currentTime)
     }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun geocoderCapsConsecutive429Propagates500FormatsFallbackNamesAndEvictsLru() = runTest {
+        // 1. Consecutive 429s retry once after >= 2s virtual time then throw SearchBusyException with calls == 2.
+        var busyCalls = 0
+        val busyGeo = Geocoder(
+            fetch = {
+                busyCalls++
+                throw HttpStatusException(429, retryAfterMs = 2_000L)
+            },
+            nanoClock = { currentTime * 1_000_000L },
+            minIntervalMs = 0L,
+        )
+        val t0 = currentTime
+        var threwBusy = false
+        try {
+            busyGeo.search("Madrid")
+        } catch (_: SearchBusyException) {
+            threwBusy = true
+        }
+        assertTrue(threwBusy)
+        assertEquals(2, busyCalls)
+        assertTrue("Expected >= 2000ms retry delay, got ${currentTime - t0}", currentTime - t0 >= 2_000L)
+
+        // 2. Non-rate-limit HTTP 500 propagates directly with 1 call and zero cooldown; malformed JSON -> IOException("Unexpected answer").
+        var errCalls = 0
+        val errGeo = Geocoder(
+            fetch = {
+                errCalls++
+                when (errCalls) {
+                    1 -> throw HttpStatusException(500)
+                    2 -> "{not json"
+                    else -> """[{"lat":"40.4","lon":"-3.7","name":"Sol","display_name":"Sol, Madrid"}]"""
+                }
+            },
+            nanoClock = { currentTime * 1_000_000L },
+            minIntervalMs = 0L,
+        )
+        val before500 = currentTime
+        var got500 = false
+        try {
+            errGeo.search("ServerErr")
+        } catch (e: HttpStatusException) {
+            got500 = e.code == 500
+        }
+        assertTrue(got500)
+        assertEquals(1, errCalls)
+        assertEquals(before500, currentTime)
+
+        var badJsonMsg: String? = null
+        try {
+            errGeo.search("BadJson")
+        } catch (e: IOException) {
+            badJsonMsg = e.message
+        }
+        assertEquals("Unexpected answer", badJsonMsg)
+
+        // 3. nameOf swallows IOException without caching null so subsequent online call succeeds.
+        var online = false
+        val revGeo = Geocoder(
+            fetch = {
+                if (!online) throw IOException("offline")
+                """{"lat":"40.4","lon":"-3.7","name":"Sol","display_name":"Sol, Madrid"}"""
+            },
+            nanoClock = { currentTime * 1_000_000L },
+            minIntervalMs = 0L,
+        )
+        assertNull(revGeo.nameOf(LatLng(40.4, -3.7)))
+        online = true
+        assertEquals("Sol", revGeo.nameOf(LatLng(40.4, -3.7)))
+
+        // 4. Fallback naming from display_name, blank fallback to "Unnamed place", and distinctBy deduplication.
+        val fmtGeo = Geocoder(
+            fetch = {
+                """[
+                    {"lat":"40.4","lon":"-3.7","name":"","display_name":"10, Downing, London"},
+                    {"lat":"40.4","lon":"-3.7","name":"10 Downing","display_name":"10, Downing, London"},
+                    {"lat":"40.5","lon":"-3.8","name":" ","display_name":""}
+                ]"""
+            },
+            nanoClock = { currentTime * 1_000_000L },
+            minIntervalMs = 0L,
+        )
+        val formatted = fmtGeo.search("Downing")
+        assertEquals(2, formatted.size)
+        assertEquals(SearchResult("10 Downing", "London", LatLng(40.4, -3.7)), formatted[0])
+        assertEquals(SearchResult("Unnamed place", "", LatLng(40.5, -3.8)), formatted[1])
+
+        // 5. Search LRU capacity (40): 41st distinct query evicts q0 while keeping q40 cached.
+        var lruCalls = 0
+        val lruGeo = Geocoder(
+            fetch = {
+                lruCalls++
+                """[{"lat":"40.4","lon":"-3.7","name":"Hit","display_name":"Hit"}]"""
+            },
+            nanoClock = { currentTime * 1_000_000L },
+            minIntervalMs = 0L,
+        )
+        for (i in 0..40) lruGeo.search("q$i")
+        assertEquals(41, lruCalls)
+        lruGeo.search("q40")
+        assertEquals("q40 should hit LRU cache", 41, lruCalls)
+        lruGeo.search("q0")
+        assertEquals("q0 should have been evicted from 40-entry LRU", 42, lruCalls)
+    }
+
+    @Test
+    fun sharedLocationResolverBlocksNonMapRedirectTargetsAndRetriesCommaStrippedAddressLookup() = runTest {
+        // 1. Untrusted non-map redirect target is dropped with 0 geocoder calls.
+        val queries = mutableListOf<String>()
+        val geocoder = Geocoder(
+            fetch = { url ->
+                queries += url
+                when {
+                    url.contains("Cafe") -> "[]"
+                    url.contains("Calle") -> """[{"lat":"40.4168","lon":"-3.7038","name":"Calle Mayor 1","display_name":"Calle Mayor 1, Madrid"}]"""
+                    else -> "[]"
+                }
+            },
+            minIntervalMs = 0L,
+        )
+        val hijack = SharedLocationResolver(geocoder) { "https://evil.example/?q=Madrid" }
+        assertNull(hijack.resolve("https://maps.app.goo.gl/hijack"))
+        assertTrue(queries.isEmpty())
+
+        // 2. Query-only map redirect falls back to two-attempt comma-stripped lookUp while keeping original label.
+        val placeResolver = SharedLocationResolver(geocoder) { url ->
+            if (url == "https://maps.app.goo.gl/place") {
+                "https://www.google.com/maps/place/Cafe+Sol,+Calle+Mayor+1,+Madrid/"
+            } else null
+        }
+        val place = requireNotNull(placeResolver.resolve("https://maps.app.goo.gl/place"))
+        assertEquals(2, queries.size)
+        assertTrue(queries[0].contains("Cafe"))
+        assertFalse(queries[1].contains("Cafe"))
+        assertEquals(40.4168, place.latLng.lat, 1e-6)
+        assertEquals(-3.7038, place.latLng.lng, 1e-6)
+        assertEquals("Cafe Sol", place.label)
+
+        // 3. Malformed percent-encoding in Apple Maps ?address= falls back to raw string without throwing.
+        queries.clear()
+        val malformed = requireNotNull(placeResolver.resolve("https://maps.apple.com/?address=Calle%20Mayor%ZZ"))
+        assertEquals(40.4168, malformed.latLng.lat, 1e-6)
+        assertEquals(1, queries.size)
+    }
+
+    @Test
+    fun sharedLocationResolverPrioritizesDedicatedMapLinksOverNonMapUrlsOnSameHost() = runTest {
+        val followed = mutableListOf<String>()
+        val resolver = SharedLocationResolver(Geocoder(minIntervalMs = 0L)) { url ->
+            followed += url
+            when (url) {
+                "https://maps.app.goo.gl/spot" -> "https://www.google.com/maps/@43.3183,-1.9812,17z"
+                else -> null
+            }
+        }
+        // meet.google.com precedes maps.app.goo.gl in shared message; dedicated map URL must be resolved first.
+        val fromInvite = requireNotNull(
+            resolver.resolve("Join call https://meet.google.com/abc-defg-hij then meet at https://maps.app.goo.gl/spot"),
+        )
+        assertEquals(43.3183, fromInvite.latLng.lat, 1e-6)
+        assertEquals(-1.9812, fromInvite.latLng.lng, 1e-6)
+        assertEquals(listOf("https://maps.app.goo.gl/spot"), followed)
+
+        // Direct dedicated map link after generic www.google.com link resolves directly without network.
+        followed.clear()
+        val direct = requireNotNull(
+            resolver.resolve("Notes https://www.google.com/search?q=coffee and https://maps.apple.com/?ll=40.4168,-3.7038"),
+        )
+        assertEquals(40.4168, direct.latLng.lat, 1e-6)
+        assertEquals(-3.7038, direct.latLng.lng, 1e-6)
+        assertTrue(followed.isEmpty())
+
+        // However many other links come first, the map link is still among the few that are followed.
+        followed.clear()
+        val crowded = (1..6).joinToString(" ") { "https://docs.google.com/document/$it" }
+        val late = requireNotNull(resolver.resolve("$crowded https://maps.app.goo.gl/spot"))
+        assertEquals(43.3183, late.latLng.lat, 1e-6)
+        assertEquals(listOf("https://maps.app.goo.gl/spot"), followed)
+
+        // Offline IOException propagates when all candidate links fail with network errors.
+        val offlineResolver = SharedLocationResolver(Geocoder(minIntervalMs = 0L)) { throw IOException("offline") }
+        var threwIo = false
+        try {
+            offlineResolver.resolve("See https://meet.google.com/abc and https://maps.app.goo.gl/spot")
+        } catch (_: IOException) {
+            threwIo = true
+        }
+        assertTrue(threwIo)
+    }
 }

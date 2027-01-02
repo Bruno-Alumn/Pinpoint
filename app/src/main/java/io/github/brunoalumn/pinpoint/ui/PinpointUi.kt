@@ -174,6 +174,7 @@ fun PinpointUi(
         val railWidth = sideRailFrameWidth(maxWidth, startInset, fold, rtl)
         val mapStart = rightPaneStart(maxWidth, startInset, fold, rtl)
         var mapTopBarHeight by remember { mutableStateOf(TopBarHeight) }
+        var mapPillStackHeight by remember { mutableStateOf(0.dp) }
         val activeLayer = activeMapLayer(settings.layer, dark)
         val statusBarDark = isStatusBarDark(dark, activeLayer, vm.screen, wide)
         val navBarDark = isNavBarDark(dark, activeLayer, vm.screen, wide)
@@ -181,7 +182,14 @@ fun PinpointUi(
 
         Box(Modifier.fillMaxSize().occludedFromAccessibilityAndFocus(isMapPaneOccluded(vm.screen, wide))) {
             CompositionLocalProvider(LocalSnackbars provides snackbars) {
-                MapScreen(vm, settings, activeLayer, fold, onTopBarHeightChanged = { mapTopBarHeight = it })
+                MapScreen(
+                    vm = vm,
+                    settings = settings,
+                    layer = activeLayer,
+                    fold = fold,
+                    onTopBarHeightChanged = { mapTopBarHeight = it },
+                    onPillStackHeightChanged = { mapPillStackHeight = it },
+                )
             }
         }
 
@@ -214,23 +222,27 @@ fun PinpointUi(
             }
         }
 
-        // Keep snackbars centered inside the visible map viewport on wide screens and clear of top bars on phones.
+        // Keep snackbars clear of floating map status pills, right-edge buttons, and landscape display cutouts.
+        val pillClearance = if (mapPillStackHeight > 0.dp) mapPillStackHeight + 8.dp else 0.dp
         val phoneMapSnackbarTop = (
-            maxOf(mapTopBarHeight, if (vm.directionsOpen) directionsBarHeight(vm.waypoints.size) else TopBarHeight) + 16.dp
+            maxOf(mapTopBarHeight, if (vm.directionsOpen) directionsBarHeight(vm.waypoints.size) else TopBarHeight) +
+                pillClearance + 16.dp
             ).coerceAtMost((maxHeight - 96.dp).coerceAtLeast(0.dp))
         val place = when {
             wide -> Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(start = mapStart + 12.dp, end = endInset + 12.dp, top = 12.dp)
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(start = mapStart + 12.dp, end = endInset + 72.dp, bottom = 16.dp)
             vm.screen == Screen.MAP -> Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = phoneMapSnackbarTop)
+                .padding(start = startInset + 12.dp, end = endInset + 12.dp, top = phoneMapSnackbarTop)
             else -> Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .imePadding()
+                .padding(start = startInset + 12.dp, end = endInset + 12.dp)
         }
         // An open sheet is a window above this one and shows them itself.
         if (!vm.layersSheetOpen) Snackbars(snackbars, place)

@@ -501,7 +501,7 @@ private fun TravelConnectorRow(
                 label,
                 style = MaterialTheme.typography.labelSmall.tabular,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -532,7 +532,14 @@ private fun PreviewStepRow(
             .then(if (!hasInteractiveChip) Modifier.semantics(mergeDescendants = true) {} else Modifier),
         verticalAlignment = Alignment.Top,
     ) {
-        TimeColumnLabel(arriveLabel, timeColWidth, stackMeridiem, Modifier.padding(top = 2.dp))
+        TimeColumnLabel(
+            arriveLabel,
+            timeColWidth,
+            stackMeridiem,
+            Modifier
+                .padding(top = 2.dp)
+                .then(if (hasInteractiveChip) Modifier.semantics(mergeDescendants = true) {} else Modifier),
+        )
         Box(
             Modifier.width(NODE_COL_DP.dp).padding(top = 5.dp),
             contentAlignment = Alignment.Center,
@@ -545,54 +552,56 @@ private fun PreviewStepRow(
             )
         }
         Column(Modifier.weight(1f)) {
-            Text(
-                step.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = if (step.hasTarget) MaterialTheme.colorScheme.onSurface else MaterialTheme.extra.onPausedContainer,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val stayLine = when {
-                !hasNext -> if (step.linger) "Stays here · Lingers" else "Stays here"
-                step.lateForUntil -> null
-                step.staySeconds <= 0.0 -> "No stay"
-                step.stayUntilMinute != null && leaveLabel != null -> buildString {
-                    append("Until $leaveLabel (${Format.duration(step.staySeconds)})")
-                    if (step.linger) append(" · Linger")
+            Column(if (hasInteractiveChip) Modifier.semantics(mergeDescendants = true) {} else Modifier) {
+                Text(
+                    step.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (step.hasTarget) MaterialTheme.colorScheme.onSurface else MaterialTheme.extra.onPausedContainer,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val stayLine = when {
+                    !hasNext -> if (step.linger) "Stays here · Lingers" else "Stays here"
+                    step.lateForUntil -> null
+                    step.staySeconds <= 0.0 -> "No stay"
+                    step.stayUntilMinute != null && leaveLabel != null -> buildString {
+                        append("Until $leaveLabel (${Format.duration(step.staySeconds)})")
+                        if (step.linger) append(" · Linger")
+                    }
+                    else -> buildString {
+                        append("Stay ${Format.duration(step.staySeconds)}")
+                        if (step.linger) append(" · Linger")
+                    }
                 }
-                else -> buildString {
-                    append("Stay ${Format.duration(step.staySeconds)}")
-                    if (step.linger) append(" · Linger")
-                }
-            }
-            if (stayLine != null) {
-                Row(
-                    Modifier.padding(top = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (step.linger) {
-                        Icon(
-                            Icons.Rounded.Apartment,
-                            contentDescription = null,
-                            modifier = Modifier.size(12.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (stayLine != null) {
+                    Row(
+                        Modifier.padding(top = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (step.linger) {
+                            Icon(
+                                Icons.Rounded.Apartment,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Text(
+                            stayLine,
+                            style = MaterialTheme.typography.bodySmall.tabular,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    Text(
-                        stayLine,
-                        style = MaterialTheme.typography.bodySmall.tabular,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                }
+                if (step.lateForUntil && step.stayUntilMinute != null) {
+                    WarningPill(
+                        text = "Arrives after ${Format.minuteOfDay(step.stayUntilMinute, is24Hour)} · stay skipped",
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
-            }
-            if (step.lateForUntil && step.stayUntilMinute != null) {
-                WarningPill(
-                    text = "Arrives after ${Format.minuteOfDay(step.stayUntilMinute, is24Hour)} · stay skipped",
-                    modifier = Modifier.padding(top = 4.dp),
-                )
             }
             if (!step.hasTarget) {
                 if (onPickMissingStep != null) {
@@ -681,7 +690,7 @@ private fun EndFooterRow(
                 title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.extra.inkFor(tint, MaterialTheme.colorScheme),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)

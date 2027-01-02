@@ -496,4 +496,157 @@ class AppUpdaterTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun streamToFileCopyFallbackAndPreReadLimitsPlusParseLatestAndSignerEdges() = runTest {
+        val dir = Files.createTempDirectory("pinpoint-updater-edges").toFile()
+        try {
+            val validApk = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(64) { (it + 3).toByte() }
+
+            // 1. Successful copy fallback when rename returns false.
+            val tmpCopy = File(dir, "copy.apk.tmp")
+            val targetCopy = File(dir, "copy.apk")
+            val copied = AppUpdater.streamToFile(
+                input = ByteArrayInputStream(validApk),
+                total = validApk.size.toLong(),
+                tmp = tmpCopy,
+                target = targetCopy,
+                rename = { _, _ -> false },
+            )
+            assertEquals(targetCopy, copied)
+            assertTrue(targetCopy.isFile)
+            assertFalse(tmpCopy.exists())
+            assertArrayEquals(validApk, targetCopy.readBytes())
+
+            // 2. Pre-read total > maxBytes rejects before reading a single byte.
+            val tmpPre = File(dir, "pre.apk.tmp")
+            val targetPre = File(dir, "pre.apk")
+            var threwPre = false
+            try {
+                AppUpdater.streamToFile(
+                    input = object : InputStream() {
+                        override fun read(): Int = throw AssertionError("must not read")
+                        override fun read(b: ByteArray, off: Int, len: Int): Int = throw AssertionError("must not read")
+                    },
+                    total = 1025L,
+                    tmp = tmpPre,
+                    target = targetPre,
+                    maxBytes = 1024L,
+                )
+            } catch (_: IOException) {
+                threwPre = true
+            }
+            assertTrue(threwPre)
+            assertFalse(tmpPre.exists())
+            assertFalse(targetPre.exists())
+
+            // 3. Empty 0-byte stream with unknown length rejects as incomplete and cleans up.
+            val tmpEmpty = File(dir, "empty.apk.tmp")
+            val targetEmpty = File(dir, "empty.apk")
+            var emptyMsg = ""
+            try {
+                AppUpdater.streamToFile(
+                    input = ByteArrayInputStream(ByteArray(0)),
+                    total = -1L,
+                    tmp = tmpEmpty,
+                    target = targetEmpty,
+                )
+            } catch (e: IOException) {
+                emptyMsg = e.message.orEmpty()
+            }
+            assertTrue("Expected Incomplete message, got: $emptyMsg", emptyMsg.contains("Incomplete"))
+            assertFalse(tmpEmpty.exists())
+            assertFalse(targetEmpty.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+
+        // 4. parseLatest prioritizes Pinpoint-*.apk regardless of order, falls back to any .apk, sanitizes html_url.
+        val priorityJson = """
+            {
+              "tag_name": "v2.0.0",
+              "html_url": "https://github.com/Bruno-Alumn/Pinpoint/releases/tag/v2.0.0",
+              "assets": [
+                {"name": "other.apk", "browser_download_url": "https://github.com/Bruno-Alumn/Pinpoint/releases/download/v2.0.0/other.apk", "size": 100},
+                {"name": "Pinpoint-v2.0.0.apk", "browser_download_url": "https://github.com/Bruno-Alumn/Pinpoint/releases/download/v2.0.0/Pinpoint-v2.0.0.apk", "size": 200}
+              ]
+            }
+        """.trimIndent()
+        val chosen = requireNotNull(AppUpdater.parseLatest(priorityJson, "1.0.0"))
+        assertEquals("Pinpoint-v2.0.0.apk", chosen.apkName)
+
+        val fallbackJson = """
+            {
+              "tag_name": "v2.0.0",
+              "html_url": "https://evil.example/rel",
+              "assets": [
+                {"name": "checksums.txt", "browser_download_url": "https://github.com/Bruno-Alumn/Pinpoint/releases/download/v2.0.0/checksums.txt", "size": 10},
+                {"name": "app-release.apk", "browser_download_url": "https://github.com/Bruno-Alumn/Pinpoint/releases/download/v2.0.0/app-release.apk", "size": 200}
+              ]
+            }
+        """.trimIndent()
+        val fallback = requireNotNull(AppUpdater.parseLatest(fallbackJson, "1.0.0"))
+        assertEquals("app-release.apk", fallback.apkName)
+        assertEquals(AppUpdater.RELEASES_URL, fallback.releaseUrl)
+
+        // 5. latestOrThrow returns null (not ReleaseNotReadyException) for prereleases.
+        assertNull(AppUpdater.latestOrThrow("""{"tag_name":"v9.0.0","prerelease":true,"assets":[]}""", "1.0.0"))
+
+        // 6. isUpdateOf empty ownSigners and multi-signer superset/subset behavior.
+        assertTrue(AppUpdater.isUpdateOf("a", 2, setOf("s1"), "a", 1, emptySet()))
+        assertFalse(AppUpdater.isUpdateOf("a", 2, setOf("s1"), "a", 1, setOf("s1", "s2")))
+        assertTrue(AppUpdater.isUpdateOf("a", 2, setOf("s1", "s2", "s3"), "a", 1, setOf("s1", "s2")))
+    }
+
+    @Test
+    fun downloadApkDeletesAnApkThatVerifyRejects() = inFolder { dir ->
+        var verifiedFile: File? = null
+        var threwDamaged = false
+        try {
+            AppUpdater.downloadApk(
+                dir = dir,
+                update = update(),
+                open = { FakeConnection(200, ByteArrayInputStream(apk), apk.size.toLong()) },
+                verify = { file ->
+                    verifiedFile = file
+                    assertTrue(file.isFile)
+                    throw ReleaseDamagedException()
+                },
+            )
+        } catch (_: ReleaseDamagedException) {
+            threwDamaged = true
+        }
+        assertTrue(threwDamaged)
+        assertNotNull(verifiedFile)
+        assertFalse("rejected APK must be deleted", verifiedFile!!.exists())
+        assertTrue("download directory must be left clean", dir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun downloadsNeverVerifyAtTheSameTime() = inFolder { dir ->
+        val inside = java.util.concurrent.atomic.AtomicInteger()
+        val most = java.util.concurrent.atomic.AtomicInteger()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        kotlinx.coroutines.coroutineScope {
+            repeat(3) {
+                launch(kotlinx.coroutines.Dispatchers.IO) {
+                    AppUpdater.downloadApk(
+                        dir = dir,
+                        update = update(),
+                        open = { FakeConnection(200, ByteArrayInputStream(apk), apk.size.toLong()) },
+                        verify = { file ->
+                            val now = inside.incrementAndGet()
+                            most.updateAndGet { maxOf(it, now) }
+                            Thread.sleep(40)
+                            assertTrue("no other download removes it meanwhile", file.isFile)
+                            inside.decrementAndGet()
+                            calls.incrementAndGet()
+                        },
+                    )
+                }
+            }
+        }
+        assertEquals(3, calls.get())
+        assertEquals(1, most.get())
+    }
 }

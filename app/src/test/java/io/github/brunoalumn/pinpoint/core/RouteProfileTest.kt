@@ -168,4 +168,60 @@ class RouteProfileTest {
         assertEquals(100.0, down, 2.0)
         assertEquals(0.0 to 0.0, RouteProfileBuilder.climb(emptyList()))
     }
+
+    @Test
+    fun interpolateClampsEdgesClimbApplies3mHysteresisFromDescentAndBuildGuardsMismatchedTrip() {
+        // 1. interpolateElevations filters invalid/out-of-range keys, clamps edges, and handles coincident vertices.
+        val path5 = line(5)
+        val interpolated = RouteProfileBuilder.interpolateElevations(
+            path5,
+            mapOf(-1 to 999.0, 1 to 20.0, 2 to Double.NaN, 3 to 60.0, 9 to 888.0),
+        )
+        assertEquals(listOf(20.0, 20.0, 40.0, 60.0, 60.0).size, interpolated.size)
+        listOf(20.0, 20.0, 40.0, 60.0, 60.0).forEachIndexed { idx, expected ->
+            assertEquals(expected, requireNotNull(interpolated[idx].ele), 1e-3)
+        }
+
+        val tooFew = RouteProfileBuilder.interpolateElevations(path5, mapOf(0 to 10.0, 4 to Double.NaN))
+        assertTrue(tooFew.all { it.ele == null })
+
+        val same = RoutePoint(43.3183, -1.9812)
+        val coincident = RouteProfileBuilder.interpolateElevations(listOf(same, same, same), mapOf(0 to 10.0, 2 to 30.0))
+        assertEquals(10.0, requireNotNull(coincident[0].ele), 1e-6)
+        assertEquals(20.0, requireNotNull(coincident[1].ele), 1e-6)
+        assertEquals(30.0, requireNotNull(coincident[2].ele), 1e-6)
+
+        // 2. climb applies exact 3.0m hysteresis threshold and handles descent-first reversal.
+        assertEquals(0.0 to 0.0, RouteProfileBuilder.climb(listOf(50.0, 52.9, 50.0)))
+        assertEquals(3.0 to 0.0, RouteProfileBuilder.climb(listOf(50.0, 53.0)))
+        assertEquals(0.0 to 3.0, RouteProfileBuilder.climb(listOf(50.0, 47.0)))
+        val (up, down) = RouteProfileBuilder.climb(listOf(100.0, 90.0, 92.9, 85.0, 88.0, 95.0))
+        assertEquals(10.0, up, 1e-6)
+        assertEquals(15.0, down, 1e-6)
+
+        // 3. build ignores mismatched Trip (!trip.fits(path)) and falls back to steady speedKmh.
+        val path4 = line(4)
+        val mismatchedTrip = Trip(
+            legs = listOf(TripLeg(TravelMode.WALK, 0, 1)),
+            limits = listOf(1.4),
+            halts = emptyList(),
+        )
+        assertFalse(mismatchedTrip.fits(path4))
+        val fallback = requireNotNull(RouteProfileBuilder.build(path4, mismatchedTrip, realistic = true, speedKmh = 14.0))
+        assertFalse(fallback.speed.realistic)
+        assertEquals(14.0, fallback.speed.avgKmh, 1e-6)
+
+        // 4. RouteProfile.sampleAt handles empty, single-point, and one-sided null elevation fallback.
+        val dummySpeed = SpeedSummary(avgKmh = 5.0, maxKmh = 5.0, minKmh = 5.0, halts = 0, realistic = false)
+        assertNull(RouteProfile(0.0, emptyList(), null, dummySpeed).sampleAt(0.5f))
+
+        val p0 = RouteProfilePoint(0f, 0.0, LatLng(43.0, -2.0), 100.0, 5.0)
+        val single = RouteProfile(10.0, listOf(p0), null, dummySpeed)
+        assertEquals(p0, single.sampleAt(0.5f))
+
+        val p1 = RouteProfilePoint(1f, 100.0, LatLng(43.001, -2.0), null, 5.0)
+        val partial = RouteProfile(100.0, listOf(p0, p1), null, dummySpeed)
+        assertEquals(100.0, requireNotNull(partial.sampleAt(0.25f)?.elevationM), 1e-6)
+        assertNull(partial.sampleAt(0.75f)?.elevationM)
+    }
 }

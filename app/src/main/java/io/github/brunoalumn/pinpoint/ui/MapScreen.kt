@@ -229,6 +229,7 @@ fun MapScreen(
     layer: MapLayer,
     fold: FoldPosture = FoldPosture.Flat,
     onTopBarHeightChanged: (Dp) -> Unit = {},
+    onPillStackHeightChanged: (Dp) -> Unit = {},
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -498,11 +499,14 @@ fun MapScreen(
 
         val showLivePill = chrome.active && vm.directionsOpen
         Column(
-            Modifier.align(Alignment.TopCenter).padding(
-                start = if (wide) mapStart + 12.dp else start + 16.dp,
-                end = end + 16.dp,
-                top = top + if (wide) 12.dp else header + 8.dp,
-            ),
+            Modifier
+                .align(Alignment.TopCenter)
+                .padding(
+                    start = if (wide) mapStart + 12.dp else start + 16.dp,
+                    end = end + 16.dp,
+                    top = top + if (wide) 12.dp else header + 8.dp,
+                )
+                .onSizeChanged { onPillStackHeightChanged(with(density) { it.height.toDp() }) },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -915,7 +919,7 @@ private fun LayerSheet(
                 val allLayers: List<Pair<String, MapLayer?>> = listOf("Auto" to null) + MapLayer.entries.map { it.label to it }
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                     val cols = layerGridColumns(maxWidth.value, fontScale)
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         allLayers.chunked(cols).forEach { rowItems ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 rowItems.forEach { (label, tileLayer) ->
@@ -969,6 +973,7 @@ private fun LayerSheet(
                             label = "All · ${favorites.size}",
                             selected = activeTag == null,
                             onClick = { onSelectTag(null) },
+                            modifier = Modifier.revealed(activeTag == null),
                             role = Role.RadioButton,
                         )
                         for (summary in tagSummaries) {
@@ -977,6 +982,7 @@ private fun LayerSheet(
                                 label = "${summary.tag} · ${summary.count}",
                                 selected = on,
                                 onClick = { onSelectTag(if (on) null else summary.tag) },
+                                modifier = Modifier.revealed(on),
                                 role = Role.RadioButton,
                             )
                         }

@@ -318,7 +318,6 @@ object PinpointWidget {
         val views = RemoteViews(context.packageName, layoutRes)
         val openPending = openAppIntent(context)
 
-        views.setContentDescription(android.R.id.background, snapshot.contentDescription)
         views.setContentDescription(R.id.widget_header, WidgetState.headerContentDescription(snapshot))
         views.setOnClickPendingIntent(R.id.widget_header, openPending)
 
@@ -371,7 +370,7 @@ object PinpointWidget {
                 views.setViewVisibility(R.id.widget_btn_pause_resume, View.VISIBLE)
                 views.setInt(R.id.widget_btn_pause_resume, "setBackgroundResource", R.drawable.widget_btn_pause)
                 views.setImageViewResource(R.id.widget_icon_pause_resume, R.drawable.ic_widget_pause)
-                views.applyIconTint(context, R.id.widget_icon_pause_resume, R.color.widget_simulated)
+                views.applyIconTint(context, R.id.widget_icon_pause_resume, R.color.widget_on_simulated_container)
                 views.setContentDescription(R.id.widget_btn_pause_resume, context.getString(R.string.widget_pause))
                 views.setOnClickPendingIntent(R.id.widget_btn_pause_resume, actionIntent(context, ACTION_PAUSE, REQ_PAUSE))
             }
@@ -380,7 +379,7 @@ object PinpointWidget {
                 views.setViewVisibility(R.id.widget_btn_pause_resume, View.VISIBLE)
                 views.setInt(R.id.widget_btn_pause_resume, "setBackgroundResource", R.drawable.widget_btn_resume)
                 views.setImageViewResource(R.id.widget_icon_pause_resume, R.drawable.ic_widget_play)
-                views.applyIconTint(context, R.id.widget_icon_pause_resume, R.color.widget_paused)
+                views.applyIconTint(context, R.id.widget_icon_pause_resume, R.color.widget_on_paused_container)
                 views.setContentDescription(R.id.widget_btn_pause_resume, context.getString(R.string.widget_resume))
                 views.setOnClickPendingIntent(R.id.widget_btn_pause_resume, actionIntent(context, ACTION_RESUME, REQ_RESUME))
             }
@@ -488,14 +487,19 @@ object PinpointWidget {
                 else -> R.drawable.widget_chip_bg
             }
             val iconTint = when {
-                fav.active && paused -> R.color.widget_paused
-                fav.active -> R.color.widget_simulated
+                fav.active && paused -> R.color.widget_on_paused_container
+                fav.active -> R.color.widget_on_simulated_container
                 else -> R.color.widget_primary
             }
             val nameColor = when {
                 fav.active && paused -> R.color.widget_on_paused_container
                 fav.active -> R.color.widget_on_simulated_container
                 else -> R.color.widget_on_surface
+            }
+            val tagColor = when {
+                fav.active && paused -> R.color.widget_on_paused_container
+                fav.active -> R.color.widget_on_simulated_container
+                else -> R.color.widget_on_surface_variant
             }
             views.setInt(containerId, "setBackgroundResource", bgRes)
             views.applyIconTint(context, FAV_ICONS[i], iconTint)
@@ -509,6 +513,7 @@ object PinpointWidget {
                 if (tag != null) {
                     views.setViewVisibility(FAV_TAGS[i], View.VISIBLE)
                     views.setTextViewText(FAV_TAGS[i], tag)
+                    views.applyTextColor(context, FAV_TAGS[i], tagColor)
                 } else {
                     views.setViewVisibility(FAV_TAGS[i], View.GONE)
                 }

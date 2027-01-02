@@ -299,4 +299,55 @@ class CoordinateParserTest {
         assertEquals("Toledo, Spain", CoordinateParser.queryText(named))
         assertEquals("Toledo", CoordinateParser.queryText("https://www.google.com/maps/dir//Toledo/@40.1,-3.9,9z"))
     }
+
+    @Test
+    fun mixedDmsAmbiguityGeoEdgeCasesMultiDataPinAmDirectionsAndCommaSwapped() {
+        // 1. Ambiguous whitespace-only mixed prefix+suffix DMS is rejected; explicit/unambiguous splits parse cleanly.
+        assertNull(CoordinateParser.parse("N 40 25 10 3 42 W"))
+        check("N40,4168, 3,7038W", 40.4168, -3.7038)
+        check("N40,4168 3,7038W", 40.4168, -3.7038)
+
+        // 2. geo: edge cases (Null Island without q, geo:// prefix, q coordinate override, numeric q label suppression).
+        val nullIsland = requireNotNull(CoordinateParser.parse("geo:0,0"))
+        assertEquals(0.0, nullIsland.latLng.lat, 1e-9)
+        assertEquals(0.0, nullIsland.latLng.lng, 1e-9)
+        assertNull(nullIsland.label)
+
+        check("geo://40.4168,-3.7038", 40.4168, -3.7038)
+
+        val geoOverride = requireNotNull(CoordinateParser.parse("geo:40.4168,-3.7038?q=41.3874,2.1686(Barcelona)"))
+        assertEquals(41.3874, geoOverride.latLng.lat, 1e-9)
+        assertEquals(2.1686, geoOverride.latLng.lng, 1e-9)
+        assertEquals("Barcelona", geoOverride.label)
+
+        val geoNumericQ = requireNotNull(CoordinateParser.parse("geo:40.4168,-3.7038?q=40.4168,-3.7038"))
+        assertNull(geoNumericQ.label)
+
+        // 3. Last !3d!4d pin wins and directions path terminates before am=.
+        val multiPin = requireNotNull(
+            CoordinateParser.parseUrl("https://www.google.com/maps/place/Cafe/data=!3d40.0!4d-3.0!8m2!3d41.3874!4d2.1686"),
+        )
+        assertEquals(41.3874, multiPin.latLng.lat, 1e-9)
+        assertEquals(2.1686, multiPin.latLng.lng, 1e-9)
+        assertEquals("Cafe", multiPin.label)
+
+        val amDir = requireNotNull(
+            CoordinateParser.parseUrl("https://www.google.com/maps/dir/Madrid/41.3874,2.1686/am=t/@40.9,-0.8,8z"),
+        )
+        assertEquals(41.3874, amDir.latLng.lat, 1e-9)
+        assertEquals(2.1686, amDir.latLng.lng, 1e-9)
+
+        // 4. detectSwapped handles comma-decimals & labeled swapped pairs while rejecting already-valid/URI inputs.
+        val swappedComma = requireNotNull(CoordinateParser.detectSwapped("139,6503; 35,6762"))
+        assertEquals(35.6762, swappedComma.lat, 1e-9)
+        assertEquals(139.6503, swappedComma.lng, 1e-9)
+
+        val swappedLabeledComma = requireNotNull(CoordinateParser.detectSwapped("lat: 139,6503; lon: 35,6762"))
+        assertEquals(35.6762, swappedLabeledComma.lat, 1e-9)
+        assertEquals(139.6503, swappedLabeledComma.lng, 1e-9)
+
+        assertNull(CoordinateParser.detectSwapped("lon: 139.6503, lat: 35.6762"))
+        assertNull(CoordinateParser.detectSwapped("geo:139.6503,35.6762"))
+        assertNull(CoordinateParser.detectSwapped("https://maps.google.com/?q=139.6503,35.6762"))
+    }
 }

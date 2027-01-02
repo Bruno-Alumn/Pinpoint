@@ -5,6 +5,8 @@ import androidx.compose.ui.unit.IntSize
 import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.CameraPosition
 import kotlin.coroutines.CoroutineContext
+import kotlin.math.log2
+import kotlin.math.pow
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Runnable
@@ -127,5 +129,78 @@ class MapStateTest {
         assertTrue(state.animating)
         state.dragged()
         assertFalse(state.animating)
+    }
+
+    @Test
+    fun zoomByPreservesOffCenterFocusPanByWrapsAndClampsAndLayoutSanitizesDensity() {
+        // 1. Off-center zoomBy keeps the geographic point under the focus finger invariant.
+        val state = MapState(CameraPosition(madrid, 12.0))
+        state.layout(IntSize(1080, 2400), density = 3f)
+        state.insets(top = 100f, bottom = 300f, left = 0f)
+        val focus = Offset(220f, 640f)
+        val before = state.toLatLng(focus)
+
+        state.zoomBy(+2.5, focus)
+        assertEquals(14.5, state.zoom, 1e-6)
+        val afterIn = state.toLatLng(focus)
+        assertEquals(before.lat, afterIn.lat, 1e-5)
+        assertEquals(before.lng, afterIn.lng, 1e-5)
+
+        state.zoomBy(-1.5, focus)
+        assertEquals(13.0, state.zoom, 1e-6)
+        val afterOut = state.toLatLng(focus)
+        assertEquals(before.lat, afterOut.lat, 1e-5)
+        assertEquals(before.lng, afterOut.lng, 1e-5)
+
+        // 2. Zoom clamps, non-finite focus guard, and synchronous unattached animateZoom fallback.
+        state.zoomBy(100.0, focus)
+        assertEquals(MapState.MAX_ZOOM, state.zoom, 1e-6)
+        state.zoomBy(-100.0, focus)
+        assertTrue(state.zoom >= 1.0)
+
+        val snapZoom = state.zoom
+        val snapCx = state.cx
+        val snapCy = state.cy
+        state.zoomBy(1.0, Offset(Float.NaN, 0f))
+        assertEquals(snapZoom, state.zoom, 0.0)
+        assertEquals(snapCx, state.cx, 0.0)
+        assertEquals(snapCy, state.cy, 0.0)
+
+        val beforeAnimFocus = state.toLatLng(focus)
+        val beforeAnimZoom = state.zoom
+        state.animateZoom(1.0, focus)
+        assertEquals(beforeAnimZoom + 1.0, state.zoom, 1e-6)
+        assertEquals(beforeAnimFocus.lat, state.toLatLng(focus).lat, 1e-5)
+        assertEquals(beforeAnimFocus.lng, state.toLatLng(focus).lng, 1e-5)
+        state.animateZoom(Double.NaN, focus)
+        assertEquals(beforeAnimZoom + 1.0, state.zoom, 1e-6)
+
+        // 3. panBy wraps cleanly across ±180° antimeridian and clamps vertically at poles.
+        state.jumpTo(LatLng(0.0, 179.9), 10.0)
+        state.panBy(Offset(-400f, 0f))
+        assertTrue(state.cx in 0.0..<1.0)
+        assertTrue("Expected wrap to west hemisphere, got ${state.center.lng}", state.center.lng < -179.0)
+        state.panBy(Offset(800f, 0f))
+        assertTrue("Expected wrap back to east hemisphere, got ${state.center.lng}", state.center.lng > 179.0)
+
+        state.panBy(Offset(0f, 1e7f))
+        val minCy = state.anchor.y / state.worldPx
+        val maxCy = 1.0 - (2400f - state.anchor.y) / state.worldPx
+        assertTrue(state.cy in minCy - 1e-9..maxCy + 1e-9)
+        assertTrue(state.center.lat.isFinite())
+
+        state.panBy(Offset(0f, -1e7f))
+        assertTrue(state.cy in minCy - 1e-9..maxCy + 1e-9)
+        assertTrue(state.center.lat.isFinite())
+
+        // 4. layout sanitizes invalid density (NaN / <= 0) to 1f and enforces minZoom.
+        val raw = MapState(CameraPosition(madrid, 1.0))
+        raw.layout(IntSize(1080, 2400), Float.NaN)
+        assertEquals(256.0 * 2.0.pow(raw.zoom), raw.worldPx, 1e-4)
+        assertTrue(raw.zoom >= log2(2400.0 / 256.0) - 1e-6)
+
+        raw.layout(IntSize(1080, 2400), 0f)
+        assertEquals(256.0 * 2.0.pow(raw.zoom), raw.worldPx, 1e-4)
+        assertTrue(raw.zoom >= log2(2400.0 / 256.0) - 1e-6)
     }
 }
