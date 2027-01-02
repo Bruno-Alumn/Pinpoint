@@ -3,7 +3,6 @@ package io.github.brunoalumn.pinpoint.ui
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -242,67 +241,66 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                 onClear = { filterQuery = "" },
             )
         }
-        AnimatedVisibility(
-            visible = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty() && (showFilterBar || tagFilter != FavoriteTagFilter.All),
-            enter = PinpointMotion.expandEnter,
-            exit = PinpointMotion.expandExit,
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .selectableGroup()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                PinpointChip(
-                    label = "All · ${library.favorites.size}",
-                    selected = tagFilter is FavoriteTagFilter.All,
-                    onClick = {
-                        selectedTag = null
-                        untaggedOnly = false
-                    },
-                    modifier = Modifier.revealed(tagFilter is FavoriteTagFilter.All),
-                    role = Role.RadioButton,
-                )
-                for (summary in tagSummaries) {
-                    val active = tagFilter is FavoriteTagFilter.Tag && tagFilter.name.equals(summary.tag, ignoreCase = true)
-                    PinpointChip(
-                        label = "${summary.tag} · ${summary.count}",
-                        selected = active,
-                        onClick = {
-                            if (active) {
+        val showTagFilterRow = shelf == Shelf.FAVORITES && tagSummaries.isNotEmpty() && (showFilterBar || tagFilter != FavoriteTagFilter.All)
+        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding)) {
+            if (showTagFilterRow) {
+                item(key = "tagFilterRow") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .selectableGroup()
+                            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PinpointChip(
+                            label = "All · ${library.favorites.size}",
+                            selected = tagFilter is FavoriteTagFilter.All,
+                            onClick = {
                                 selectedTag = null
                                 untaggedOnly = false
-                            } else {
-                                selectedTag = summary.tag
-                                untaggedOnly = false
-                            }
-                        },
-                        modifier = Modifier.revealed(active),
-                        role = Role.RadioButton,
-                    )
-                }
-                if (showUntagged) {
-                    val active = tagFilter is FavoriteTagFilter.Untagged
-                    PinpointChip(
-                        label = "Untagged · $untaggedCount",
-                        selected = active,
-                        onClick = {
-                            if (active) {
-                                untaggedOnly = false
-                            } else {
-                                selectedTag = null
-                                untaggedOnly = true
-                            }
-                        },
-                        modifier = Modifier.revealed(active),
-                        role = Role.RadioButton,
-                    )
+                            },
+                            modifier = Modifier.revealed(tagFilter is FavoriteTagFilter.All),
+                            role = Role.RadioButton,
+                        )
+                        for (summary in tagSummaries) {
+                            val active = tagFilter is FavoriteTagFilter.Tag && tagFilter.name.equals(summary.tag, ignoreCase = true)
+                            PinpointChip(
+                                label = "${summary.tag} · ${summary.count}",
+                                selected = active,
+                                onClick = {
+                                    if (active) {
+                                        selectedTag = null
+                                        untaggedOnly = false
+                                    } else {
+                                        selectedTag = summary.tag
+                                        untaggedOnly = false
+                                    }
+                                },
+                                modifier = Modifier.revealed(active),
+                                role = Role.RadioButton,
+                            )
+                        }
+                        if (showUntagged) {
+                            val active = tagFilter is FavoriteTagFilter.Untagged
+                            PinpointChip(
+                                label = "Untagged · $untaggedCount",
+                                selected = active,
+                                onClick = {
+                                    if (active) {
+                                        untaggedOnly = false
+                                    } else {
+                                        selectedTag = null
+                                        untaggedOnly = true
+                                    }
+                                },
+                                modifier = Modifier.revealed(active),
+                                role = Role.RadioButton,
+                            )
+                        }
+                    }
                 }
             }
-        }
-        LazyColumn(contentPadding = PaddingValues(top = 8.dp, bottom = bottomPadding)) {
             when (shelf) {
                 Shelf.FAVORITES -> {
                     if (library.favorites.isEmpty()) item {
@@ -341,7 +339,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                             }
                             PlainIconButton(Icons.Rounded.NearMe, "Teleport to ${place.name}", { vm.teleportTo(place.name, place.at) }, tint = MaterialTheme.colorScheme.secondary)
                             RowMenu(place.name) { close ->
-                                MenuItem("Edit & tags", Icons.Rounded.Edit) { close(); vm.editingFavoriteId = place.id }
+                                MenuItem("Edit favorite", Icons.Rounded.Edit) { close(); vm.editingFavoriteId = place.id }
                                 MenuItem("Remove", Icons.Rounded.DeleteOutline) { close(); vm.removeFavorite(place.id) }
                             }
                         }
@@ -460,7 +458,7 @@ fun LibraryScreen(vm: MainViewModel, units: Units) {
                                             vm.notices.trySend(Notice("Saved to favorites", "Add tags") { vm.editingFavoriteId = saved.id })
                                         }
                                     } else {
-                                        MenuItem("Edit favorite & tags", Icons.Rounded.Edit) {
+                                        MenuItem("Edit favorite", Icons.Rounded.Edit) {
                                             close()
                                             vm.editingFavoriteId = fav.id
                                         }

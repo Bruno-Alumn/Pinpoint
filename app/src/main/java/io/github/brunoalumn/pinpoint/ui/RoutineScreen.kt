@@ -72,9 +72,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -229,35 +231,70 @@ fun RoutineScreen(vm: MainViewModel, units: Units, editor: RoutineEditorState) {
             val missingCount = routine.missingStepCount
             if (missingCount > 0) {
                 val firstMissing = routine.steps.indexOfFirst { !it.hasTarget }
+                val fontScale = LocalDensity.current.fontScale
                 SectionCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            Modifier.weight(1f).semantics(mergeDescendants = true) {},
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Icon(
-                                Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.extra.paused,
-                            )
-                            Text(
-                                if (missingCount == 1) "Choose a place for 1 step to save"
-                                else "Choose a place for $missingCount steps to save",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        if (firstMissing >= 0) {
-                            AccentTextButton("Pick next", {
-                                editor.open = firstMissing
-                                vm.pickStep(firstMissing)
-                            })
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val stack = fontScale >= 1.35f || maxWidth < 300.dp
+                        val warningMessage = if (missingCount == 1) "Choose a place for 1 step to save"
+                        else "Choose a place for $missingCount steps to save"
+                        if (stack) {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.extra.paused,
+                                    )
+                                    Text(
+                                        warningMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (firstMissing >= 0) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        AccentTextButton("Pick next", {
+                                            editor.open = firstMissing
+                                            vm.pickStep(firstMissing)
+                                        })
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    Modifier.weight(1f).semantics(mergeDescendants = true) {},
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.extra.paused,
+                                    )
+                                    Text(
+                                        warningMessage,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (firstMissing >= 0) {
+                                    AccentTextButton("Pick next", {
+                                        editor.open = firstMissing
+                                        vm.pickStep(firstMissing)
+                                    })
+                                }
+                            }
                         }
                     }
                 }
@@ -331,14 +368,16 @@ private fun TimelineStepRow(
     val lineColor = MaterialTheme.colorScheme.outlineVariant
     val activeLineColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
     val chevronAngle by animateFloatAsState(if (expanded) 180f else 0f, label = "stepChevron")
+    val fontScale = LocalDensity.current.fontScale
+    val nodeSize = (26f * fontScale.coerceIn(1f, 1.5f)).dp
 
     Row(
         Modifier
             .fillMaxWidth()
             .drawBehind {
-                val cx = if (layoutDirection == LayoutDirection.Rtl) size.width - 13.dp.toPx() else 13.dp.toPx()
-                val nodeCenterY = 27.dp.toPx()
-                val nodeRadius = 13.dp.toPx()
+                val nodeRadius = nodeSize.toPx() / 2f
+                val cx = if (layoutDirection == LayoutDirection.Rtl) size.width - nodeRadius else nodeRadius
+                val nodeCenterY = 14.dp.toPx() + nodeRadius
                 val stroke = 2.dp.toPx()
                 if (index > 0) {
                     drawLine(
@@ -363,7 +402,7 @@ private fun TimelineStepRow(
         Box(
             Modifier
                 .padding(top = 14.dp, end = 10.dp)
-                .size(26.dp)
+                .size(nodeSize)
                 .clearAndSetSemantics {}
                 .clip(CircleShape)
                 .background(
@@ -387,6 +426,8 @@ private fun TimelineStepRow(
             Text(
                 "${index + 1}",
                 style = MaterialTheme.typography.labelMedium.tabular,
+                maxLines = 1,
+                softWrap = false,
                 color = when {
                     missing -> MaterialTheme.extra.onPausedContainer
                     expanded -> MaterialTheme.colorScheme.onPrimary
@@ -409,7 +450,7 @@ private fun TimelineStepRow(
                         step.name,
                         style = MaterialTheme.typography.titleMedium,
                         color = if (missing) MaterialTheme.extra.onPausedContainer else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = if (fontScale >= 1.35f) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
@@ -642,7 +683,7 @@ private fun ScheduleCard(
         if (clash != null) {
             Text(
                 "$clash starts at the same time. Only one of the two will run.",
-                Modifier.padding(top = 8.dp),
+                Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -694,7 +735,7 @@ internal fun shouldWrapScheduleDays(availableWidthDp: Float, fontScale: Float): 
 /** Whether the time dialog should use keyboard [TimeInput] instead of the radial dial on compact or large-text screens. */
 internal fun shouldUseTimeInput(windowWidthDp: Float, windowHeightDp: Float, fontScale: Float): Boolean {
     val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
-    return windowHeightDp < 480f || windowWidthDp < 360f || safeScale >= 1.45f
+    return windowHeightDp < 540f || windowWidthDp < 360f || safeScale >= 1.45f
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

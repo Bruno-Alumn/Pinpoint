@@ -111,4 +111,55 @@ class VectorTileSecurityTest {
         // Truncated varint length is rejected.
         assertFalse(VectorTile.isValid(bytes(0x1A, 0x80)))
     }
+
+    @Test
+    fun cumulativeFeaturePointCapWireTypesOverlongVarintsZeroExtentAndNameLanguage() {
+        // 1. Cumulative MAX_FEATURE_POINTS (131_072) exceeded with real backing coordinate bytes.
+        val moveCmd = varint((1L shl 3) or 1L) + bytes(0, 0)
+        val lineCount = 131_072L
+        val lineCmd = varint((lineCount shl 3) or 2L)
+        val hugeGeom = ByteArray(moveCmd.size + lineCmd.size + (lineCount * 2).toInt())
+        System.arraycopy(moveCmd, 0, hugeGeom, 0, moveCmd.size)
+        System.arraycopy(lineCmd, 0, hugeGeom, moveCmd.size, lineCmd.size)
+        val hugeTile = field(
+            3,
+            string(1, "water") + field(2, bytes(3 shl 3, 2) + field(4, hugeGeom)),
+        )
+        assertThrows(IllegalArgumentException::class.java) { VectorTile.decode(hugeTile) }
+
+        // 2. Malformed protobuf framing: invalid wire types (3, 6, 7), overlong >64-bit varint, negative length, truncated fixed32/64.
+        val malformedPayloads = listOf(
+            bytes((1 shl 3) or 3), // deprecated start-group wire type
+            bytes((1 shl 3) or 6), // invalid wire type 6
+            bytes((1 shl 3) or 7), // invalid wire type 7
+            bytes((1 shl 3) or 0) + ByteArray(11) { 0x80.toByte() }, // >64-bit varint
+            bytes((3 shl 3) or 2) + bytes(0xFF, 0xFF, 0xFF, 0xFF, 0x0F), // negative int length
+            bytes((1 shl 3) or 5, 1, 2), // truncated fixed32 (only 2 bytes)
+            bytes((1 shl 3) or 1, 1, 2, 3, 4), // truncated fixed64 (only 4 bytes)
+        )
+        for (bad in malformedPayloads) {
+            assertThrows(IllegalArgumentException::class.java) { VectorTile.decode(bad) }
+            assertFalse(VectorTile.isValid(bad))
+        }
+
+        // 3. extent = 0 clamps safely (no divide-by-zero), and LineTo without prior MoveTo is dropped cleanly.
+        val lineOnlyGeom = varint((1L shl 3) or 2L) + bytes(2, 2)
+        val polygon = bytes(9, 6, 12, 18, 10, 12, 24, 44, 15)
+        val zeroExtentTile = field(
+            3,
+            string(1, "water") +
+                bytes((5 shl 3) or 0, 0) + // extent = 0
+                field(2, bytes(3 shl 3, 2) + field(4, lineOnlyGeom)) +
+                field(2, bytes(3 shl 3, 3) + field(4, polygon)),
+        )
+        val water = VectorTile.decode(zeroExtentTile)["water"]
+        assertEquals(1, water.size)
+        assertTrue(water.single().points.isNotEmpty())
+
+        // 4. Legacy ISO-639 language codes normalize cleanly.
+        assertEquals("he", nameLanguage("iw"))
+        assertEquals("id", nameLanguage("in"))
+        assertEquals("yi", nameLanguage("ji"))
+        assertEquals("es", nameLanguage("es"))
+    }
 }

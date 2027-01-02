@@ -804,4 +804,110 @@ class AutomationCoreTest {
         assertFalse("still to come", Automation.isRunningLate(due, nowMs = due - 1))
         assertFalse("too long ago", Automation.isRunningLate(due, nowMs = due + Automation.MAX_STALE_ALARM_MS + 1))
     }
+
+    @Test fun `step leaveAt handles dst spring-forward gap, fall-back earlier offset, and exact 19h late boundary`() {
+        // Spring-forward gap on 2027-03-28 (02:00 -> 03:00 in Europe/Madrid).
+        val beforeGap = ZonedDateTime.of(2027, 3, 28, 1, 30, 0, 0, zone).toInstant().toEpochMilli()
+        val shiftedGap = ZonedDateTime.of(2027, 3, 28, 3, 30, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(shiftedGap, Step(home, until = 2 * 60 + 30).leaveAt(beforeGap, zone))
+
+        val afterGap = ZonedDateTime.of(2027, 3, 28, 3, 40, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(afterGap, Step(home, until = 2 * 60 + 30).leaveAt(afterGap, zone))
+
+        // Fall-back earlier offset on 2026-10-25 (02:00..03:00 repeats +02:00 then +01:00).
+        val first0215 = ZonedDateTime.of(2026, 10, 25, 2, 15, 0, 0, zone).withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+        val first0245 = ZonedDateTime.of(2026, 10, 25, 2, 45, 0, 0, zone).withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+        assertEquals(first0245, Step(home, until = 2 * 60 + 45).leaveAt(first0215, zone))
+
+        val first0250 = ZonedDateTime.of(2026, 10, 25, 2, 50, 0, 0, zone).withEarlierOffsetAtOverlap().toInstant().toEpochMilli()
+        val second0230 = ZonedDateTime.of(2026, 10, 25, 2, 30, 0, 0, zone).withLaterOffsetAtOverlap().toInstant().toEpochMilli()
+        assertEquals(second0230, Step(home, until = 2 * 60 + 30).leaveAt(first0250, zone))
+
+        // Exact 19h LATE_MS boundary on normal 24h day (2026-12-21).
+        val noon = ZonedDateTime.of(2026, 12, 21, 12, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val nextMorning7 = ZonedDateTime.of(2026, 12, 22, 7, 0, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(nextMorning7, Step(home, until = 7 * 60).leaveAt(noon, zone))
+
+        val minuteBeforeNoon = ZonedDateTime.of(2026, 12, 21, 11, 59, 0, 0, zone).toInstant().toEpochMilli()
+        assertEquals(minuteBeforeNoon, Step(home, until = 7 * 60).leaveAt(minuteBeforeNoon, zone))
+    }
+
+    @Test fun `rapid start superseding in-flight directions lookup never leaks stale route or wipes replacement`() = runTest {
+        val baseStage = FakeStage(this)
+        val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val gate = kotlinx.coroutines.CompletableDeferred<List<Suggestion>>()
+        val gatedStage = object : Stage by baseStage {
+            override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> {
+                started.complete(Unit)
+                return gate.await()
+            }
+        }
+        val runner = RoutineRunner(gatedStage, backgroundScope)
+        baseStage.session.teleport("Home", home.at)
+
+        // Synthetic id="" so step 0 enters directions() immediately instead of coercing to TELEPORT.
+        val r1 = Routine(id = "", name = "Slow", steps = listOf(Step(work, by = Travel.WALK, linger = false)))
+        val r2 = Routine(
+            id = "r2",
+            name = "Fast",
+            steps = listOf(Step(home, minutes = 30, linger = false), Step(work, by = Travel.TELEPORT, linger = false)),
+        )
+        runner.start(r1)
+        assertTrue("r1 must have entered directions lookup", started.isCompleted)
+
+        runner.start(r2)
+        val line = listOf(home.at.toRoutePoint(), work.at.toRoutePoint())
+        val trip = TripBuilder().apply { road(TravelMode.WALK, line, listOf(1.4), emptySet()) }.build()!!
+        gate.complete(listOf(Suggestion(DirectionsMode.WALK, trip)))
+        advanceTimeBy(5_000L)
+        runCurrent()
+
+        assertEquals("r2", runner.status.value?.routine?.id)
+        assertEquals("r2", baseStage.run?.routine?.id)
+        assertNotNull(baseStage.alarm)
+        assertEquals("Home", baseStage.session.state.value.name)
+        assertNull("stale r1 route must not leak onto r2", baseStage.session.state.value.route)
+        runner.cancel()
+    }
+
+    @Test fun `skipping out of a paused stay into a transit step proceeds immediately instead of re-blocking`() = runTest {
+        val baseStage = FakeStage(this)
+        val transitStage = object : Stage by baseStage {
+            override suspend fun directions(from: LatLng, to: LatLng, mode: DirectionsMode, departAt: Long): List<Suggestion> {
+                val line = listOf(from.toRoutePoint(), to.toRoutePoint())
+                val trip = TripBuilder().apply { road(TravelMode.WALK, line, listOf(1.4), emptySet()) }.build()!!
+                // Departure 20 minutes in the future to exercise the pre-departure guard.
+                return listOf(Suggestion(mode, trip, startsAt = departAt + 20 * 60_000L))
+            }
+        }
+        val runner = RoutineRunner(transitStage, backgroundScope)
+        val routine = Routine(
+            id = "paused-skip-transit",
+            name = "Commute",
+            steps = listOf(
+                Step(home, minutes = 30, linger = false),
+                Step(work, by = Travel.TRANSIT, linger = false),
+            ),
+        )
+        runner.start(routine)
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(0, runner.status.value?.step)
+
+        // Pause during stay at Home, then skip while paused.
+        baseStage.session.pause()
+        advanceTimeBy(2_000L)
+        runCurrent()
+        assertEquals(io.github.brunoalumn.pinpoint.mock.RunState.PAUSED, baseStage.session.state.value.run)
+
+        runner.skip()
+        advanceTimeBy(5_000L)
+        runCurrent()
+
+        assertEquals("skipping paused stay must advance into transit route", 1, runner.status.value?.step)
+        assertEquals("On the way to Work", runner.status.value?.text)
+        assertEquals(io.github.brunoalumn.pinpoint.mock.MoveMode.ROUTE, baseStage.session.state.value.mode)
+        assertEquals(io.github.brunoalumn.pinpoint.mock.RunState.RUNNING, baseStage.session.state.value.run)
+        runner.cancel()
+    }
 }

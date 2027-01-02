@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -123,7 +125,7 @@ internal object LingerUiLogic {
             BuildingLookupState.OFFLINE ->
                 "Building outlines need a connection" to "An area works without one."
             BuildingLookupState.NOT_FOUND ->
-                "No building outline at this spot" to "Wandering nearby, or switch to Area."
+                "No building here" to "Wandering nearby, or switch to an area."
             BuildingLookupState.IDLE, BuildingLookupState.SEARCHING, BuildingLookupState.FOUND -> null
         }
     }
@@ -263,47 +265,95 @@ private fun BuildingFallbackCard(
     onSwitchToArea: () -> Unit,
 ) {
     val extra = MaterialTheme.extra
+    val fontScale = LocalDensity.current.fontScale
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
-        color = extra.pausedContainer.copy(alpha = if (extra.dark) 0.65f else 0.72f),
+        color = extra.pausedContainer,
         contentColor = extra.onPausedContainer,
         border = BorderStroke(1.dp, extra.paused.copy(alpha = 0.35f)),
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Icon(
-                imageVector = if (offline) Icons.Rounded.CloudOff else Icons.Rounded.Radar,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = extra.paused,
-            )
-            Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = extra.onPausedContainer,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = extra.onPausedContainer.copy(alpha = 0.82f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stack = fontScale >= 1.35f || maxWidth < 320.dp
+            if (stack) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (offline) Icons.Rounded.CloudOff else Icons.Rounded.Radar,
+                            contentDescription = null,
+                            modifier = Modifier.padding(top = 2.dp).size(18.dp),
+                            tint = extra.paused,
+                        )
+                        Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = extra.onPausedContainer,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = extra.onPausedContainer.copy(alpha = 0.85f),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    PinpointChip(
+                        label = "Area",
+                        selected = false,
+                        onClick = onSwitchToArea,
+                        modifier = Modifier.align(Alignment.End),
+                        icon = Icons.Rounded.Radar,
+                        accent = extra.simulated,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (offline) Icons.Rounded.CloudOff else Icons.Rounded.Radar,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = extra.paused,
+                    )
+                    Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}) {
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = extra.onPausedContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extra.onPausedContainer.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    PinpointChip(
+                        label = "Area",
+                        selected = false,
+                        onClick = onSwitchToArea,
+                        icon = Icons.Rounded.Radar,
+                        accent = extra.simulated,
+                    )
+                }
             }
-            PinpointChip(
-                label = "Area",
-                selected = false,
-                onClick = onSwitchToArea,
-                icon = Icons.Rounded.Radar,
-                accent = extra.simulated,
-            )
         }
     }
 }
@@ -397,6 +447,7 @@ private fun LingerRadiusPicker(
                         slider = LingerConfig.radiusToSlider(preset)
                         onCommit(preset)
                     },
+                    modifier = Modifier.revealed(active),
                     accent = chipAccent,
                     role = Role.RadioButton,
                     horizontalPadding = 9.dp,

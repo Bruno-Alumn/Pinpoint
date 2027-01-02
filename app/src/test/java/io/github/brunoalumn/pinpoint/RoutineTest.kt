@@ -652,4 +652,40 @@ class RoutineTest {
         assertEquals("one skip is enough", MoveMode.ROUTE, stage.state.value.mode)
         assertEquals("On the way to Work", runner.status.value!!.text)
     }
+
+    @Test fun `repeat routine pauses and resumes cleanly during return lap`() = day { stage, runner ->
+        val loopRoutine = Routine(
+            "r",
+            "Loop",
+            listOf(
+                Step(home, minutes = 5, linger = false),
+                Step(work, by = Travel.WALK, minutes = 5, linger = false),
+            ),
+            AtEnd.REPEAT,
+        )
+        runner.start(loopRoutine)
+        minutes(5 + 15 + 5 + 3)
+        assertEquals("On the way to Home", runner.status.value!!.text)
+        assertEquals(1, stage.run!!.lap)
+        assertEquals(0, stage.run!!.step)
+        assertEquals(MoveMode.ROUTE, stage.state.value.mode)
+
+        stage.session.pause()
+        val frozen = stage.state.value.route!!.travelled
+        minutes(20)
+        assertEquals(RunState.PAUSED, stage.state.value.run)
+        assertEquals(frozen, stage.state.value.route!!.travelled, 1e-6)
+        assertEquals("On the way to Home", runner.status.value!!.text)
+        assertEquals(1, stage.run!!.lap)
+
+        stage.session.resume()
+        minutes(8)
+        assertTrue(near(stage, home))
+        assertTrue(runner.status.value!!.text.startsWith("At Home until"))
+        assertEquals(1, stage.run!!.lap)
+        minutes(6)
+        assertEquals("On the way to Work", runner.status.value!!.text)
+        assertEquals(1, stage.run!!.step)
+        assertEquals(1, stage.run!!.lap)
+    }
 }

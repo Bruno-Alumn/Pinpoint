@@ -765,4 +765,65 @@ class DataStoreAndCacheTest {
             pool.shutdownNow()
         }
     }
+
+    @Test fun `disk tile cache removeUnsaved, quota enforcement for partial saved areas, and concurrent remove-put consistency`() = runBlocking {
+        val dir = folder.newFolder("tiles_v1524")
+        val cache = DiskTileCache(dir, maxBytes = 300L)
+        val tile = ByteArray(100) { 3 }
+
+        // 1. Partial saved region quota: brand-new missing tiles cannot push total above limitBytes,
+        // while an in-place refresh of an already-cached saved tile is still spared.
+        assertTrue(cache.put("clean/1/0/0", tile))
+        assertTrue(cache.put("clean/1/0/1", tile))
+        assertTrue(cache.put("clean/1/0/2", tile))
+        cache.keepSaved(setOf("clean/1/0/0", "clean/1/0/1", "clean/1/0/2", "clean/1/0/missing"))
+        assertFalse("new missing tile in savedKeys must not exceed budget", cache.put("clean/1/0/missing", tile))
+        assertEquals(300L, cache.sizeBytes)
+        assertFalse(cache.contains("clean/1/0/missing"))
+        assertTrue("in-place refresh of cached saved tile succeeds", cache.put("clean/1/0/0", ByteArray(110) { 9 }))
+        assertEquals(310L, cache.sizeBytes)
+
+        // 2. removeUnsaved spares saved and arriving keys while deleting unprotected keys.
+        cache.setMaxBytes(1_000L)
+        assertTrue(cache.put("clean/1/0/free", tile))
+        cache.keepingArriving(setOf("clean/1/0/arriving")) {
+            assertTrue(cache.put("clean/1/0/arriving", tile))
+            val removed = cache.removeUnsaved(listOf("clean/1/0/0", "clean/1/0/arriving", "clean/1/0/free"))
+            assertEquals(1, removed)
+            assertTrue("saved tile spared", cache.contains("clean/1/0/0"))
+            assertTrue("arriving tile spared", cache.contains("clean/1/0/arriving"))
+            assertFalse("unprotected tile deleted", cache.contains("clean/1/0/free"))
+        }
+
+        // 3. Concurrent remove() and put() on the same key must never leave phantom metadata without a backing file.
+        val raceDir = folder.newFolder("tiles_race_unlink")
+        val raceCache = DiskTileCache(raceDir, maxBytes = 100_000L)
+        val pool = Executors.newFixedThreadPool(2)
+        val phantom = java.util.concurrent.atomic.AtomicInteger(0)
+        val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+        try {
+            val f1 = pool.submit {
+                repeat(200) { i ->
+                    val k = "clean/10/0/${i % 4}"
+                    raceCache.put(k, ByteArray(64) { i.toByte() })
+                }
+                stop.set(true)
+            }
+            val f2 = pool.submit {
+                while (!stop.get()) {
+                    for (j in 0 until 4) raceCache.remove(listOf("clean/10/0/$j"))
+                }
+            }
+            f1.get(10, TimeUnit.SECONDS)
+            f2.get(10, TimeUnit.SECONDS)
+            // After quiescence, every key present in index must have a readable backing file on disk.
+            for (j in 0 until 4) {
+                val k = "clean/10/0/$j"
+                if (raceCache.contains(k) && raceCache.get(k) == null) phantom.incrementAndGet()
+            }
+            assertEquals("no phantom metadata entries after concurrent remove/put", 0, phantom.get())
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }

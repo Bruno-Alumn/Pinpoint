@@ -6,6 +6,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -47,10 +49,15 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
@@ -67,6 +74,7 @@ import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.mock.MockAccess
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import io.github.brunoalumn.pinpoint.ui.theme.tabularLtr
 import io.github.brunoalumn.pinpoint.widget.PinpointWidget
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -234,17 +242,26 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
                 ) { v -> set { it.copy(units = v) } }
                 Line()
                 val widgetPinSupported = remember { PinpointWidget.isPinSupported(context) }
-                TextRow(
-                    title = "Home screen widget",
-                    detail = when {
-                        widgetCount == 1 -> "1 widget on your home screen"
-                        widgetCount > 1 -> "$widgetCount widgets on your home screen"
-                        widgetPinSupported -> "Teleport, pause and stop without opening Pinpoint"
-                        else -> "Add it from your launcher's list of widgets"
-                    },
-                    onClick = if (widgetPinSupported) vm::pinHomeWidget else null,
-                ) {
-                    if (widgetPinSupported) RowAction(if (widgetCount > 0) "Add another" else "Add", vm::pinHomeWidget)
+                if (widgetPinSupported) {
+                    ActionTextRow(
+                        title = "Home screen widget",
+                        detail = when {
+                            widgetCount == 1 -> "1 widget on your home screen"
+                            widgetCount > 1 -> "$widgetCount widgets on your home screen"
+                            else -> "Teleport, pause and stop without opening Pinpoint"
+                        },
+                        actionLabel = if (widgetCount > 0) "Add another" else "Add",
+                        onClick = vm::pinHomeWidget,
+                    )
+                } else {
+                    TextRow(
+                        title = "Home screen widget",
+                        detail = when {
+                            widgetCount == 1 -> "1 widget on your home screen"
+                            widgetCount > 1 -> "$widgetCount widgets on your home screen"
+                            else -> "Add it from your launcher's list of widgets"
+                        },
+                    )
                 }
             }
 
@@ -269,22 +286,22 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
 
             Group("Backup") {
                 val backupDetail = remember(library) { PinpointBackup.librarySummary(library) }
-                TextRow(
+                ActionTextRow(
                     title = "Export backup",
                     detail = backupDetail,
-                    onClick = if (vm.backupBusy) null else ({ showExportDialog = true }),
-                ) {
-                    RowAction("Export", { showExportDialog = true }, enabled = !vm.backupBusy)
-                }
+                    actionLabel = "Export",
+                    enabled = !vm.backupBusy,
+                    onClick = { showExportDialog = true },
+                )
                 Line()
                 val launchImport = { openBackup.launch(arrayOf("application/json", "text/plain", "*/*")) }
-                TextRow(
+                ActionTextRow(
                     title = "Import backup",
-                    detail = "Restore favorites, routes, routines or settings from JSON",
-                    onClick = if (vm.backupBusy) null else launchImport,
-                ) {
-                    RowAction(if (vm.backupBusy) "Wait" else "Import", launchImport, enabled = !vm.backupBusy)
-                }
+                    detail = "Restore favorites, routes, routines or settings from a backup file",
+                    actionLabel = if (vm.backupBusy) "Working…" else "Import",
+                    enabled = !vm.backupBusy,
+                    onClick = launchImport,
+                )
             }
 
             Group("Offline maps", Modifier.marks(SettingsSection.STORAGE)) {
@@ -334,44 +351,49 @@ fun SettingsScreen(vm: MainViewModel, settings: Settings) {
 @Composable
 private fun UpdateRow(vm: MainViewModel) {
     val updates = vm.updates
-    when (val state = updates.state) {
-        UpdateState.Idle -> TextRow("App updates", "Signed releases from GitHub") {
-            RowAction("Check", { updates.check() })
-        }
-        UpdateState.Checking -> TextRow("App updates", "Checking GitHub Releases…") {
-            RowAction("Checking", {}, enabled = false)
-        }
-        UpdateState.UpToDate -> TextRow("App updates", "You are on the latest version") {
-            RowAction("Check", { updates.check() })
-        }
-        is UpdateState.Available -> TextRow(
-            "Pinpoint ${state.update.version} available",
-            if (state.update.apkSize > 0) "Signed APK (${Format.bytes(state.update.apkSize)})" else "Signed APK from GitHub",
-        ) {
-            RowAction("Update", { updates.download(state.update) })
-        }
-        is UpdateState.Downloading -> TextRow(
-            "Pinpoint ${state.update.version}",
-            state.percent?.takeIf { it >= 0 }?.let { "Downloading… $it%" } ?: "Downloading…",
-        ) {
-            RowAction("Cancel", updates::cancelDownload)
-        }
-        is UpdateState.ReadyToInstall -> {
-            val session by vm.session.state.collectAsStateWithLifecycle()
-            TextRow(
-                "Pinpoint ${state.update.version} ready",
-                when {
-                    !session.injecting -> "Tap Install to update in place"
-                    // Before Android 11 there is no telling whether the update or the user ended the session.
-                    Build.VERSION.SDK_INT < 30 -> "Installing ends the mock location"
-                    else -> "The mock location carries on once it is installed"
-                },
-            ) {
-                RowAction("Install", { updates.install(state.apk) })
+    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }) {
+        when (val state = updates.state) {
+            UpdateState.Idle -> TextRow("App updates", "Signed releases from GitHub", stackTrailing = true) {
+                RowAction("Check", { updates.check() })
             }
-        }
-        is UpdateState.Error -> TextRow("App updates", state.message) {
-            RowAction("Retry", { state.update?.let(updates::download) ?: updates.check() })
+            UpdateState.Checking -> TextRow("App updates", "Checking GitHub Releases…", stackTrailing = true) {
+                RowAction("Checking", {}, enabled = false)
+            }
+            UpdateState.UpToDate -> TextRow("App updates", "You are on the latest version", stackTrailing = true) {
+                RowAction("Check", { updates.check() })
+            }
+            is UpdateState.Available -> TextRow(
+                "Pinpoint ${state.update.version} available",
+                if (state.update.apkSize > 0) "Signed APK (${Format.bytes(state.update.apkSize)})" else "Signed APK from GitHub",
+                stackTrailing = true,
+            ) {
+                RowAction("Update", { updates.download(state.update) })
+            }
+            is UpdateState.Downloading -> TextRow(
+                "Pinpoint ${state.update.version}",
+                state.percent?.takeIf { it >= 0 }?.let { "Downloading… $it%" } ?: "Downloading…",
+                stackTrailing = true,
+            ) {
+                RowAction("Cancel", updates::cancelDownload)
+            }
+            is UpdateState.ReadyToInstall -> {
+                val session by vm.session.state.collectAsStateWithLifecycle()
+                TextRow(
+                    "Pinpoint ${state.update.version} ready",
+                    when {
+                        !session.injecting -> "Tap Install to update in place"
+                        // Before Android 11 there is no telling whether the update or the user ended the session.
+                        Build.VERSION.SDK_INT < 30 -> "Installing ends the mock location"
+                        else -> "The mock location carries on once it is installed"
+                    },
+                    stackTrailing = true,
+                ) {
+                    RowAction("Install", { updates.install(state.apk) })
+                }
+            }
+            is UpdateState.Error -> TextRow("App updates", state.message, stackTrailing = true) {
+                RowAction("Retry", { state.update?.let(updates::download) ?: updates.check() })
+            }
         }
     }
 }
@@ -389,20 +411,96 @@ private fun Group(title: String, modifier: Modifier = Modifier, topPadding: Dp =
 private fun Line() = HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
 
 @Composable
-private fun TextRow(title: String, detail: String?, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) = Row(
-    Modifier.fillMaxWidth().then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-        .heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
+private fun TextRow(
+    title: String,
+    detail: String?,
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    stackTrailing: Boolean = false,
+    trailing: @Composable () -> Unit = {},
 ) {
-    Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val fontScale = LocalDensity.current.fontScale
+    val base = modifier
+        .fillMaxWidth()
+        .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        .heightIn(min = 64.dp)
+        .padding(horizontal = 16.dp, vertical = 10.dp)
+    if (stackTrailing) {
+        BoxWithConstraints(base) {
+            if (fontScale >= 1.45f || maxWidth < 300.dp) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                        Text(title, style = MaterialTheme.typography.bodyLarge)
+                        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        trailing()
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
+                        Text(title, style = MaterialTheme.typography.bodyLarge)
+                        if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    trailing()
+                }
+            }
+        }
+    } else {
+        Row(base, verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            trailing()
+        }
     }
-    trailing()
+}
+
+/** Single-focus-stop clickable row with a styled trailing action label that stacks cleanly at large font scales. */
+@Composable
+private fun ActionTextRow(
+    title: String,
+    detail: String?,
+    actionLabel: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    val actionColor = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        if (fontScale >= 1.45f || maxWidth < 300.dp) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    actionLabel,
+                    Modifier.align(Alignment.End).padding(top = 2.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = actionColor,
+                )
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    if (detail != null) Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text(actionLabel, style = MaterialTheme.typography.labelLarge, color = actionColor)
+            }
+        }
+    }
 }
 
 @Composable
-private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () -> Unit) = TextRow(title, detail, onClick) {
+private fun StatusRow(title: String, detail: String, ok: Boolean, onClick: () -> Unit) = TextRow(title, detail, onClick = onClick) {
     if (ok) {
         Icon(Icons.Rounded.CheckCircle, "Ready", Modifier.size(22.dp), tint = MaterialTheme.extra.live)
     } else {
@@ -430,10 +528,11 @@ private fun ColumnScope.SetupRows(complete: Boolean, items: List<SetupItem>) {
         detail = ready.takeIf { !expanded }
             ?.mapIndexed { i, it -> if (i == 0) it.title else it.title.replaceFirstChar(Char::lowercase) }?.joinToString(", "),
         onClick = { expanded = !expanded },
+        modifier = Modifier.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
     ) {
         Icon(
             Icons.Rounded.ExpandMore,
-            if (expanded) "Hide" else "Show",
+            null,
             Modifier.size(22.dp).rotate(turn),
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -508,7 +607,7 @@ private fun AltitudeField(meters: Double, units: Units, onChange: (Double) -> Un
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
         isError = parsedMeters == null,
         supportingText = if (parsedMeters == null) "From $minDisplay to $maxDisplay $unitSuffix" else null,
-        textStyle = MaterialTheme.typography.bodyLarge.tabular,
+        textStyle = MaterialTheme.typography.bodyLarge.tabularLtr,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions { focus.clearFocus() },
     )

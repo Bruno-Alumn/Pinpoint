@@ -279,4 +279,46 @@ class TripTest {
         val spot = RoutePoint(40.4168, -3.7038)
         assertNull(TripBuilder().apply { road(TravelMode.WALK, listOf(spot, spot), listOf(1.4), emptySet()) }.build())
     }
+
+    @Test fun `fits rejects infinite limits and gapped legs, activityAt covers walk halts, and withStops binds first pass`() {
+        val path = line(200.0 to 90.0, 200.0 to 90.0, 200.0 to 90.0)
+        // Infinite and non-positive limits are rejected.
+        assertFalse(Trip(listOf(TripLeg(TravelMode.DRIVE, 0, 3)), listOf(10.0, Double.NEGATIVE_INFINITY, 10.0)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.DRIVE, 0, 3)), listOf(10.0, Double.POSITIVE_INFINITY, 10.0)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.DRIVE, 0, 3)), listOf(10.0, 0.0, 10.0)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.DRIVE, 0, 3)), listOf(10.0, -2.0, 10.0)).fits(path))
+        // Non-contiguous, overlapping, zero-length, wrong-start legs, and invalid halts are rejected.
+        assertFalse(Trip(listOf(TripLeg(TravelMode.WALK, 0, 1), TripLeg(TravelMode.WALK, 2, 3)), listOf(1.4, 1.4, 1.4)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.WALK, 0, 2), TripLeg(TravelMode.WALK, 1, 3)), listOf(1.4, 1.4, 1.4)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.WALK, 0, 0), TripLeg(TravelMode.WALK, 0, 3)), listOf(1.4, 1.4, 1.4)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.WALK, 1, 3)), listOf(1.4, 1.4, 1.4)).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.WALK, 0, 3)), listOf(1.4, 1.4, 1.4), listOf(Halt(-1, 5.0))).fits(path))
+        assertFalse(Trip(listOf(TripLeg(TravelMode.WALK, 0, 3)), listOf(1.4, 1.4, 1.4), listOf(Halt(1, Double.POSITIVE_INFINITY))).fits(path))
+
+        // Timeline.activityAt covers WALK halt, summed halts at the same vertex, and unnamed vehicle modes.
+        val multiTrip = Trip(
+            legs = listOf(
+                TripLeg(TravelMode.WALK, 0, 1),
+                TripLeg(TravelMode.CYCLE, 1, 2),
+                TripLeg(TravelMode.FERRY, 2, 3, line = ""),
+            ),
+            limits = listOf(1.4, 5.0, 8.0),
+            halts = listOf(Halt(0, 5.0), Halt(0, 5.0), Halt(1, 15.0)),
+        )
+        assertTrue(multiTrip.fits(path))
+        val tl = Timeline(path, multiTrip)
+        assertEquals("Waiting to cross", tl.activityAt(4.0))
+        assertEquals("Waiting to cross", tl.activityAt(8.0)) // summed 5s + 5s halt at vertex 0
+        assertEquals("Cycling", tl.activityAt(tl.seconds * 0.6))
+        assertEquals("On ferry", tl.activityAt(tl.seconds - 5.0))
+        assertEquals("cable car", TripLeg(TravelMode.CABLE, 0, 1, line = null).vehicle)
+        val cableTl = Timeline(line(200.0 to 90.0), Trip(listOf(TripLeg(TravelMode.CABLE, 0, 1, line = null)), listOf(5.0)))
+        assertEquals("On cable car", cableTl.activityAt(cableTl.seconds * 0.5))
+
+        // TripBuilder.withStops on an out-and-back path binds a midpoint stop to the first outbound pass.
+        val outAndBack = line(200.0 to 90.0, 200.0 to 90.0, 200.0 to 270.0, 200.0 to 270.0)
+        val midBeside = Geo.destination(outAndBack[1].latLng, 0.0, 5.0)
+        val (_, marks) = TripBuilder.withStops(outAndBack, listOf(midBeside))
+        assertTrue("stop must bind to outbound pass (mark=${marks.single()})", marks.single() <= 2)
+    }
 }

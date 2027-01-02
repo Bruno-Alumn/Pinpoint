@@ -2,6 +2,21 @@
 
 All notable changes to Pinpoint are documented here.
 
+## 1.15.24
+
+Stronger location permission and background-restart reliability, tighter offline cache protection, and deeper large-text, landscape, contrast, and accessibility craft.
+
+### Reliability
+- **My location**: tapping My location with approximate-only location permission or a revoked permission no longer crashes on devices without the fused provider.
+- **Routine restarts**: when Android restarts the background location service for a running routine on Android 12+, the service now enters the foreground before resuming routine steps so Android does not block the restart.
+- **Skipping paused stays**: skipping out of a paused stay into a public transport step now leaves right away instead of getting stuck waiting while paused.
+- **Offline maps & cache**: tile cleanup coordinates across screens and respects the cache size limit for partial saved areas, file unlinking runs atomically under the cache lock to prevent stale index entries, and failed tile refreshes are no longer counted as updated.
+
+### Design
+- **Large text & narrow screens**: numbered step circles in Directions and Routines scale with text size, route player status/ETA and distance footers stack cleanly, live session and offline pills keep their stop/cancel buttons visible, elevation/speed profile controls wrap cleanly, building fallback cards and Settings/Offline rows stack without crushing labels, and Favorite dialog tag controls adapt at 2x text.
+- **Compact & landscape**: the routine preview keeps Edit and Run now pinned below the scrolling timeline, Directions avoids nested scrolling for short result lists, Library scrolls favorite tag filters with the list, and the time picker switches to keyboard entry below 540 dp height.
+- **Contrast, accessibility & RTL**: unchecked backup checkboxes, mid-tone transit line badges, and satellite map credits meet stronger contrast; chips expose native switch/tab/radio states; sliders, chips, segmented controls, and icon controls meet comfortable touch targets; Settings rows avoid duplicate TalkBack focus stops; dynamic warnings and update statuses announce politely; and coordinates and altitude stay left-to-right in right-to-left locales.
+
 ## 1.15.23
 
 Cleaner cache concurrency, stronger contrast, TalkBack focus hygiene, and RTL polish.

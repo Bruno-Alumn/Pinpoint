@@ -184,6 +184,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
         var before = stage.state.value.name
         var lap = startLap
         var along = startAlong
+        var skippedWhilePaused = false
         // Once mocking is on, stopping it or steering by hand means the user has taken over.
         var watch: Job? = null
         var watchingLoop = false
@@ -209,7 +210,8 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
             // A saved routine starts at its first place, whatever that step was before the steps were rearranged.
             else if (index == 0 && routine.id.isNotEmpty()) step = step.copy(by = Travel.TELEPORT)
             if (deadline == null) {
-                var skippedAhead = false
+                var skippedAhead = skippedWhilePaused
+                skippedWhilePaused = false
                 // Looking up the way can take a while, and being cut off meanwhile must not lose the routine.
                 stage.remember(RoutineRun(routine, index, null, lap, stage.state.value.position))
                 if (plan == null) {
@@ -217,7 +219,9 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                     val skips = skipSignal.value
                     plan = plan(step, before, stage.now())
                     // Pausing meanwhile gives the real location back, which setting off now would undo.
-                    if (!waiting && stage.state.value.run == RunState.PAUSED) skippedAhead = holdWhilePaused(skips)
+                    if (!waiting && stage.state.value.run == RunState.PAUSED) {
+                        skippedAhead = skippedAhead || holdWhilePaused(skips)
+                    }
                     val found = plan
                     val kept = spare
                     if (found != null && kept != null && kept.quality < found.quality) plan = kept
@@ -296,6 +300,7 @@ class RoutineRunner(private val stage: Stage, private val scope: CoroutineScope)
                     show(routine, index, "At ${step.name} until ${clock(updatedTarget)}", staying = true)
                 },
             )
+            skippedWhilePaused = hurried && stage.state.value.run == RunState.PAUSED
             if (!hurried && !targetAdjusted && ahead.isCompleted && !ahead.isCancelled) {
                 val prepared = ahead.await()
                 val expiredTransit = prepared?.departs != null && prepared.departs + STALE_DEPARTURE_MS < stage.now()

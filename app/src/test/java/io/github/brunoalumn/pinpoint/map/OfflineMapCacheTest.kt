@@ -706,4 +706,32 @@ class OfflineMapCacheTest {
         val satPlan = OfflineRegionPlanner.plan(coverBounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW)
         assertFalse(OfflineRegionPlanner.hasRoom(satPlan, existing))
     }
+
+    @Test
+    fun failedStaleTileUpdateDoesNotReportDownloaded() = runBlocking {
+        var now = 1_000_000L
+        val bounds = boundsAround(LatLng(48.8566, 2.3522), zoom = 12.0, halfSpan = 0.0002)
+        val initialPlan = OfflineRegionPlanner.plan(bounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW)
+        val target = initialPlan.tiles.first()
+        val smallDisk = DiskTileCache(folder.newFolder("stale_update"), maxBytes = 100L, clock = { now })
+        assertTrue(smallDisk.put(target.path, pngHeaderBytes(80)))
+        smallDisk.keepSaved(setOf(target.path))
+
+        // Age the tile past FRESH_MS so the downloader attempts to refresh it.
+        now += OfflineMapCache.FRESH_MS + 10_000L
+        val stalePlan = OfflineRegionPlanner.plan(bounds, MapLayer.SATELLITE, OfflineDetail.OVERVIEW, smallDisk)
+        assertTrue(stalePlan.toDownload >= 1)
+
+        // Server returns a valid PNG larger than maxBytes (120 > 100), so disk.put rejects it while old copy stays.
+        val downloader = OfflineTileDownloader(
+            disk = smallDisk,
+            fetch = { pngHeaderBytes(120) },
+            validate = { _, bytes -> bytes.size >= 8 },
+            sleep = {},
+        )
+        val singleTilePlan = stalePlan.copy(tiles = listOf(target), alreadyCached = 0, toDownload = 1)
+        val result = downloader.download(singleTilePlan, "Paris") {}
+        assertEquals("rejected stale update must not count as downloaded", 0, result.downloaded)
+        assertEquals(1, result.failed)
+    }
 }

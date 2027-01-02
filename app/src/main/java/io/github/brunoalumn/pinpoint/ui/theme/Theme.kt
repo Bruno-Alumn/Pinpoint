@@ -14,6 +14,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -157,6 +158,9 @@ fun pinpointExtraColors(dark: Boolean): ExtraColors = if (dark) DarkExtra else L
 
 /** Digits that keep their width, for coordinates, speeds, distances and times. */
 val TextStyle.tabular: TextStyle get() = copy(fontFeatureSettings = "tnum")
+
+/** Left-to-right tabular digits so signed coordinates and altitudes never invert under RTL BiDi. */
+val TextStyle.tabularLtr: TextStyle get() = tabular.copy(textDirection = TextDirection.Ltr)
 
 private val Type = Typography().run {
     copy(

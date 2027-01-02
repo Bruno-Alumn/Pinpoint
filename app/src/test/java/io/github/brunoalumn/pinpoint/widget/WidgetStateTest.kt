@@ -657,4 +657,103 @@ class WidgetStateTest {
         assertEquals("On the way to Louvre", line("On the way to Louvre"))
         assertEquals(line("Along Seine walk"), WidgetState.snapshot(at, Prefs(), emptyList()).subtitle)
     }
+
+    @Test
+    fun `executeAction fallback matrix, fontScale clamping, favoriteSlots breakpoints, and 30m active radius`() {
+        val home = Place("f1", "Home", donostia)
+        fun runAction(
+            action: String?,
+            favoriteId: String? = null,
+            sessionActive: Boolean = false,
+            granted: Boolean = true,
+            startLastResult: Boolean = false,
+            firstFav: Place? = home,
+            foundFav: Place? = home,
+            teleportResult: Boolean = true,
+        ): Triple<WidgetActionOutcome, Int, Int> {
+            var startCalls = 0
+            var teleportCalls = 0
+            var resumeCalls = 0
+            var stopCalls = 0
+            val out = WidgetState.executeAction(
+                action = action,
+                favoriteId = favoriteId,
+                sessionActive = sessionActive,
+                hasMockAccess = { granted },
+                startLast = { startCalls++; startLastResult },
+                firstFavorite = { firstFav },
+                findFavorite = { foundFav },
+                teleportPlace = { teleportCalls++; teleportResult },
+                pauseSession = {},
+                resumeSession = { resumeCalls++ },
+                stopSession = { stopCalls++ },
+            )
+            return Triple(out, startCalls + resumeCalls * 10, teleportCalls + stopCalls * 10)
+        }
+
+        // ACTION_TELEPORT_LAST matrix.
+        assertEquals(Triple(WidgetActionOutcome.HANDLED, 1, 0), runAction(PinpointWidget.ACTION_TELEPORT_LAST, startLastResult = true))
+        assertEquals(Triple(WidgetActionOutcome.HANDLED, 1, 1), runAction(PinpointWidget.ACTION_TELEPORT_LAST, startLastResult = false, firstFav = home, teleportResult = true))
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 1, 0), runAction(PinpointWidget.ACTION_TELEPORT_LAST, startLastResult = false, firstFav = null))
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 1, 1), runAction(PinpointWidget.ACTION_TELEPORT_LAST, startLastResult = false, firstFav = home, teleportResult = false))
+
+        // ACTION_TELEPORT_FAVORITE matrix.
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 0, 0), runAction(PinpointWidget.ACTION_TELEPORT_FAVORITE, favoriteId = null))
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 0, 0), runAction(PinpointWidget.ACTION_TELEPORT_FAVORITE, favoriteId = "missing", foundFav = null))
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 0, 1), runAction(PinpointWidget.ACTION_TELEPORT_FAVORITE, favoriteId = "f1", teleportResult = false))
+        assertEquals(Triple(WidgetActionOutcome.HANDLED, 0, 1), runAction(PinpointWidget.ACTION_TELEPORT_FAVORITE, favoriteId = "f1", teleportResult = true))
+
+        // ACTION_RESUME / ACTION_STOP / null.
+        assertEquals(Triple(WidgetActionOutcome.HANDLED, 10, 0), runAction(PinpointWidget.ACTION_RESUME, sessionActive = true))
+        assertEquals(Triple(WidgetActionOutcome.HANDLED, 1, 0), runAction(PinpointWidget.ACTION_RESUME, sessionActive = false, startLastResult = true))
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 1, 0), runAction(PinpointWidget.ACTION_RESUME, sessionActive = false, startLastResult = false, firstFav = null))
+        assertEquals(Triple(WidgetActionOutcome.OPEN_APP, 0, 0), runAction(PinpointWidget.ACTION_RESUME, sessionActive = false, granted = false))
+        assertEquals(Triple(WidgetActionOutcome.HANDLED, 0, 10), runAction(PinpointWidget.ACTION_STOP, granted = false))
+        assertEquals(Triple(WidgetActionOutcome.IGNORED, 0, 0), runAction(null))
+
+        // NaN / extreme fontScale clamping.
+        for (badScale in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 0.5f, -2f)) {
+            assertEquals(WidgetState.layoutMode(180, 110, 1.0f), WidgetState.layoutMode(180, 110, badScale))
+            assertEquals(WidgetState.headerChrome(240, 1.0f), WidgetState.headerChrome(240, badScale))
+            assertEquals(WidgetState.favoriteSlots(240, WidgetLayoutMode.MEDIUM, 1.0f), WidgetState.favoriteSlots(240, WidgetLayoutMode.MEDIUM, badScale))
+            assertEquals(WidgetState.roomForSubtitle(WidgetLayoutMode.COMPACT, 60, 1.0f), WidgetState.roomForSubtitle(WidgetLayoutMode.COMPACT, 60, badScale))
+        }
+        assertEquals(WidgetState.headerChrome(240, 2.0f), WidgetState.headerChrome(240, 4.0f))
+        assertEquals(10, WidgetState.syncKey(MockState(), Prefs(), emptyList(), fontScale = Float.NaN).fontScaleTenths)
+        assertEquals(10, WidgetState.syncKey(MockState(), Prefs(), emptyList(), fontScale = Float.POSITIVE_INFINITY).fontScaleTenths)
+        assertEquals(5, WidgetState.syncKey(MockState(), Prefs(), emptyList(), fontScale = 0.1f).fontScaleTenths)
+        assertEquals(30, WidgetState.syncKey(MockState(), Prefs(), emptyList(), fontScale = 5.0f).fontScaleTenths)
+
+        // favoriteSlots exact breakpoints at 1.0x and 1.5x.
+        assertEquals(listOf(0), WidgetState.favoriteSlots(159, WidgetLayoutMode.MEDIUM, 1.0f))
+        assertEquals(listOf(0, 1), WidgetState.favoriteSlots(160, WidgetLayoutMode.MEDIUM, 1.0f))
+        assertEquals(listOf(0, 1), WidgetState.favoriteSlots(289, WidgetLayoutMode.MEDIUM, 1.0f))
+        assertEquals(listOf(0, 1, 2), WidgetState.favoriteSlots(290, WidgetLayoutMode.MEDIUM, 1.0f))
+        assertEquals(listOf(0, 2), WidgetState.favoriteSlots(159, WidgetLayoutMode.TALL, 1.0f))
+        assertEquals(listOf(0, 1, 2, 3), WidgetState.favoriteSlots(160, WidgetLayoutMode.TALL, 1.0f))
+        assertEquals(listOf(0), WidgetState.favoriteSlots(239, WidgetLayoutMode.MEDIUM, 1.5f))
+        assertEquals(listOf(0, 1), WidgetState.favoriteSlots(240, WidgetLayoutMode.MEDIUM, 1.5f))
+        assertEquals(listOf(0, 1), WidgetState.favoriteSlots(434, WidgetLayoutMode.MEDIUM, 1.5f))
+        assertEquals(listOf(0, 1, 2), WidgetState.favoriteSlots(435, WidgetLayoutMode.MEDIUM, 1.5f))
+        assertEquals(listOf(0, 2), WidgetState.favoriteSlots(239, WidgetLayoutMode.TALL, 1.5f))
+        assertEquals(listOf(0, 1, 2, 3), WidgetState.favoriteSlots(240, WidgetLayoutMode.TALL, 1.5f))
+
+        // 30m active-favorite radius and PINNED vs LINGER anchor selection.
+        val inside30m = io.github.brunoalumn.pinpoint.core.Geo.destination(donostia, 90.0, 29.5)
+        val outside30m = io.github.brunoalumn.pinpoint.core.Geo.destination(donostia, 90.0, 30.5)
+        val favList = listOf(home)
+        val inSnap = WidgetState.snapshot(MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, position = inside30m), Prefs(), favList)
+        assertTrue(inSnap.favorites[0].active)
+        assertEquals("f1", WidgetState.syncKey(MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, position = inside30m), Prefs(), favList).activeFavoriteId)
+
+        val outSnap = WidgetState.snapshot(MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, position = outside30m), Prefs(), favList)
+        assertFalse(outSnap.favorites[0].active)
+        assertNull(WidgetState.syncKey(MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, position = outside30m), Prefs(), favList).activeFavoriteId)
+
+        val far50m = io.github.brunoalumn.pinpoint.core.Geo.destination(donostia, 90.0, 50.0)
+        assertFalse(WidgetState.snapshot(MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, origin = donostia, position = far50m), Prefs(), favList).favorites[0].active)
+        assertTrue(WidgetState.snapshot(MockState(run = RunState.RUNNING, mode = MoveMode.LINGER, origin = donostia, position = far50m), Prefs(), favList).favorites[0].active)
+        assertTrue(WidgetState.snapshot(MockState(run = RunState.RUNNING, mode = MoveMode.LINGER, origin = null, position = inside30m), Prefs(), favList).favorites[0].active)
+        assertFalse(WidgetState.snapshot(MockState(run = RunState.RUNNING, mode = MoveMode.PINNED, position = LatLng(Double.NaN, 0.0)), Prefs(), favList).favorites[0].active)
+    }
 }

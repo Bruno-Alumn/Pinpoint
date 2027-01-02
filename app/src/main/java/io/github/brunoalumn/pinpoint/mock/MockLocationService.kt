@@ -92,12 +92,15 @@ class MockLocationService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         latestStartId = startId
         val isStickyRestart = intent == null
-        // After a restart by the system the session is gone; bring back the last place if still allowed.
+        var pendingResume: (() -> Unit)? = null
+        // After a restart by the system the session is gone; seed the anchor first, then resume routines once in foreground.
         if (isStickyRestart && !session.state.value.active) {
-            if (!app.controller.restoreSession(app.automation::resume)) {
+            val restored = app.controller.prepareRestore(app.automation::resume)
+            if (!restored.active) {
                 shutDown(force = true)
                 return START_NOT_STICKY
             }
+            pendingResume = restored.resumeRoutine
         }
         when (intent?.action) {
             ACTION_PAUSE -> session.pause()
@@ -120,6 +123,7 @@ class MockLocationService : Service() {
                     shutDown(force = true)
                     return START_NOT_STICKY
                 }
+                pendingResume?.invoke()
                 if (!session.state.value.active) {
                     shutDown(force = true)
                     return START_NOT_STICKY

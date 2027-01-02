@@ -1510,4 +1510,88 @@ class MockEdgeCasesTest {
         assertEquals(RunState.RUNNING, session.state.value.run)
         assertEquals(BuildingLookupState.SEARCHING, session.state.value.buildingLookup)
     }
+
+    @Test
+    fun pauseResumeAndResumeRouteDuringJoystickOverRouteAndStopClearsCachedBuilding() {
+        val session = MockSession()
+        val route = SavedRoute(
+            id = "jr",
+            name = "Drive",
+            path = listOf(RoutePoint(43.3183, -1.9812), RoutePoint(43.3283, -1.9812)),
+            speedKmh = 36.0,
+        )
+        session.startRoute(route)
+        session.tick(5.0)
+        val routePos = requireNotNull(session.state.value.position)
+        val routeTravelled = requireNotNull(session.state.value.route).travelled
+
+        // Take over with joystick cruise and drift > 20m away from route.
+        session.showJoystick(true)
+        session.setJoystickSpeed(36.0)
+        session.stick(0.0, 1.0, held = true)
+        session.setCruise(true)
+        session.tick(3.0)
+        val driftedPos = requireNotNull(session.state.value.position)
+        assertTrue(Geo.distance(routePos, driftedPos) > 20.0)
+
+        // Pause freezes joystick without injecting or holding cruise.
+        session.pause()
+        assertEquals(RunState.PAUSED, session.state.value.run)
+        assertEquals(MoveMode.JOYSTICK, session.state.value.mode)
+        assertFalse(session.state.value.injecting)
+        assertNull(session.tick(1.0))
+        assertFalse(session.state.value.joystick.cruise)
+        assertEquals(0.0, session.state.value.speedMps, 0.0)
+
+        // Resume stays in joystick mode at driftedPos (does not snap back to route or auto-cruise).
+        session.resume()
+        assertEquals(RunState.RUNNING, session.state.value.run)
+        assertEquals(MoveMode.JOYSTICK, session.state.value.mode)
+        assertTrue(session.state.value.injecting)
+        assertFalse(session.state.value.joystick.cruise)
+        assertFalse(requireNotNull(session.state.value.route).playing)
+        assertEquals(driftedPos, session.state.value.position)
+
+        // Pause -> resumeRoute snaps back onto route and resumes advancing.
+        session.pause()
+        session.resumeRoute()
+        assertEquals(RunState.RUNNING, session.state.value.run)
+        assertEquals(MoveMode.ROUTE, session.state.value.mode)
+        assertTrue(session.state.value.injecting)
+        assertTrue(requireNotNull(session.state.value.route).playing)
+        assertTrue(Geo.distance(routePos, requireNotNull(session.state.value.position)) < 0.5)
+        session.tick(1.0)
+        assertTrue(requireNotNull(session.state.value.route).travelled > routeTravelled)
+
+        // cachedBuilding is reused across teleports at same anchor, but cleared by stop() and startRoute().
+        val anchor = LatLng(43.3183, -1.9812)
+        val office = Building(
+            name = "Office",
+            outline = listOf(
+                LatLng(43.3182, -1.9813),
+                LatLng(43.3182, -1.9811),
+                LatLng(43.3184, -1.9811),
+                LatLng(43.3184, -1.9813),
+            ),
+        )
+        val cfg = LingerConfig(LingerMode.BUILDING)
+        session.teleport("Office", anchor, linger = true, lingerConfig = cfg)
+        session.linger(anchor, office, answered = true)
+        session.teleport("Office", anchor, linger = true, lingerConfig = cfg)
+        assertEquals(BuildingLookupState.FOUND, session.state.value.buildingLookup)
+        assertEquals(office, session.state.value.building)
+        assertNull(session.state.value.lingerAt)
+
+        session.stop()
+        session.teleport("Office", anchor, linger = true, lingerConfig = cfg)
+        assertEquals(BuildingLookupState.SEARCHING, session.state.value.buildingLookup)
+        assertNull(session.state.value.building)
+        assertEquals(anchor, session.state.value.lingerAt)
+
+        session.linger(anchor, office, answered = true)
+        session.startRoute(route)
+        session.teleport("Office", anchor, linger = true, lingerConfig = cfg)
+        assertEquals(BuildingLookupState.SEARCHING, session.state.value.buildingLookup)
+        assertNull(session.state.value.building)
+    }
 }

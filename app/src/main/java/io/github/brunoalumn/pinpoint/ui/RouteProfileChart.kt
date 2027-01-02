@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.absolutePadding
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -162,10 +164,10 @@ fun RouteProfileSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            Modifier.selectableGroup(),
+                        FlowRow(
+                            Modifier.weight(1f, fill = false).selectableGroup(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             MetricPill(
                                 label = "Elevation",
@@ -215,6 +217,7 @@ fun RouteProfileSection(
                     InteractiveProfileCanvas(
                         profile = profile,
                         metric = plotMetric,
+                        summary = summaryText,
                         units = units,
                         accentColor = accentColor,
                         progressFraction = liveProgress,
@@ -280,11 +283,10 @@ private fun MetricPill(
     val ink = if (selected) MaterialTheme.extra.inkFor(accentColor, MaterialTheme.colorScheme) else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(CircleShape)
             .background(fill)
-            .semantics { stateDescription = if (selected) "Selected" else "Not selected" }
-            .clickable(role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -309,33 +311,70 @@ private fun InspectReadoutRow(
         ProfileMetric.ELEVATION -> Format.speed(point.speedKmh, units)
         ProfileMetric.SPEED -> point.elevationM?.let { Format.meters(it, units) }
     }
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 30.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
-        Text(
-            primary,
-            style = MaterialTheme.typography.labelLarge.tabular,
-            color = MaterialTheme.extra.inkFor(accentColor, MaterialTheme.colorScheme),
-            maxLines = 1,
-        )
-        Text(
-            listOfNotNull(secondary, Format.distance(point.distanceMeters, units)).joinToString(" · "),
-            Modifier.weight(1f),
-            style = MaterialTheme.typography.labelMedium.tabular,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            point.activity ?: "${(point.fraction * 100f).roundToInt()}%",
-            style = MaterialTheme.typography.labelSmall.tabular,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    val detailText = listOfNotNull(secondary, Format.distance(point.distanceMeters, units)).joinToString(" · ")
+    val trailingText = point.activity ?: "${(point.fraction * 100f).roundToInt()}%"
+    if (LocalDensity.current.fontScale >= 1.35f) {
+        FlowRow(
+            Modifier.fillMaxWidth().heightIn(min = 30.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
+                Text(
+                    primary,
+                    style = MaterialTheme.typography.labelLarge.tabular,
+                    color = MaterialTheme.extra.inkFor(accentColor, MaterialTheme.colorScheme),
+                    maxLines = 1,
+                )
+            }
+            Text(
+                detailText,
+                style = MaterialTheme.typography.labelMedium.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                trailingText,
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 30.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.size(8.dp).clip(CircleShape).background(accentColor))
+            Text(
+                primary,
+                style = MaterialTheme.typography.labelLarge.tabular,
+                color = MaterialTheme.extra.inkFor(accentColor, MaterialTheme.colorScheme),
+                maxLines = 1,
+            )
+            Text(
+                detailText,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                trailingText,
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -346,6 +385,7 @@ private fun ElevationStatusBox(
     accentColor: Color,
     onRetry: () -> Unit,
 ) {
+    val stack = LocalDensity.current.fontScale >= 1.45f
     Box(
         Modifier
             .fillMaxWidth()
@@ -365,13 +405,26 @@ private fun ElevationStatusBox(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        } else if (stack) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    if (failed) "Couldn't load elevation" else "No elevation data yet",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                AccentTextButton("Retry", onRetry)
+            }
         } else {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    if (failed) "Elevation unavailable offline" else "No elevation data yet",
+                    if (failed) "Couldn't load elevation" else "No elevation data yet",
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -386,6 +439,7 @@ private fun ElevationStatusBox(
 private fun InteractiveProfileCanvas(
     profile: RouteProfile,
     metric: ProfileMetric,
+    summary: String,
     units: Units,
     accentColor: Color,
     progressFraction: Float?,
@@ -406,7 +460,9 @@ private fun InteractiveProfileCanvas(
     val topLabel = remember(maxVal, metric, units) { formatAxisValue(maxVal, metric, units) }
     val bottomLabel = remember(minVal, metric, units) { formatAxisValue(minVal, metric, units) }
 
-    val density = LocalDensity.current.density
+    val localDensity = LocalDensity.current
+    val density = localDensity.density
+    val chartHeight = (104f + (localDensity.fontScale - 1f).coerceIn(0f, 1f) * 28f).dp
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val labelBackdrop = MaterialTheme.colorScheme.surfaceContainerLow
@@ -416,8 +472,11 @@ private fun InteractiveProfileCanvas(
     Box(
         Modifier
             .fillMaxWidth()
-            .height(104.dp)
-            .semantics { contentDescription = chartLabel }
+            .height(chartHeight)
+            .semantics {
+                contentDescription = chartLabel
+                stateDescription = summary
+            }
             .pointerInput(Unit) {
                 detectTapGestures { offset ->
                     val width = size.width.toFloat().coerceAtLeast(1f)
@@ -585,7 +644,7 @@ private fun ProfileStatsFooter(
             left = "↑ ${Format.meters(ele.gainM, units)}  ·  ↓ ${Format.meters(ele.lossM, units)}"
             right = "${Format.meters(ele.minM, units)} – ${Format.meters(ele.maxM, units)}"
         } else {
-            left = if (loadingElevation) "Fetching terrain height" else if (elevationFailed) "Offline" else "Elevation"
+            left = if (loadingElevation) "Fetching terrain height" else if (elevationFailed) "Unavailable" else "Elevation"
             right = Format.distance(profile.totalMeters, units)
         }
     } else {
@@ -597,25 +656,48 @@ private fun ProfileStatsFooter(
             else -> "Steady pace"
         }
     }
-    Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            left,
-            Modifier.weight(1f).padding(end = 8.dp),
-            style = MaterialTheme.typography.labelSmall.tabular,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            right,
-            style = MaterialTheme.typography.labelSmall.tabular,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-        )
+    if (LocalDensity.current.fontScale >= 1.35f) {
+        Column(
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                left,
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                right,
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                left,
+                Modifier.weight(1f).padding(end = 8.dp),
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                right,
+                style = MaterialTheme.typography.labelSmall.tabular,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

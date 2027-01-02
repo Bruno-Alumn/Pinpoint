@@ -36,7 +36,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.pinpoint.data.BackupDocument
@@ -85,7 +88,7 @@ fun ExportBackupDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "Save your Pinpoint data to a portable JSON file.",
+                    "Choose what to include in your backup file.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -120,7 +123,7 @@ fun ExportBackupDialog(
                     BackupCategoryRow(
                         icon = Icons.Rounded.Tune,
                         title = "Settings",
-                        detail = "Theme, units, linger, accuracy, intervals & joystick",
+                        detail = "Theme, units, accuracy, linger and joystick",
                         checked = selection.settings,
                         enabled = true,
                         onToggle = { selection = selection.copy(settings = it) },
@@ -130,7 +133,7 @@ fun ExportBackupDialog(
         },
         confirmButton = {
             AccentTextButton(
-                "Save JSON",
+                "Save backup",
                 onClick = {
                     if (canExport) {
                         onDismiss()
@@ -258,7 +261,7 @@ fun RestoreBackupDialog(
                     BackupCategoryRow(
                         icon = Icons.Rounded.Tune,
                         title = "Settings",
-                        detail = if (document.settings == null) "Not in backup" else "Theme, units, linger, accuracy, intervals & joystick",
+                        detail = if (document.settings == null) "Not in backup" else "Theme, units, accuracy, linger and joystick",
                         checked = selection.settings && document.settings != null,
                         enabled = document.settings != null,
                         onToggle = { selection = selection.copy(settings = it) },
@@ -266,7 +269,7 @@ fun RestoreBackupDialog(
                 }
                 Text(
                     text = if (canRestore) plan.previewSummary() else "Select at least one item to restore",
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.labelLarge.tabular,
                     color = if (canRestore && plan.hasChanges) {
                         MaterialTheme.colorScheme.primary
@@ -330,7 +333,7 @@ private fun BackupCategoryRow(
                 detail,
                 style = MaterialTheme.typography.bodySmall.tabular,
                 color = colors.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -338,7 +341,7 @@ private fun BackupCategoryRow(
             if (checked) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             contentDescription = null,
             modifier = Modifier.size(22.dp),
-            tint = if (checked) colors.primary else colors.outline,
+            tint = if (checked) colors.primary else colors.onSurfaceVariant,
         )
     }
 }

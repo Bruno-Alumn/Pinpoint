@@ -312,4 +312,51 @@ class RouteSimulatorTest {
         val looped = sim.step(0.0, null)
         assertEquals(0.0, Geo.distance(backRealistic.position, looped.position), 0.5)
     }
+
+    @Test fun `loop closing-leg mode switch and loop or ping-pong progress goOn round-trips`() {
+        // 1. Open LOOP on closing leg switched to ONCE clamps phase cleanly to totalMeters.
+        val openLoop = RouteSimulator(corner, LoopMode.LOOP)
+        val closing = Geo.distance(LatLng(0.01, 0.01), LatLng(0.0, 0.0))
+        openLoop.step(1.0, openLoop.totalMeters + closing / 2)
+        openLoop.loop = LoopMode.ONCE
+        val clamped = openLoop.step(0.0, 10.0)
+        assertEquals(0.0, clamped.remaining, 1e-6)
+        assertEquals(0.01, clamped.position.lat, 1e-6)
+        assertEquals(0.01, clamped.position.lng, 1e-6)
+
+        // 2. progress() -> goOn() round-trip on PING_PONG return leg (realistic timeline) and LOOP closing leg.
+        val trip = Trip(listOf(TripLeg(TravelMode.DRIVE, 0, 2)), listOf(15.0, 15.0))
+        val tl = Timeline(corner, trip)
+        val pp = RouteSimulator(corner, LoopMode.PING_PONG, tl)
+        val ppFix = pp.step(tl.seconds * 1.25, null)
+        val ppProg = requireNotNull(pp.progress())
+        val ppRestored = RouteSimulator(corner, LoopMode.PING_PONG, tl).apply { goOn(ppProg, null) }
+        val ppAfter = ppRestored.step(0.0, null)
+        assertEquals(180.0, ppAfter.bearing, 1.0)
+        assertEquals(ppFix.remainingSeconds, ppAfter.remainingSeconds, 0.5)
+        assertEquals(ppFix.activity, ppAfter.activity)
+
+        val lp = RouteSimulator(corner, LoopMode.LOOP)
+        lp.step(1.0, lp.totalMeters + closing / 2)
+        val lpProg = requireNotNull(lp.progress())
+        val lpRestored = RouteSimulator(corner, LoopMode.LOOP).apply { goOn(lpProg, 10.0) }
+        val lpAfter = lpRestored.step(0.0, 10.0)
+        assertEquals(225.0, lpAfter.bearing, 0.1)
+        assertEquals(null, lpAfter.activity)
+
+        // Degenerate 1-point progress is null; goOn(1.0, 1.0) clamps to ALMOST_THERE until next step.
+        assertEquals(null, RouteSimulator(listOf(corner[0])).progress())
+        val almost = RouteSimulator(corner, LoopMode.ONCE, tl).apply {
+            goOn(io.github.brunoalumn.pinpoint.core.RouteProgress(1.0, 1.0), null)
+        }
+        assertFalse(almost.finished)
+
+        // Invalid inputs: NaN preview leaves state intact; NaN path point throws IAE; null speed without timeline throws ISE.
+        val steady = RouteSimulator(corner, LoopMode.ONCE)
+        val before = steady.step(5.0, 10.0)
+        assertEquals(before.position, steady.preview(Double.NaN, 10.0).position)
+        assertEquals(before.travelled, steady.step(0.0, 10.0).travelled, 1e-6)
+        assertThrows(IllegalArgumentException::class.java) { RouteSimulator(listOf(RoutePoint(Double.NaN, 0.0))) }
+        assertThrows(IllegalStateException::class.java) { RouteSimulator(corner, LoopMode.ONCE).step(1.0, null) }
+    }
 }

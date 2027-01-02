@@ -297,6 +297,7 @@ fun SearchScreen(vm: MainViewModel) {
                                 entry.name,
                                 if (route == null) Format.coordinates(entry.at) else "Route",
                                 { vm.openHistory(entry) },
+                                detailLtr = route == null,
                             ) {
                                 if (vm.picking == null) PlainIconButton(
                                     if (route == null) Icons.Rounded.NearMe else Icons.Rounded.PlayArrow,
@@ -339,6 +340,7 @@ fun SearchScreen(vm: MainViewModel) {
                                 entry.name,
                                 if (route == null) Format.coordinates(entry.at) else "Route",
                                 { vm.openHistory(entry) },
+                                detailLtr = route == null,
                             ) {
                                 if (vm.picking == null) PlainIconButton(
                                     if (route == null) Icons.Rounded.NearMe else Icons.Rounded.PlayArrow,

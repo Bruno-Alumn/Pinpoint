@@ -69,12 +69,12 @@ class DiskTileCache(
 
     val sizeBytes: Long
         get() {
-            val toDelete = ArrayList<File>()
+            val parentsToPrune = ArrayList<File>()
             val size = synchronized(this) {
-                ensureLoaded(toDelete)
+                ensureLoaded(parentsToPrune)
                 total
             }
-            if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+            if (parentsToPrune.isNotEmpty()) pruneParents(parentsToPrune)
             return size
         }
 
@@ -97,15 +97,15 @@ class DiskTileCache(
     /** Updates the disk budget and immediately evicts least-recently-used tiles if over limit. */
     fun setMaxBytes(newMaxBytes: Long) {
         val bounded = newMaxBytes.coerceAtLeast(1L)
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         synchronized(this) {
             val shrinking = bounded < limitBytes
             limitBytes = bounded
             if (!shrinking && (!loaded || total <= limitBytes)) return
-            ensureLoaded(toDelete)
-            evictToLimit(keepKey = null, out = toDelete)
+            ensureLoaded(parentsToPrune)
+            evictToLimit(keepKey = null, parentsToPrune = parentsToPrune)
         }
-        deleteFiles(toDelete)
+        pruneParents(parentsToPrune)
     }
 
     /** Age in milliseconds of a cached key without reading its file or changing LRU order, or null if absent. */
@@ -116,48 +116,48 @@ class DiskTileCache(
 
     private fun ageMs(key: String, use: Boolean): Long? {
         if (!isSafeKey(key)) return null
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         val age = synchronized(this) {
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
             val meta = metaByKey[key] ?: return@synchronized null
             if (use) lru[key] = true
             (clock() - meta.storedAt).coerceAtLeast(0L)
         }
-        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        if (parentsToPrune.isNotEmpty()) pruneParents(parentsToPrune)
         return age
     }
 
     fun contains(key: String): Boolean {
         if (!isSafeKey(key)) return false
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         val found = synchronized(this) {
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
             key in metaByKey
         }
-        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        if (parentsToPrune.isNotEmpty()) pruneParents(parentsToPrune)
         return found
     }
 
     /** Total cached bytes on disk across [keys] without changing LRU order. */
     fun bytesOf(keys: Collection<String>): Long {
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         val sum = synchronized(this) {
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
             var s = 0L
             for (key in keys) {
                 if (isSafeKey(key)) s += metaByKey[key]?.size ?: 0L
             }
             s
         }
-        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        if (parentsToPrune.isNotEmpty()) pruneParents(parentsToPrune)
         return sum
     }
 
     /** Snapshot of total and per-prefix cache size and tile count. */
     fun stats(): CacheStats {
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         val snapshot = synchronized(this) {
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
             if (metaByKey.isEmpty()) return@synchronized CacheStats.EMPTY
             val bytesByPrefix = HashMap<String, Long>()
             val countByPrefix = HashMap<String, Int>()
@@ -175,38 +175,36 @@ class DiskTileCache(
             }
             CacheStats(totalBytes = total, tileCount = metaByKey.size, byPrefix = map)
         }
-        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        if (parentsToPrune.isNotEmpty()) pruneParents(parentsToPrune)
         return snapshot
     }
 
     fun get(key: String): Entry? {
         if (!isSafeKey(key)) return null
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         val capturedMeta = synchronized(this) {
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
             val meta = metaByKey[key] ?: return@synchronized null
             if (lru[key] == null) lru[key] = true // Touch access order so this key becomes most recently used.
             meta
         }
-        if (toDelete.isNotEmpty()) deleteFiles(toDelete)
+        if (parentsToPrune.isNotEmpty()) pruneParents(parentsToPrune)
         if (capturedMeta == null) return null
         val file = File(dir, key)
         return try {
             val bytes = file.readBytes()
             if (bytes.isEmpty()) {
-                val shouldDelete = synchronized(this) {
-                    if (metaByKey[key] === capturedMeta) {
+                val parent = synchronized(this) {
+                    if (metaByKey[key] === capturedMeta && file.length() == 0L) {
                         lru.remove(key)
                         metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
-                        true
+                        file.delete()
+                        file.parentFile
                     } else {
-                        false
+                        null
                     }
                 }
-                if (shouldDelete && file.length() == 0L) {
-                    file.delete()
-                    pruneEmptyParents(file.parentFile)
-                }
+                if (parent != null) pruneEmptyParents(parent)
                 null
             } else {
                 Entry(bytes, (clock() - capturedMeta.storedAt).coerceAtLeast(0L))
@@ -222,24 +220,25 @@ class DiskTileCache(
         }
     }
 
-    fun put(key: String, bytes: ByteArray) {
-        if (!isSafeKey(key) || bytes.isEmpty()) return
+    /** Writes [bytes] for [key] if accepted by the cache budget and not invalidated; returns true when stored. */
+    fun put(key: String, bytes: ByteArray): Boolean {
+        if (!isSafeKey(key) || bytes.isEmpty()) return false
         val prefix = key.substringBefore('/')
         val prefixGen: Long
         val fullGen: Long
         val removalsBefore: Long
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         synchronized(this) {
-            if (bytes.size > limitBytes) return
+            if (bytes.size > limitBytes) return false
             // Loading clears away unfinished files, so it has to come before this one is begun.
-            ensureLoaded(toDelete, keepKey = key)
+            ensureLoaded(parentsToPrune, keepKey = key)
             prefixGen = prefixClearGen[prefix] ?: 0L
             fullGen = fullClearGen
             removalsBefore = removals
             writers++
         }
-        try {
-            deleteFiles(toDelete)
+        return try {
+            pruneParents(parentsToPrune)
             write(key, bytes) {
                 if ((removedAt[key] ?: 0L) > removalsBefore) return@write false
                 if (key in savedKeys() || arriving.any { key in it }) return@write true
@@ -251,10 +250,11 @@ class DiskTileCache(
     }
 
     /** [wanted] is asked with the lock held, before renaming the temporary file into place. */
-    private fun write(key: String, bytes: ByteArray, wanted: () -> Boolean) {
+    private fun write(key: String, bytes: ByteArray, wanted: () -> Boolean): Boolean {
         val file = File(dir, key)
         var temp: File? = null
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
+        var stored = false
         try {
             temp = tempFileIn(file.parentFile)
             temp.writeBytes(bytes)
@@ -264,32 +264,34 @@ class DiskTileCache(
                     // Unwanted write never overwrites the live file; temp is removed in finally.
                 } else if (actualLen <= 0L) {
                     // File vanished or was truncated externally before index update; drop stale metadata.
-                    ensureLoaded(toDelete)
+                    ensureLoaded(parentsToPrune)
                     metaByKey.remove(key)?.let {
                         total = (total - it.size).coerceAtLeast(0L)
-                        toDelete += file
+                        unlinkUnderLock(file, parentsToPrune)
                     }
                     lru.remove(key)
                 } else if (actualLen > limitBytes) {
                     // Budget shrank while temp was written: drop oversized tile and any prior entry so total <= limitBytes.
-                    ensureLoaded(toDelete)
+                    ensureLoaded(parentsToPrune)
                     metaByKey.remove(key)?.let {
                         total = (total - it.size).coerceAtLeast(0L)
-                        toDelete += file
+                        unlinkUnderLock(file, parentsToPrune)
                     }
                     lru.remove(key)
                 } else {
+                    ensureLoaded(parentsToPrune, keepKey = key)
+                    val existed = key in metaByKey
                     file.parentFile?.mkdirs()
                     if (temp.renameTo(file)) {
                         temp = null
-                        ensureLoaded(toDelete, keepKey = key)
                         metaByKey.remove(key)?.let { total = (total - it.size).coerceAtLeast(0L) }
                         lru.remove(key)
                         metaByKey[key] = Meta(actualLen, clock())
                         lru[key] = true
                         total += actualLen
-                        evictToLimit(keepKey = key, out = toDelete)
-                        if (key in metaByKey) toDelete.removeAll { it == file }
+                        val allowOverLimit = existed && key in savedKeys()
+                        evictToLimit(keepKey = key, allowOverLimit = allowOverLimit, parentsToPrune = parentsToPrune)
+                        stored = key in metaByKey
                     }
                 }
             }
@@ -302,7 +304,8 @@ class DiskTileCache(
                 pruneEmptyParents(file.parentFile)
             }
         }
-        deleteFiles(toDelete)
+        pruneParents(parentsToPrune)
+        return stored
     }
 
     /** Another tile being removed can take the still empty folder with it. */
@@ -320,24 +323,31 @@ class DiskTileCache(
     }
 
     /** Removes specific tile keys from disk and index, returning the number of tiles deleted. */
-    fun remove(keys: Collection<String>): Int {
+    fun remove(keys: Collection<String>): Int = removeKeys(keys, spareProtected = false)
+
+    /** Removes specific tile keys unless they belong to a saved or currently arriving area. */
+    fun removeUnsaved(keys: Collection<String>): Int = removeKeys(keys, spareProtected = true)
+
+    private fun removeKeys(keys: Collection<String>, spareProtected: Boolean): Int {
         if (keys.isEmpty()) return 0
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         var removed = 0
         synchronized(this) {
             removals++
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
+            val savedKeys = if (spareProtected) savedKeys() else emptySet()
             for (key in keys) {
                 if (!isSafeKey(key)) continue
+                if (spareProtected && (key in savedKeys || arriving.any { area -> key in area })) continue
                 if (writers > 0) removedAt[key] = removals
                 val meta = metaByKey.remove(key) ?: continue
                 lru.remove(key)
                 total = (total - meta.size).coerceAtLeast(0L)
-                toDelete += File(dir, key)
+                unlinkUnderLock(File(dir, key), parentsToPrune)
                 removed++
             }
         }
-        deleteFiles(toDelete)
+        pruneParents(parentsToPrune)
         return removed
     }
 
@@ -346,7 +356,7 @@ class DiskTileCache(
         if (prefixes.isEmpty()) 0 else clearUnsaved(prefixes)
 
     private fun clearUnsaved(prefixes: Set<String>?): Int {
-        val toDelete = ArrayList<File>()
+        val parentsToPrune = ArrayList<File>()
         var removed = 0
         synchronized(this) {
             if (prefixes != null) {
@@ -354,7 +364,7 @@ class DiskTileCache(
             } else {
                 fullClearGen++
             }
-            ensureLoaded(toDelete)
+            ensureLoaded(parentsToPrune)
             val savedKeys = savedKeys()
             val it = metaByKey.entries.iterator()
             while (it.hasNext()) {
@@ -363,13 +373,13 @@ class DiskTileCache(
                 if (!protected && (prefixes == null || key.substringBefore('/') in prefixes)) {
                     lru.remove(key)
                     total = (total - meta.size).coerceAtLeast(0L)
-                    toDelete += File(dir, key)
+                    unlinkUnderLock(File(dir, key), parentsToPrune)
                     it.remove()
                     removed++
                 }
             }
         }
-        deleteFiles(toDelete)
+        pruneParents(parentsToPrune)
         return removed
     }
 
@@ -392,15 +402,19 @@ class DiskTileCache(
 
     private fun savedKeys(): Set<String> = saved ?: initiallySaved().also { saved = it }
 
-    private fun evictToLimit(keepKey: String?, out: MutableList<File>) {
+    private fun evictToLimit(
+        keepKey: String?,
+        allowOverLimit: Boolean = false,
+        parentsToPrune: MutableList<File>,
+    ) {
         if (total <= limitBytes) return
         val savedKeys = savedKeys()
-        evictToLimit(out) { it == keepKey || it in savedKeys || arriving.any { area -> it in area } }
-        // Only saved areas are left, so the new tile has to do without a place.
-        if (keepKey !in savedKeys) evictToLimit(out) { it != keepKey }
+        evictToLimit(parentsToPrune) { it == keepKey || it in savedKeys || arriving.any { area -> it in area } }
+        // Only saved/arriving tiles are left; reject a new tile that cannot fit while sparing in-place refreshes of cached saved tiles.
+        if (!allowOverLimit) evictToLimit(parentsToPrune) { it != keepKey }
     }
 
-    private inline fun evictToLimit(out: MutableList<File>, spare: (String) -> Boolean) {
+    private inline fun evictToLimit(parentsToPrune: MutableList<File>, spare: (String) -> Boolean) {
         val oldest = lru.entries.iterator()
         while (total > limitBytes && oldest.hasNext()) {
             val staleKey = oldest.next().key
@@ -408,16 +422,20 @@ class DiskTileCache(
             val meta = metaByKey.remove(staleKey)
             oldest.remove()
             if (meta != null) {
-                out += File(dir, staleKey)
+                unlinkUnderLock(File(dir, staleKey), parentsToPrune)
                 total = (total - meta.size).coerceAtLeast(0L)
             }
         }
     }
 
-    private fun deleteFiles(files: List<File>) {
-        for (stale in files) {
-            stale.delete()
-            pruneEmptyParents(stale.parentFile)
+    private fun unlinkUnderLock(file: File, parentsToPrune: MutableList<File>) {
+        file.delete()
+        file.parentFile?.let { parentsToPrune += it }
+    }
+
+    private fun pruneParents(parents: List<File>) {
+        for (parent in parents) {
+            pruneEmptyParents(parent)
         }
     }
 
@@ -429,7 +447,7 @@ class DiskTileCache(
         }
     }
 
-    private fun ensureLoaded(outEvict: MutableList<File>, keepKey: String? = null) {
+    private fun ensureLoaded(parentsToPrune: MutableList<File>, keepKey: String? = null) {
         if (loaded) return
         loaded = true
         if (!dir.exists()) return
@@ -438,7 +456,7 @@ class DiskTileCache(
             if (!f.isFile) return@forEach
             val len = f.length()
             if (f.name.endsWith(".tmp") || len <= 0L) {
-                outEvict += f
+                unlinkUnderLock(f, parentsToPrune)
             } else {
                 val mod = f.lastModified()
                 entries += Triple(f.relativeTo(dir).invariantSeparatorsPath, len, mod)
@@ -451,7 +469,11 @@ class DiskTileCache(
             total += len
         }
         if (total > limitBytes) {
-            evictToLimit(keepKey = keepKey, out = outEvict)
+            evictToLimit(
+                keepKey = keepKey,
+                allowOverLimit = keepKey != null && keepKey in savedKeys(),
+                parentsToPrune = parentsToPrune,
+            )
         }
     }
 

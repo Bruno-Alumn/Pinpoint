@@ -953,4 +953,30 @@ class MapNavigationLogicTest {
         val userEdited = placeholder.copy(stops = listOf(p1))
         assertNull(mergeRestoredDraft(restoredHybrid, placeholder, userEdited))
     }
+
+    @Test
+    fun currentLocationProviderRespectsCoarseOnlyPermissionAndSdkLevel() {
+        val gpsAndNet = listOf("gps", "network", "passive")
+        val gpsOnly = listOf("gps", "passive")
+        val withFused = listOf("fused", "gps", "network", "passive")
+
+        // Coarse-only never selects GPS (which throws SecurityException without ACCESS_FINE_LOCATION).
+        assertEquals("network", selectCurrentLocationProvider(gpsAndNet, hasFine = false, sdkInt = 30))
+        assertEquals("network", selectCurrentLocationProvider(gpsAndNet, hasFine = false, sdkInt = 35))
+        assertNull(selectCurrentLocationProvider(gpsOnly, hasFine = false, sdkInt = 30))
+        assertNull(selectCurrentLocationProvider(gpsOnly, hasFine = false, sdkInt = 35))
+        assertEquals("fused", selectCurrentLocationProvider(withFused, hasFine = false, sdkInt = 31))
+        assertEquals("network", selectCurrentLocationProvider(withFused, hasFine = false, sdkInt = 30))
+
+        // Fine permission prefers fused on API 31+, GPS otherwise, and never passive.
+        assertEquals("fused", selectCurrentLocationProvider(withFused, hasFine = true, sdkInt = 31))
+        assertEquals("gps", selectCurrentLocationProvider(withFused, hasFine = true, sdkInt = 30))
+        assertEquals("gps", selectCurrentLocationProvider(gpsOnly, hasFine = true, sdkInt = 35))
+        assertNull(selectCurrentLocationProvider(listOf("passive"), hasFine = true, sdkInt = 35))
+
+        // Narrower docks stack pin actions at 1.25x-1.44x while 360dp@1.4x remains inline.
+        assertTrue(shouldStackPinActions(308f, 1.35f))
+        assertTrue(shouldStackPinActions(330f, 1.4f))
+        assertFalse(shouldStackPinActions(360f, 1.4f))
+    }
 }

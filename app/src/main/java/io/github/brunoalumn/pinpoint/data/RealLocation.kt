@@ -36,7 +36,7 @@ class RealLocation(private val context: Context) {
     private var listeningFine = false
     private val listener = LocationListenerCompat(::take)
 
-    private val hasFine: Boolean
+    internal val hasFine: Boolean
         get() = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     private val hasCoarse: Boolean

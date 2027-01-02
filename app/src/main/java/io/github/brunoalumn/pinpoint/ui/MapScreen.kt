@@ -94,6 +94,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
@@ -637,14 +638,18 @@ fun MapScreen(
                 )
                 // Keeps the names of places underneath from running through the words.
                 .background(
-                    if (layer == MapLayer.SATELLITE) Color.Black.copy(alpha = 0.42f) else layer.background.copy(alpha = 0.9f),
+                    if (layer == MapLayer.SATELLITE) Color.Black.copy(alpha = 0.62f) else layer.background.copy(alpha = 0.9f),
                     RoundedCornerShape(6.dp),
                 )
                 .padding(horizontal = 6.dp, vertical = 2.dp),
             style = TextStyle(
                 fontSize = 10.sp,
                 lineHeight = 13.sp,
-                color = if (layer.isDark) Color(0xFFB5BCC9) else Color(0xFF565B65),
+                color = when {
+                    layer == MapLayer.SATELLITE -> Color(0xFFE4E7EE)
+                    layer.isDark -> Color(0xFFB5BCC9)
+                    else -> Color(0xFF565B65)
+                },
                 shadow = Shadow(scrim, blurRadius = if (layer == MapLayer.SATELLITE) 8f else 6f),
             ),
         )
@@ -851,7 +856,7 @@ private fun TopIconPill(icon: ImageVector, label: String, onClick: () -> Unit) =
 private fun FavoriteTagFilterPill(tag: String, count: Int, onClear: () -> Unit) = Panel(shape = CircleShape) {
     Row(
         Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clickable(role = Role.Button, onClickLabel = "Clear favorite tag filter", onClick = onClear)
             .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -905,7 +910,7 @@ private fun LayerSheet(
     ) {
         Box {
             Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-                Text("Map layer", Modifier.padding(horizontal = 20.dp), style = MaterialTheme.typography.titleLarge)
+                Text("Map layer", Modifier.padding(horizontal = 20.dp).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                 val fontScale = LocalDensity.current.fontScale
                 val allLayers: List<Pair<String, MapLayer?>> = listOf("Auto" to null) + MapLayer.entries.map { it.label to it }
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {

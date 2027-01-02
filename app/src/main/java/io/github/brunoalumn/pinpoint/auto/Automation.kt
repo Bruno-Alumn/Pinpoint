@@ -88,8 +88,12 @@ class Automation(private val app: PinpointApp) : Stage {
         }
         if (run.until == null) {
             // How far it had got lately, or else where it set out.
-            (saved.held?.at ?: run.at ?: saved.lastPlace?.at)?.let {
-                app.session.teleport(run.origin, it, lingerConfig = saved.settings.linger)
+            val at = saved.held?.at ?: run.at ?: saved.lastPlace?.at
+            if (at != null) {
+                val now = app.session.state.value
+                if (!now.active || now.position != at || now.name != run.origin) {
+                    app.session.teleport(run.origin, at, lingerConfig = saved.settings.linger)
+                }
             }
         }
         app.runner.start(run.routine, run.step, run.until, run.lap, along = saved.heldAlong)

@@ -318,4 +318,10 @@ class AdaptiveLayoutTest {
             }
         }
     }
+
+    @Test
+    fun compactLandscapeHeightUsesKeyboardTimeInputUpTo539Dp() {
+        assertTrue(shouldUseTimeInput(windowWidthDp = 412f, windowHeightDp = 520f, fontScale = 1.0f))
+        assertFalse(shouldUseTimeInput(windowWidthDp = 412f, windowHeightDp = 540f, fontScale = 1.0f))
+    }
 }

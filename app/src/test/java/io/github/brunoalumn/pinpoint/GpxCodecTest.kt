@@ -106,4 +106,156 @@ class GpxCodecTest {
         val single = """{"type":"Feature","properties":{"name":"Loop"},"geometry":{"type":"LineString","coordinates":[[2.0,48.0],[2.1,48.1]]}}"""
         assertEquals("Loop", GpxCodec.parseRouteFile(single, hintName = "x.geojson").name)
     }
+
+    private fun repeatingStream(prefix: String, item: String, count: Int, suffix: String): java.io.InputStream {
+        val pre = prefix.toByteArray()
+        val mid = item.toByteArray()
+        val suf = suffix.toByteArray()
+        val total = pre.size.toLong() + mid.size.toLong() * count + suf.size.toLong()
+        return object : java.io.InputStream() {
+            private var pos = 0L
+            override fun read(): Int {
+                val b = ByteArray(1)
+                return if (read(b, 0, 1) == 1) b[0].toInt() and 0xFF else -1
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (pos >= total) return -1
+                var written = 0
+                while (written < len && pos < total) {
+                    val midEnd = pre.size.toLong() + mid.size.toLong() * count
+                    when {
+                        pos < pre.size -> {
+                            val idx = pos.toInt()
+                            val n = minOf(len - written, pre.size - idx)
+                            System.arraycopy(pre, idx, b, off + written, n)
+                            pos += n
+                            written += n
+                        }
+                        pos < midEnd -> {
+                            val idx = ((pos - pre.size) % mid.size).toInt()
+                            val n = minOf(len - written, mid.size - idx, (midEnd - pos).toInt())
+                            System.arraycopy(mid, idx, b, off + written, n)
+                            pos += n
+                            written += n
+                        }
+                        else -> {
+                            val idx = (pos - midEnd).toInt()
+                            val n = minOf(len - written, suf.size - idx)
+                            System.arraycopy(suf, idx, b, off + written, n)
+                            pos += n
+                            written += n
+                        }
+                    }
+                }
+                return written
+            }
+        }
+    }
+
+    @Test fun `max points cap is enforced across gpx kml and geojson streams`() {
+        val over = GpxCodec.MAX_POINTS + 1
+        val gpxStream = repeatingStream(
+            "<gpx><trk><trkseg>",
+            "<trkpt lat=\"1\" lon=\"2\"/>",
+            over,
+            "</trkseg></trk></gpx>",
+        )
+        assertEquals(
+            "This file has too many points.",
+            assertThrows(GpxException::class.java) { GpxCodec.parse(gpxStream) }.message,
+        )
+
+        val kmlStream = repeatingStream(
+            "<kml><Document><Placemark><LineString><coordinates>",
+            "2,1 ",
+            over,
+            "</coordinates></LineString></Placemark></Document></kml>",
+        )
+        assertEquals(
+            "This file has too many points.",
+            assertThrows(GpxException::class.java) { GpxCodec.parseKml(kmlStream) }.message,
+        )
+
+        val geoJsonStream = repeatingStream(
+            """{"type":"LineString","coordinates":[[2,1]""",
+            ",[2,1]",
+            GpxCodec.MAX_POINTS,
+            "]}",
+        )
+        assertEquals(
+            "This file has too many points.",
+            assertThrows(GpxException::class.java) { GpxCodec.parseGeoJson(geoJsonStream) }.message,
+        )
+    }
+
+    @Test fun `malformed geojson coordinates multipoint depth strings and write elevation bounds are handled`() {
+        val multiPoint = """
+            {
+              "type": "Feature",
+              "properties": {"name": "Stops"},
+              "geometry": {
+                "type": "MultiPoint",
+                "coordinates": [
+                  [-3.0, 40.0],
+                  ["-3.0", "40.0"],
+                  [true, false],
+                  [181.0, 40.0],
+                  [-3.0, -91.0],
+                  {"lat": 1},
+                  [1.0],
+                  [-3.01, 40.01, "650"],
+                  [-3.02, 40.02, 500.0]
+                ]
+              }
+            }
+        """.trimIndent()
+        val parsed = GpxCodec.parseGeoJson(multiPoint)
+        assertFalse(parsed.isTrack)
+        assertEquals(3, parsed.waypoints.size)
+        assertEquals(parsed.waypoints, parsed.path)
+        assertNull(parsed.waypoints[1].ele)
+        assertEquals(500.0, parsed.waypoints[2].ele!!, 1e-6)
+        assertTrue(parsed.waypoints.all { it.name == "Stops" })
+
+        assertEquals(
+            "This GeoJSON file has no points.",
+            assertThrows(GpxException::class.java) {
+                GpxCodec.parseGeoJson("""{"type":"LineString","coordinates":"bad"}""")
+            }.message,
+        )
+        assertEquals(
+            "This GeoJSON file has no points.",
+            assertThrows(GpxException::class.java) {
+                GpxCodec.parseGeoJson("""{"type":"MultiPoint","coordinates":[["a","b"],[999,0]]}""")
+            }.message,
+        )
+
+        // Brackets and escaped quotes inside string values do not trip the JSON depth guard,
+        // while real nesting past MAX_JSON_DEPTH after "\\" does.
+        val deepString = """{"type":"Feature","properties":{"name":"\"${"[".repeat(80)}${"]".repeat(80)}\""},"geometry":{"type":"LineString","coordinates":[[-3.0,40.0],[-3.1,40.1]]}}"""
+        assertEquals(2, GpxCodec.parseGeoJson(deepString).path.size)
+        val overNested = """{"type":"Feature","properties":{"a":"\\","b":""" +
+            "[".repeat(GpxCodec.MAX_JSON_DEPTH + 1) + "]".repeat(GpxCodec.MAX_JSON_DEPTH + 1) +
+            """},"geometry":{"type":"LineString","coordinates":[[-3.0,40.0],[-3.1,40.1]]}}"""
+        val depthEx = assertThrows(GpxException::class.java) { GpxCodec.parseGeoJson(overNested) }
+        assertTrue(depthEx.message.orEmpty().contains("deeply", ignoreCase = true))
+
+        // Exact elevation boundary preservation (-12_000.0, 100_000.0), -0.0 normalization, and out-of-range stripping.
+        val pts = listOf(
+            RoutePoint(40.0, -3.0, -12_000.0),
+            RoutePoint(40.1, -3.0, 100_000.0),
+            RoutePoint(40.2, -3.0, -0.0),
+            RoutePoint(40.3, -3.0, -12_000.01),
+            RoutePoint(40.4, -3.0, 100_000.01),
+            RoutePoint(40.5, -3.0, Double.POSITIVE_INFINITY),
+            RoutePoint(40.6, -3.0, Double.NEGATIVE_INFINITY),
+            RoutePoint(40.7, -3.0, Double.NaN),
+        )
+        val roundTripped = GpxCodec.parse(GpxCodec.write("Bounds", pts)).track
+        assertEquals(-12_000.0, roundTripped[0].ele!!, 1e-6)
+        assertEquals(100_000.0, roundTripped[1].ele!!, 1e-6)
+        assertEquals(java.lang.Double.doubleToRawLongBits(0.0), java.lang.Double.doubleToRawLongBits(roundTripped[2].ele!!))
+        for (i in 3..7) assertNull("point $i elevation should be stripped", roundTripped[i].ele)
+    }
 }

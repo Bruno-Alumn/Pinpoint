@@ -33,6 +33,7 @@ import io.github.brunoalumn.pinpoint.widget.WidgetState
 import io.github.brunoalumn.pinpoint.widget.WidgetSyncKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -41,6 +42,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -86,6 +89,10 @@ class PinpointApp : Application() {
     val buildings by lazy { Buildings() }
     val shares by lazy { SharedLocationResolver(geocoder) }
 
+    /** Serializes offline region writes, deletions, cache clears, and limit changes across ViewModels. */
+    internal val cacheOpMutex = Mutex()
+    @Volatile internal var pendingRemovalJob: Job? = null
+
     private data class TileSyncKey(
         val active: Boolean,
         val paused: Boolean,
@@ -113,8 +120,10 @@ class PinpointApp : Application() {
             }
         }
         scope.launch(Dispatchers.IO) {
-            store.prefs.map { it.offlineRegions }.distinctUntilChanged().drop(1).collect { regions ->
-                tileCache.keepSaved(OfflineRegionPlanner.tilePaths(regions))
+            store.prefs.map { it.offlineRegions }.distinctUntilChanged().drop(1).collect {
+                cacheOpMutex.withLock {
+                    tileCache.keepSaved(OfflineRegionPlanner.tilePaths(store.prefs.value.offlineRegions))
+                }
             }
         }
         scope.launch(Dispatchers.Default) {

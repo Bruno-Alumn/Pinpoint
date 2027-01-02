@@ -519,8 +519,7 @@ class OfflineTileDownloader(
                                             try {
                                                 val bytes = fetch(tile)
                                                 if (validate(tile.source, bytes)) {
-                                                    disk.put(tile.path, bytes)
-                                                    if (disk.ageMs(tile.path) != null) {
+                                                    if (disk.put(tile.path, bytes)) {
                                                         kept += tile.path
                                                         bytesDownloaded.addAndGet(bytes.size.toLong())
                                                         downloaded.incrementAndGet()

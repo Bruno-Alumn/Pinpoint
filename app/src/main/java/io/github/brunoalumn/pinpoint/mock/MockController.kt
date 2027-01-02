@@ -66,10 +66,16 @@ class MockController(
         startService()
     }
 
-    /** Brings back what was mocked when the app was cut off. False if there is nothing to bring back, or it is not allowed. */
-    fun restoreSession(resume: (RoutineRun, Prefs) -> Unit): Boolean = synchronized(controlLock) {
-        if (session.state.value.active) return@synchronized true
-        if (!access.refresh()) return@synchronized false
+    internal data class RestoredSession(val active: Boolean, val resumeRoutine: (() -> Unit)? = null)
+
+    /**
+     * Brings back what was mocked when the app was cut off without starting a foreground service yet.
+     * Callers inside [MockLocationService] must invoke [RestoredSession.resumeRoutine] only after
+     * entering the foreground so Android 12+ does not reject background FGS starts.
+     */
+    internal fun prepareRestore(resume: (RoutineRun, Prefs) -> Unit): RestoredSession = synchronized(controlLock) {
+        if (session.state.value.active) return@synchronized RestoredSession(active = true)
+        if (!access.refresh()) return@synchronized RestoredSession(active = false)
         val prefs = store.prefs.value
         session.setJoystickSpeed(prefs.joystick.speedKmh)
         val held = prefs.held?.takeIf { Geo.isValid(it.at.lat, it.at.lng) && MockLocationService.outlivesRestart(prefs) }
@@ -77,19 +83,37 @@ class MockController(
             // The route itself is gone, but the position it had got to has to stay mocked.
             store.updatePrefs { it.copy(lastPlace = held, lastLinger = false, run = null, held = null, heldAlong = null, lastPaused = false) }
             session.teleport(held.name, held.at, lingerConfig = prefs.settings.linger)
-        } else if (prefs.run != null) {
-            if (!prefs.lastPaused) {
-                // On the way somewhere, it goes on from where it had got to.
-                val anchor = prefs.held?.takeIf { prefs.run.until == null && Geo.isValid(it.at.lat, it.at.lng) }
-                    ?: MockLocationService.stickyRoutineAnchor(prefs.run, prefs.lastPlace)
-                anchor?.let {
-                    session.teleport(it.name, it.at, lingerConfig = prefs.settings.linger)
-                }
-                resume(prefs.run, prefs)
+            return@synchronized RestoredSession(active = session.state.value.active)
+        }
+        val run = prefs.run
+        if (run != null) {
+            if (prefs.lastPaused) return@synchronized RestoredSession(active = false)
+            if (run.step !in run.routine.steps.indices || !run.routine.isReady) {
+                store.updatePrefs { it.copy(run = null) }
+                return@synchronized RestoredSession(active = false)
             }
-        } else if (MockLocationService.shouldRestoreStickyPlace(prefs.lastPlace, prefs.lastPaused)) {
+            // On the way somewhere, it goes on from where it had got to.
+            val anchor = prefs.held?.takeIf { run.until == null && Geo.isValid(it.at.lat, it.at.lng) }
+                ?: MockLocationService.stickyRoutineAnchor(run, prefs.lastPlace)
+            anchor?.let {
+                val anchorName = if (run.until == null) run.origin else it.name
+                session.teleport(anchorName, it.at, lingerConfig = prefs.settings.linger)
+            }
+            return@synchronized RestoredSession(
+                active = session.state.value.active,
+                resumeRoutine = { resume(run, prefs) },
+            )
+        }
+        if (MockLocationService.shouldRestoreStickyPlace(prefs.lastPlace, prefs.lastPaused)) {
             prefs.lastPlace?.let { session.teleport(it.name, it.at, prefs.lastLinger, prefs.settings.linger) }
         }
+        RestoredSession(active = session.state.value.active)
+    }
+
+    /** Brings back what was mocked when the app was cut off. False if there is nothing to bring back, or it is not allowed. */
+    fun restoreSession(resume: (RoutineRun, Prefs) -> Unit): Boolean = synchronized(controlLock) {
+        val restored = prepareRestore(resume)
+        restored.resumeRoutine?.invoke()
         session.state.value.active
     }
 
@@ -100,8 +124,12 @@ class MockController(
      */
     fun restoreAfterUpdate(cutOff: Boolean, resume: (RoutineRun, Prefs) -> Unit) = synchronized(controlLock) {
         if (session.state.value.active) return@synchronized
-        if (cutOff && store.prefs.value.injecting && restoreSession(resume)) {
-            if (startService()) return@synchronized
+        if (cutOff && store.prefs.value.injecting) {
+            val restored = prepareRestore(resume)
+            if (restored.active && startService()) {
+                restored.resumeRoutine?.invoke()
+                return@synchronized
+            }
             onManual()
         }
         forgetSession()

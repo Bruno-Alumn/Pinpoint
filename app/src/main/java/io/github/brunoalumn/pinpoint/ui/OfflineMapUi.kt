@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,8 +38,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,18 +95,38 @@ fun OfflineAreaSheetSection(
         }
     }
 
+    val fontScale = LocalDensity.current.fontScale
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Offline map", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "${Format.bytes(stats.totalBytes)} / $limitMb MB",
-                style = MaterialTheme.typography.labelMedium.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        if (fontScale >= 1.35f) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    "Offline map",
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "${Format.bytes(stats.totalBytes)} / $limitMb MB",
+                    style = MaterialTheme.typography.labelMedium.tabular,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Offline map",
+                    Modifier.weight(1f).semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "${Format.bytes(stats.totalBytes)} / $limitMb MB",
+                    style = MaterialTheme.typography.labelMedium.tabular,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
 
@@ -132,7 +156,7 @@ fun OfflineAreaSheetSection(
             if (full && !alreadySaved) {
                 Text(
                     "You have ${regions.size} saved areas, which is the most Pinpoint keeps. Remove one first.",
-                    Modifier.padding(bottom = 12.dp),
+                    Modifier.padding(bottom = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.extra.onPausedContainer,
                 )
@@ -155,9 +179,9 @@ fun OfflineAreaSheetSection(
         Spacer(Modifier.height(6.dp))
         val regionCount = regions.size
         val manageLabel = if (regionCount > 0) {
-            "Manage cache · $regionCount saved ${if (regionCount == 1) "area" else "areas"}"
+            "Manage offline maps · $regionCount saved ${if (regionCount == 1) "area" else "areas"}"
         } else {
-            "Manage cache & storage"
+            "Manage offline maps"
         }
         Row(
             Modifier.fillMaxWidth(),
@@ -256,7 +280,7 @@ private fun OfflinePlanSummary(
         )
 
         plan.toDownload == 0 -> Text(
-            if (kept) "Available without a connection" else "Already on this phone. Save it, or it is removed when newer map parts need the room.",
+            if (kept) "Available without a connection" else "Already cached. Save it to keep it from being cleared.",
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -274,7 +298,7 @@ private fun OfflinePlanSummary(
             if (stats.totalBytes + plan.estimatedDownloadBytes > limitBytes) {
                 Text(
                     if (stats.savedBytes + plan.estimatedDownloadBytes > limitBytes) {
-                        "Your saved areas leave too little of the $limitMb MB limit for all of this. Remove one or raise the limit in Settings."
+                        "Not enough room in your $limitMb MB cache limit. Remove a saved area or raise the limit in Settings."
                     } else {
                         "This goes over the $limitMb MB limit, so older map parts that are not saved will be removed."
                     },
@@ -311,19 +335,20 @@ fun OfflineDownloadPill(
             )
             Text(
                 "Saving offline · ${(progress.fraction * 100f).toInt()}%",
-                Modifier.padding(start = 8.dp, end = 2.dp),
+                Modifier.weight(1f, fill = false).padding(start = 8.dp, end = 2.dp),
                 style = MaterialTheme.typography.labelMedium.tabular,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Box(
                 Modifier
-                    .size(40.dp)
+                    .size(44.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClickLabel = "Cancel offline download", onClick = onCancel),
+                    .semantics { contentDescription = "Cancel offline download" }
+                    .clickable(role = Role.Button, onClick = onCancel),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, "Cancel", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(Icons.Rounded.Close, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -348,17 +373,37 @@ fun StorageAndOfflineContent(
 
     LaunchedEffect(Unit) { vm.refreshCacheStats() }
 
+    val fontScale = LocalDensity.current.fontScale
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
-                Text("Map cache", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "${Format.bytes(stats.totalBytes)} of $limitMb MB",
-                    style = MaterialTheme.typography.bodySmall.tabular,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stack = fontScale >= 1.45f || maxWidth < 300.dp
+            if (stack) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                        Text("Map cache", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "${Format.bytes(stats.totalBytes)} of $limitMb MB",
+                            style = MaterialTheme.typography.bodySmall.tabular,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        RowAction("Clear", onClear, enabled = stats.totalBytes > stats.savedBytes)
+                    }
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
+                        Text("Map cache", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "${Format.bytes(stats.totalBytes)} of $limitMb MB",
+                            style = MaterialTheme.typography.bodySmall.tabular,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    RowAction("Clear", onClear, enabled = stats.totalBytes > stats.savedBytes)
+                }
             }
-            RowAction("Clear", onClear, enabled = stats.totalBytes > stats.savedBytes)
         }
         Spacer(Modifier.height(8.dp))
         LinearProgressIndicator(
@@ -420,24 +465,48 @@ fun StorageAndOfflineContent(
     }
 
     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-    Row(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = vm::openOfflineDownload)
+            .clickable(role = Role.Button, onClick = vm::openOfflineDownload)
             .heightIn(min = 64.dp)
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(end = 8.dp).semantics(mergeDescendants = true) {}) {
-            Text("Download visible map area", style = MaterialTheme.typography.bodyLarge)
-            Text(
-                if (regions.isEmpty()) "Save the current view for offline use"
-                else "${regions.size} saved offline ${if (regions.size == 1) "area" else "areas"}",
-                style = MaterialTheme.typography.bodySmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        val stack = fontScale >= 1.45f || maxWidth < 300.dp
+        val detailText = if (regions.isEmpty()) "Save the current view for offline use"
+        else "${regions.size} saved offline ${if (regions.size == 1) "area" else "areas"}"
+        if (stack) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Download visible map area", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    detailText,
+                    style = MaterialTheme.typography.bodySmall.tabular,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    "Download",
+                    Modifier.align(Alignment.End).padding(top = 2.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text("Download visible map area", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        detailText,
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "Download",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
         }
-        RowAction("Download", vm::openOfflineDownload)
     }
 
     if (regions.isNotEmpty()) {

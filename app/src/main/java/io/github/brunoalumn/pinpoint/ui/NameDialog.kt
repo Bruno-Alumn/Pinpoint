@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -48,6 +49,7 @@ import io.github.brunoalumn.pinpoint.core.LatLng
 import io.github.brunoalumn.pinpoint.data.LibraryFilter
 import io.github.brunoalumn.pinpoint.data.Place
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import io.github.brunoalumn.pinpoint.ui.theme.tabularLtr
 import java.util.Locale
 
 private const val MAX_NAME_LENGTH = 80
@@ -89,7 +91,7 @@ fun NameDialog(title: String, name: String, onDismiss: () -> Unit, at: LatLng? =
                         onValueChange = { coordinates = it },
                         label = "Coordinates",
                         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                        textStyle = MaterialTheme.typography.bodyLarge.tabular,
+                        textStyle = MaterialTheme.typography.bodyLarge.tabularLtr,
                         isError = parsed == null,
                         supportingText = if (parsed == null) "Use latitude, longitude" else null,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -172,7 +174,7 @@ fun FavoriteDialog(
                     onValueChange = { coordinates = it },
                     label = "Coordinates",
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
-                    textStyle = MaterialTheme.typography.bodyLarge.tabular,
+                    textStyle = MaterialTheme.typography.bodyLarge.tabularLtr,
                     isError = parsed == null,
                     supportingText = if (parsed == null) "Use latitude, longitude" else null,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -201,36 +203,60 @@ fun FavoriteDialog(
                     }
                 }
                 if (canAddMore) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        PinpointTextField(
-                            value = tagInput,
-                            onValueChange = { next ->
-                                if (next.contains(',')) {
-                                    val parts = next.split(',')
-                                    val committed = LibraryFilter.normalizeTags(tags + parts.dropLast(1))
-                                    tags = committed
-                                    tagInput = parts.last().trimStart()
-                                } else {
-                                    tagInput = next.take(LibraryFilter.MAX_TAG_LENGTH)
-                                }
-                            },
-                            label = "Add tag",
-                            modifier = Modifier.weight(1f),
-                            keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions { commitTagInput() },
-                        )
-                        TonalIconButton(
-                            icon = Icons.Rounded.Add,
-                            label = "Add tag",
-                            onClick = { commitTagInput() },
-                            modifier = Modifier.padding(top = 6.dp),
-                            enabled = LibraryFilter.normalizeTag(tagInput) != null,
-                            tint = MaterialTheme.colorScheme.primary,
-                        )
+                    val stackTagAdd = LocalDensity.current.fontScale >= 1.5f
+                    val onTagInputChange: (String) -> Unit = { next ->
+                        if (next.contains(',')) {
+                            val parts = next.split(',')
+                            val committed = LibraryFilter.normalizeTags(tags + parts.dropLast(1))
+                            tags = committed
+                            tagInput = parts.last().trimStart()
+                        } else {
+                            tagInput = next.take(LibraryFilter.MAX_TAG_LENGTH)
+                        }
+                    }
+                    val canCommitTag = LibraryFilter.normalizeTag(tagInput) != null
+                    if (stackTagAdd) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PinpointTextField(
+                                value = tagInput,
+                                onValueChange = onTagInputChange,
+                                label = "Add tag",
+                                modifier = Modifier.fillMaxWidth(),
+                                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions { commitTagInput() },
+                            )
+                            SecondaryButton(
+                                text = "Add tag",
+                                onClick = { commitTagInput() },
+                                modifier = Modifier.fillMaxWidth(),
+                                icon = Icons.Rounded.Add,
+                                enabled = canCommitTag,
+                                maxLines = 2,
+                            )
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PinpointTextField(
+                                value = tagInput,
+                                onValueChange = onTagInputChange,
+                                label = "Add tag",
+                                modifier = Modifier.weight(1f),
+                                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions { commitTagInput() },
+                            )
+                            TonalIconButton(
+                                icon = Icons.Rounded.Add,
+                                label = "Add tag",
+                                onClick = { commitTagInput() },
+                                modifier = Modifier.padding(top = 6.dp),
+                                enabled = canCommitTag,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                     if (quickSuggestions.isNotEmpty()) {
                         FlowRow(
@@ -257,7 +283,7 @@ fun FavoriteDialog(
 private fun SelectedTagChip(tag: String, onRemove: () -> Unit) {
     Row(
         Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.primaryContainer)
             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape)
@@ -268,6 +294,7 @@ private fun SelectedTagChip(tag: String, onRemove: () -> Unit) {
     ) {
         Text(
             tag,
+            Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onPrimaryContainer,
             maxLines = 1,
@@ -281,7 +308,7 @@ private fun SelectedTagChip(tag: String, onRemove: () -> Unit) {
 private fun SuggestedTagChip(tag: String, onAdd: () -> Unit) {
     Row(
         Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)

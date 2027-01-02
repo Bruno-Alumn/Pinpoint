@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -269,57 +270,69 @@ fun RoutinePreviewSheet(
         Column(
             Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .navigationBarsPadding()
-                .padding(bottom = 28.dp),
+                .navigationBarsPadding(),
         ) {
-            Text(
-                routine.name.ifBlank { "Routine preview" },
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            val scheduleSummary = routine.schedule?.takeIf { it.on }?.let {
-                Format.schedule(it, is24Hour)
-            } ?: "Runs manually"
-            Text(
-                scheduleSummary,
-                Modifier.padding(top = 2.dp),
-                style = MaterialTheme.typography.bodySmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val totals = listOfNotNull(
-                timeline.totalDurationSeconds.takeIf { it > 0.0 }?.let {
-                    "~${Format.duration(it)} ${if (timeline.atEnd == AtEnd.REPEAT) "per cycle" else "in total"}"
-                },
-                timeline.totalTravelMeters.takeIf { it >= 40.0 }?.let { Format.distance(it, units) },
-            )
-            if (totals.isNotEmpty()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 14.dp),
+            ) {
                 Text(
-                    totals.joinToString("  ·  "),
+                    routine.name.ifBlank { "Routine preview" },
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val scheduleSummary = routine.schedule?.takeIf { it.on }?.let {
+                    Format.schedule(it, is24Hour)
+                } ?: "Runs manually"
+                Text(
+                    scheduleSummary,
                     Modifier.padding(top = 2.dp),
                     style = MaterialTheme.typography.bodySmall.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                val totals = listOfNotNull(
+                    timeline.totalDurationSeconds.takeIf { it > 0.0 }?.let {
+                        "~${Format.duration(it)} ${if (timeline.atEnd == AtEnd.REPEAT) "per cycle" else "in total"}"
+                    },
+                    timeline.totalTravelMeters.takeIf { it >= 40.0 }?.let { Format.distance(it, units) },
+                )
+                if (totals.isNotEmpty()) {
+                    Text(
+                        totals.joinToString("  ·  "),
+                        Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.bodySmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                RoutineTimelineBody(
+                    timeline = timeline,
+                    units = units,
+                    is24Hour = is24Hour,
+                    zone = zone,
+                    hasActiveSchedule = hasActiveSchedule,
+                    useScheduled = useScheduled,
+                    onToggleStartMode = { useScheduled = it },
+                    onPickMissingStep = null,
+                )
             }
-            Spacer(Modifier.height(14.dp))
-            RoutineTimelineBody(
-                timeline = timeline,
-                units = units,
-                is24Hour = is24Hour,
-                zone = zone,
-                hasActiveSchedule = hasActiveSchedule,
-                useScheduled = useScheduled,
-                onToggleStartMode = { useScheduled = it },
-                onPickMissingStep = null,
-            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val fontScale = LocalDensity.current.fontScale
-            BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+            BoxWithConstraints(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+            ) {
                 if (shouldStackPinActions(maxWidth.value, fontScale)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PrimaryButton("Run now", Icons.Rounded.PlayArrow, onRun, Modifier.fillMaxWidth(), enabled = routine.isReady)
-                        SecondaryButton("Edit", onEdit, Modifier.fillMaxWidth(), Icons.Rounded.Edit)
+                        PrimaryButton("Run now", Icons.Rounded.PlayArrow, onRun, Modifier.fillMaxWidth(), enabled = routine.isReady, maxLines = 2)
+                        SecondaryButton("Edit", onEdit, Modifier.fillMaxWidth(), Icons.Rounded.Edit, maxLines = 2)
                     }
                 } else {
                     Row(

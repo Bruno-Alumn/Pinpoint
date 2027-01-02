@@ -67,6 +67,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -88,6 +89,7 @@ import io.github.brunoalumn.pinpoint.net.Suggestion
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.pinpointColorScheme
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import io.github.brunoalumn.pinpoint.ui.theme.tabularLtr
 import java.util.Locale
 
 private val TravelMode.icon: ImageVector
@@ -107,6 +109,7 @@ fun DirectionsBar(vm: MainViewModel, modifier: Modifier = Modifier, waypointsMax
     val waypoints = vm.waypoints
     val firstEmpty = waypoints.indexOfFirst { it == null }
     val multiStop = waypoints.size > 2
+    val glyphColumnWidth = waypointGlyphColumnWidth(LocalDensity.current.fontScale)
     Panel(modifier, MaterialTheme.shapes.extraLarge) {
         Column(Modifier.animateContentSize(PinpointMotion.dockSizeSpec)) {
             Row(verticalAlignment = Alignment.Top) {
@@ -144,7 +147,7 @@ fun DirectionsBar(vm: MainViewModel, modifier: Modifier = Modifier, waypointsMax
                             Box(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 26.dp, end = 6.dp)
+                                    .padding(start = glyphColumnWidth + 2.dp, end = 6.dp)
                                     .height(1.dp)
                                     .background(MaterialTheme.colorScheme.outlineVariant),
                             )
@@ -171,6 +174,8 @@ private fun WaypointRow(
     onRemove: () -> Unit,
 ) {
     val hint = DirectionsStops.slotHint(index, total)
+    val fontScale = LocalDensity.current.fontScale
+    val glyphColumnWidth = waypointGlyphColumnWidth(fontScale)
     Row(
         Modifier.fillMaxWidth().height(IntrinsicSize.Min).heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -179,7 +184,8 @@ private fun WaypointRow(
             index = index,
             total = total,
             filled = end != null,
-            Modifier.width(24.dp).fillMaxHeight(),
+            fontScale = fontScale,
+            modifier = Modifier.width(glyphColumnWidth).fillMaxHeight(),
         )
         Row(
             Modifier
@@ -190,9 +196,10 @@ private fun WaypointRow(
                 .padding(start = 6.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val isCoords = end != null && end.name == null
             Text(
                 if (end == null) hint else end.name ?: Format.coordinates(end.at, 5),
-                style = MaterialTheme.typography.bodyLarge.tabular,
+                style = if (isCoords) MaterialTheme.typography.bodyLarge.tabularLtr else MaterialTheme.typography.bodyLarge.tabular,
                 color = when {
                     end != null -> MaterialTheme.colorScheme.onSurface
                     activeEmpty -> MaterialTheme.colorScheme.primary
@@ -215,10 +222,15 @@ private fun WaypointRow(
     }
 }
 
+private fun waypointBadgeSize(fontScale: Float): Dp = (18f * fontScale.coerceIn(1f, 1.5f)).dp
+
+private fun waypointGlyphColumnWidth(fontScale: Float): Dp = waypointBadgeSize(fontScale) + 6.dp
+
 @Composable
-private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, modifier: Modifier) {
+private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, fontScale: Float, modifier: Modifier) {
     val lineColor = MaterialTheme.colorScheme.outlineVariant
     val primary = MaterialTheme.colorScheme.primary
+    val badgeSize = waypointBadgeSize(fontScale)
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier
@@ -226,12 +238,12 @@ private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, modif
                 .weight(1f)
                 .background(if (index > 0) lineColor else Color.Transparent),
         )
-        Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(badgeSize + 2.dp), contentAlignment = Alignment.Center) {
             when {
                 index == 0 -> Box(Modifier.size(11.dp).border(2.5.dp, primary, CircleShape))
                 index == total - 1 -> Icon(Icons.Rounded.Place, null, Modifier.size(18.dp), tint = primary)
                 filled -> Box(
-                    Modifier.size(18.dp).clip(CircleShape).background(primary),
+                    Modifier.size(badgeSize).clip(CircleShape).background(primary),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -242,10 +254,12 @@ private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, modif
                             lineHeight = 10.sp,
                         ),
                         color = MaterialTheme.colorScheme.onPrimary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 else -> Box(
-                    Modifier.size(18.dp).clip(CircleShape).border(1.5.dp, primary, CircleShape),
+                    Modifier.size(badgeSize).clip(CircleShape).border(1.5.dp, primary, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -256,6 +270,8 @@ private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, modif
                             lineHeight = 10.sp,
                         ),
                         color = primary,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -272,7 +288,7 @@ private fun WaypointTimelineGlyph(index: Int, total: Int, filled: Boolean, modif
 @Composable
 private fun StopRowIcon(icon: ImageVector, label: String, onClick: () -> Unit) = Box(
     Modifier
-        .size(width = 40.dp, height = 44.dp)
+        .size(44.dp)
         .clip(CircleShape)
         .semantics { contentDescription = label }
         .clickable(role = Role.Button, onClick = onClick),
@@ -286,52 +302,100 @@ private fun DirectionsBarFooter(vm: MainViewModel, waypoints: List<Endpoint?>) {
     val canAdd = DirectionsStops.canAddStop(waypoints)
     val stopCount = DirectionsStops.intermediateStopCount(waypoints)
     val hasEmptyMiddle = stopCount > 0 && waypoints.subList(1, waypoints.lastIndex).any { it == null }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .padding(horizontal = 12.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val addLabel = when {
-            waypoints.size >= DirectionsStops.MAX_STOPS -> "Up to ${DirectionsStops.MAX_STOPS} stops"
-            hasEmptyMiddle -> "Fill empty stop first"
-            else -> "Add stop"
-        }
-        Row(
+    val addLabel = when {
+        waypoints.size >= DirectionsStops.MAX_STOPS -> "Up to ${DirectionsStops.MAX_STOPS} stops"
+        hasEmptyMiddle -> "Fill empty stop first"
+        else -> "Add stop"
+    }
+    val statusText = if (stopCount > 0) {
+        if (hasEmptyMiddle) "Tap map or stop" else "$stopCount ${if (stopCount == 1) "stop" else "stops"}"
+    } else {
+        null
+    }
+    val stack = LocalDensity.current.fontScale >= 1.45f && statusText != null
+    if (stack) {
+        Column(
             Modifier
-                .weight(1f, fill = false)
-                .heightIn(min = 44.dp)
-                .clip(CircleShape)
-                .clickable(enabled = canAdd, onClickLabel = "Add intermediate stop", role = Role.Button, onClick = vm::addDirectionsStop)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Icon(
-                Icons.Rounded.Add,
-                null,
-                Modifier.size(16.dp),
-                tint = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-            )
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = canAdd, onClickLabel = "Add intermediate stop", role = Role.Button, onClick = vm::addDirectionsStop)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Add,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                )
+                Text(
+                    addLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
-                addLabel,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (stopCount > 0) {
-            Text(
-                if (hasEmptyMiddle) "Tap map or stop" else "$stopCount ${if (stopCount == 1) "stop" else "stops"}",
-                Modifier.padding(start = 8.dp, end = 4.dp),
+                statusText,
+                Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
                 style = MaterialTheme.typography.labelMedium.tabular,
                 color = if (hasEmptyMiddle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+    } else {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(min = 44.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = canAdd, onClickLabel = "Add intermediate stop", role = Role.Button, onClick = vm::addDirectionsStop)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    Icons.Rounded.Add,
+                    null,
+                    Modifier.size(16.dp),
+                    tint = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                )
+                Text(
+                    addLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (canAdd) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (statusText != null) {
+                Text(
+                    statusText,
+                    Modifier.padding(start = 8.dp, end = 4.dp),
+                    style = MaterialTheme.typography.labelMedium.tabular,
+                    color = if (hasEmptyMiddle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -429,15 +493,24 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 }
                 return
             }
-            // Cap suggestion list height so the live map retains comfortable breathing room on phones.
+            // Only nest scroll when there are more than 3 options so compact landscape docks don't trap scroll above Start.
             val nowMillis = rememberClockMillis()
             val is24Hour = DateFormat.is24HourFormat(LocalContext.current)
-            Column(
+            val windowHeight = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+            val compactHeight = windowHeight < 500.dp
+            val optionsModifier = if (state.options.size > 3) {
                 Modifier
                     .padding(top = 8.dp, bottom = 6.dp)
-                    .heightIn(max = 176.dp)
+                    .heightIn(max = if (compactHeight) 116.dp else 176.dp)
                     .verticalScroll(rememberScrollState())
-                    .selectableGroup(),
+                    .selectableGroup()
+            } else {
+                Modifier
+                    .padding(top = 8.dp, bottom = 6.dp)
+                    .selectableGroup()
+            }
+            Column(
+                optionsModifier,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 state.options.forEachIndexed { i, s ->
@@ -494,8 +567,8 @@ fun DirectionsPanel(vm: MainViewModel, settings: Settings) {
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     if (shouldStackPinActions(maxWidth.value, fontScale)) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PrimaryButton("Start", Icons.Rounded.PlayArrow, { vm.useSuggestion(play = true) }, Modifier.fillMaxWidth())
-                            SecondaryButton("Customize", { vm.useSuggestion(play = false) }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Tune)
+                            PrimaryButton("Start", Icons.Rounded.PlayArrow, { vm.useSuggestion(play = true) }, Modifier.fillMaxWidth(), maxLines = 2)
+                            SecondaryButton("Customize", { vm.useSuggestion(play = false) }, Modifier.fillMaxWidth(), icon = Icons.Rounded.Tune, maxLines = 2)
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -568,6 +641,7 @@ private fun Option(
         if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f) else Color.Transparent,
         label = "optionBorder",
     )
+    val stackDuration = LocalDensity.current.fontScale >= 1.5f
     Row(
         Modifier
             .fillMaxWidth()
@@ -580,6 +654,14 @@ private fun Option(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
+            if (stackDuration) {
+                Text(
+                    Format.duration(s.seconds),
+                    Modifier.padding(bottom = 2.dp),
+                    style = MaterialTheme.typography.titleMedium.tabular,
+                    color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
             if (s.mode == DirectionsMode.TRANSIT) {
                 Legs(s.planned.trip.legs)
                 val first = s.planned.trip.legs.firstOrNull { it.mode.isRide }
@@ -597,19 +679,21 @@ private fun Option(
                 Text(
                     DirectionsStops.roadOptionTitle(waypoints, s.mode.label, s.via),
                     style = MaterialTheme.typography.bodyLarge,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val eta = Format.arrivalTime(s.seconds, nowMillis, is24Hour)
                 Detail(listOfNotNull(Format.distance(s.meters, units), eta?.let { "ETA $it" }, if (best) "Fastest" else null).joinToString("  ·  "))
             }
         }
-        Text(
-            Format.duration(s.seconds),
-            Modifier.padding(start = 12.dp),
-            style = MaterialTheme.typography.titleMedium.tabular,
-            color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-        )
+        if (!stackDuration) {
+            Text(
+                Format.duration(s.seconds),
+                Modifier.padding(start = 12.dp),
+                style = MaterialTheme.typography.titleMedium.tabular,
+                color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+        }
     }
 }
 
@@ -637,7 +721,7 @@ private fun Legs(legs: List<TripLeg>) {
             if (!leg.mode.isRide && leg.seconds < 60) continue
             if (leg.mode.isRide) {
                 val fill = leg.color?.let { Color(0xFF000000 or it.toLong()) } ?: MaterialTheme.colorScheme.primary
-                val ink = if (fill.luminance() > 0.22f) darkInk else Color.White
+                val ink = if (fill.luminance() > 0.18f) darkInk else Color.White
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))

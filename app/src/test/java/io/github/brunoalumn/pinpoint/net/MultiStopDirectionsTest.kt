@@ -256,4 +256,148 @@ class MultiStopDirectionsTest {
         assertEquals(listOf(TravelMode.WALK, TravelMode.TRAM), found.planned.trip.legs.map { it.mode })
         assertEquals("10:25", found.arrives)
     }
+
+    @Test
+    fun httpStatusPropagationAndSub15mTransitLegCollapse() = runTest {
+        // Road: 400 returns empty, 429/503 propagate.
+        assertTrue(Directions { throw HttpStatusException(400) }.suggest(listOf(a, b), DirectionsMode.DRIVE).isEmpty())
+        assertTrue(Directions { throw HttpStatusException(400) }.suggest(listOf(a, b, c), DirectionsMode.DRIVE).isEmpty())
+        for (code in listOf(429, 503)) {
+            val e2 = runCatching { Directions { throw HttpStatusException(code) }.suggest(listOf(a, b), DirectionsMode.DRIVE) }.exceptionOrNull()
+            assertEquals(code, (e2 as? HttpStatusException)?.code)
+            val e3 = runCatching { Directions { throw HttpStatusException(code) }.suggest(listOf(a, b, c), DirectionsMode.DRIVE) }.exceptionOrNull()
+            assertEquals(code, (e3 as? HttpStatusException)?.code)
+        }
+
+        // Transit: 400/422 return empty (2-stop and 3-stop leg 2), 429/503 propagate.
+        val validLeg1 = """
+            {"itineraries":[{"startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:10:00Z","legs":[{
+              "mode":"BUS","routeShortName":"14","from":{"name":"A","lat":43.3183,"lon":-1.9812,"tz":"UTC"},
+              "to":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+              "startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:10:00Z","legGeometry":{"points":"","precision":6}
+            }]}]}
+        """.trimIndent()
+        for (code in listOf(400, 422)) {
+            assertTrue(Directions { throw HttpStatusException(code) }.suggest(listOf(a, b), DirectionsMode.TRANSIT).isEmpty())
+            var call = 0
+            assertTrue(
+                Directions { if (++call == 1) validLeg1 else throw HttpStatusException(code) }
+                    .suggest(listOf(a, b, c), DirectionsMode.TRANSIT).isEmpty(),
+            )
+        }
+        for (code in listOf(429, 503)) {
+            val e2 = runCatching { Directions { throw HttpStatusException(code) }.suggest(listOf(a, b), DirectionsMode.TRANSIT) }.exceptionOrNull()
+            assertEquals(code, (e2 as? HttpStatusException)?.code)
+            var call = 0
+            val e3 = runCatching {
+                Directions { if (++call == 1) validLeg1 else throw HttpStatusException(code) }
+                    .suggest(listOf(a, b, c), DirectionsMode.TRANSIT)
+            }.exceptionOrNull()
+            assertEquals(code, (e3 as? HttpStatusException)?.code)
+        }
+
+        // All pairs < 15m -> 0 network calls and emptyList.
+        val near5 = io.github.brunoalumn.pinpoint.core.Geo.destination(a, 90.0, 5.0)
+        val near10 = io.github.brunoalumn.pinpoint.core.Geo.destination(a, 90.0, 10.0)
+        var calls = 0
+        assertTrue(Directions { calls++; "" }.suggest(listOf(a, near5, near10), DirectionsMode.TRANSIT).isEmpty())
+        assertEquals(0, calls)
+
+        // [a, near5, c] collapses the <15m first leg and delegates to single-pair transit (1 call, preserves multiple itineraries).
+        val twoItineraries = """
+            {"itineraries":[
+              {"startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:15:00Z","legs":[{
+                "mode":"BUS","routeShortName":"5","from":{"name":"A","lat":43.3183,"lon":-1.9812,"tz":"UTC"},
+                "to":{"name":"C","lat":43.3250,"lon":-1.9580,"tz":"UTC"},
+                "startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:15:00Z","legGeometry":{"points":"","precision":6}
+              }]},
+              {"startTime":"2026-12-25T10:05:00Z","endTime":"2026-12-25T10:20:00Z","legs":[{
+                "mode":"TRAM","routeShortName":"T1","from":{"name":"A","lat":43.3183,"lon":-1.9812,"tz":"UTC"},
+                "to":{"name":"C","lat":43.3250,"lon":-1.9580,"tz":"UTC"},
+                "startTime":"2026-12-25T10:05:00Z","endTime":"2026-12-25T10:20:00Z","legGeometry":{"points":"","precision":6}
+              }]}
+            ]}
+        """.trimIndent()
+        var pairCalls = 0
+        val collapsed = Directions { pairCalls++; twoItineraries }.suggest(listOf(a, near5, c), DirectionsMode.TRANSIT)
+        assertEquals(1, pairCalls)
+        assertEquals(2, collapsed.size)
+    }
+
+    @Test
+    fun multiStopGraceWindowBoundaryUnsupportedModeAndHelperEdges() = runTest {
+        val leg1 = """
+            {"itineraries":[{"startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:10:00Z","legs":[{
+              "mode":"BUS","routeShortName":"14","from":{"name":"A","lat":43.3183,"lon":-1.9812,"tz":"UTC"},
+              "to":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+              "startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:10:00Z","legGeometry":{"points":"","precision":6}
+            }]}]}
+        """.trimIndent()
+        val leg2Boundary = """
+            {"itineraries":[
+              {"startTime":"2026-12-25T10:08:59Z","endTime":"2026-12-25T10:18:00Z","legs":[{
+                "mode":"BUS","routeShortName":"TooEarly","from":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+                "to":{"name":"C","lat":43.3250,"lon":-1.9580,"tz":"UTC"},
+                "startTime":"2026-12-25T10:08:59Z","endTime":"2026-12-25T10:18:00Z","legGeometry":{"points":"","precision":6}
+              }]},
+              {"startTime":"2026-12-25T10:09:00Z","endTime":"2026-12-25T10:20:00Z","legs":[{
+                "mode":"BUS","routeShortName":"OnBoundary","from":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+                "to":{"name":"C","lat":43.3250,"lon":-1.9580,"tz":"UTC"},
+                "startTime":"2026-12-25T10:09:00Z","endTime":"2026-12-25T10:20:00Z","legGeometry":{"points":"","precision":6}
+              }]}
+            ]}
+        """.trimIndent()
+        var c1 = 0
+        val stitched = Directions { if (++c1 == 1) leg1 else leg2Boundary }.suggest(listOf(a, b, c), DirectionsMode.TRANSIT).single()
+        assertEquals("OnBoundary", stitched.planned.trip.legs.last().line)
+
+        // When only -61s (10:08:59Z) is offered, leg 2 is rejected cleanly.
+        val leg2TooEarlyOnly = """
+            {"itineraries":[{"startTime":"2026-12-25T10:08:59Z","endTime":"2026-12-25T10:18:00Z","legs":[{
+              "mode":"BUS","routeShortName":"TooEarly","from":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+              "to":{"name":"C","lat":43.3250,"lon":-1.9580,"tz":"UTC"},
+              "startTime":"2026-12-25T10:08:59Z","endTime":"2026-12-25T10:18:00Z","legGeometry":{"points":"","precision":6}
+            }]}]}
+        """.trimIndent()
+        var c2 = 0
+        assertTrue(Directions { if (++c2 == 1) leg1 else leg2TooEarlyOnly }.suggest(listOf(a, b, c), DirectionsMode.TRANSIT).isEmpty())
+
+        // Unsupported mode "AIRPLANE" itinerary is dropped while valid sibling survives.
+        val mixedModes = """
+            {"itineraries":[
+              {"startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:15:00Z","legs":[{
+                "mode":"AIRPLANE","routeShortName":"IB1","from":{"name":"A","lat":43.3183,"lon":-1.9812,"tz":"UTC"},
+                "to":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+                "startTime":"2026-12-25T10:00:00Z","endTime":"2026-12-25T10:15:00Z","legGeometry":{"points":"","precision":6}
+              }]},
+              {"startTime":"2026-12-25T10:05:00Z","endTime":"2026-12-25T10:20:00Z","legs":[{
+                "mode":"BUS","routeShortName":"25","from":{"name":"A","lat":43.3183,"lon":-1.9812,"tz":"UTC"},
+                "to":{"name":"B","lat":43.3210,"lon":-1.9700,"tz":"UTC"},
+                "startTime":"2026-12-25T10:05:00Z","endTime":"2026-12-25T10:20:00Z","legGeometry":{"points":"","precision":6}
+              }]}
+            ]}
+        """.trimIndent()
+        val survived = Directions { mixedModes }.suggest(listOf(a, b), DirectionsMode.TRANSIT).single()
+        assertEquals("25", survived.planned.trip.legs.single().line)
+
+        // Decode helper edges: ASCII < 63 terminates cleanly after valid point; precision 0 & 10 work.
+        assertEquals(1, Directions.decode("_p~iF~ps|U!", 5).size)
+        assertEquals(1, Directions.decode("??", 0).size)
+        assertEquals(1, Directions.decode("??", 10).size)
+
+        // parseRgbHex edges.
+        assertEquals(0x0A0B0C, Directions.parseRgbHex("  #0a0B0c  "))
+        assertEquals(0x000000, Directions.parseRgbHex("000000"))
+        assertEquals(0xFFFFFF, Directions.parseRgbHex("FFFFFF"))
+        assertEquals(null, Directions.parseRgbHex("#fff"))
+        assertEquals(null, Directions.parseRgbHex("#FF112233"))
+
+        // sanitizeRoadSpeed inclusive bounds & infinity rejection.
+        assertEquals(Directions.MIN_ROAD_SPEED_MPS, Directions.sanitizeRoadSpeed(Directions.MIN_ROAD_SPEED_MPS, 5.0), 0.0)
+        assertEquals(Directions.MAX_ROAD_SPEED_MPS, Directions.sanitizeRoadSpeed(Directions.MAX_ROAD_SPEED_MPS, 5.0), 0.0)
+        assertEquals(5.0, Directions.sanitizeRoadSpeed(0.199, 5.0), 0.0)
+        assertEquals(5.0, Directions.sanitizeRoadSpeed(80.001, 5.0), 0.0)
+        assertEquals(5.0, Directions.sanitizeRoadSpeed(Double.POSITIVE_INFINITY, 5.0), 0.0)
+        assertEquals(5.0, Directions.sanitizeRoadSpeed(Double.NEGATIVE_INFINITY, 5.0), 0.0)
+    }
 }

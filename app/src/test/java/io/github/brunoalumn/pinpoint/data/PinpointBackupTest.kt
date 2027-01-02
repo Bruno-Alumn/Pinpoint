@@ -901,4 +901,143 @@ class PinpointBackupTest {
         // Without the edited one there is nothing to clash with.
         assertEquals(true, merge(Library()).library.routines.single().schedule?.on)
     }
+
+    @Test fun `parse handles escaped quotes and brackets in strings and salvages wrong-type containers`() {
+        val open80 = "[".repeat(80)
+        val close80 = "]".repeat(80)
+        val validWithDeepString = """
+            {
+              "format": "pinpoint-backup",
+              "version": 1,
+              "note": "\"$open80\\\\$close80\"",
+              "favorites": [{"id": "f1", "name": "Sol", "at": {"lat": 40.4168, "lng": -3.7038}}]
+            }
+        """.trimIndent()
+        val parsed = PinpointBackup.parse(validWithDeepString)
+        assertEquals(1, parsed.favorites.size)
+        assertEquals(0, parsed.skippedItems)
+
+        // Escaped backslash before closing quote exits string state, so real deep nesting trips the depth guard.
+        val overDepth = """{"format":"pinpoint-backup","version":1,"a":"\\","b":""" +
+            "[".repeat(PinpointBackup.MAX_JSON_DEPTH + 1) +
+            "]".repeat(PinpointBackup.MAX_JSON_DEPTH + 1) + "}"
+        val ex = org.junit.Assert.assertThrows(BackupException::class.java) { PinpointBackup.parse(overDepth) }
+        assertTrue(ex.message.orEmpty().contains("not a valid Pinpoint backup", ignoreCase = true))
+
+        // Wrong-type containers alongside valid siblings are skipped without losing valid data.
+        val wrongContainers = """
+            {
+              "format": "pinpoint-backup",
+              "version": 1,
+              "favorites": "not-an-array",
+              "routes": 42,
+              "settings": [1, 2, 3],
+              "routines": [{"id": "rt1", "name": "Day", "steps": [{"place": {"id": "p", "name": "Home", "at": {"lat": 40.4, "lng": -3.7}}}]}]
+            }
+        """.trimIndent()
+        val salvaged = PinpointBackup.parse(wrongContainers)
+        assertEquals(1, salvaged.routines.size)
+        assertTrue(salvaged.favorites.isEmpty())
+        assertTrue(salvaged.routes.isEmpty())
+        assertNull(salvaged.settings)
+        assertEquals(2, salvaged.skippedItems)
+        assertEquals(1, salvaged.skippedSettings)
+        assertTrue(salvaged.hasSkippedData)
+
+        // All-corrupt settings object drops settings cleanly while keeping valid favorites.
+        val corruptSettings = """
+            {
+              "format": "pinpoint-backup",
+              "version": 1,
+              "favorites": [{"id": "f1", "name": "Sol", "at": {"lat": 40.4168, "lng": -3.7038}}],
+              "settings": {"accuracyM": "bad", "linger": "bad"}
+            }
+        """.trimIndent()
+        val salvagedSettings = PinpointBackup.parse(corruptSettings)
+        assertEquals(1, salvagedSettings.favorites.size)
+        assertNull(salvagedSettings.settings)
+        assertEquals(2, salvagedSettings.skippedSettings)
+    }
+
+    @Test fun `replace mode deduplicates colliding and blank ids and sanitizeStep enforces dual-target and clamps`() {
+        val dupFavs = listOf(
+            Place("", "A", madrid),
+            Place("dup", "B", LatLng(40.42, -3.71)),
+            Place("dup", "C", LatLng(40.43, -3.72)),
+        )
+        val dupRoutes = listOf(
+            sampleRoute("", "R1"),
+            sampleRoute("dup", "R2"),
+            sampleRoute("dup", "R3"),
+        )
+        val dupRoutines = listOf(
+            sampleRoutine("", "RT1"),
+            sampleRoutine("dup", "RT2"),
+            sampleRoutine("dup", "RT3"),
+        )
+        val backup = BackupDocument(
+            format = PinpointBackup.FORMAT,
+            version = 1,
+            favorites = dupFavs,
+            routes = dupRoutes,
+            routines = dupRoutines,
+        )
+        val planned = PinpointBackup.plan(
+            Library(),
+            Settings(),
+            backup,
+            BackupSelection(),
+            BackupMode.REPLACE,
+            newId = { "   " },
+        )
+        assertEquals(3, planned.favoritesReplaced)
+        assertEquals(3, planned.routesReplaced)
+        assertEquals(3, planned.routinesReplaced)
+        assertEquals(3, planned.library.favorites.map { it.id }.filter { it.isNotBlank() }.toSet().size)
+        assertEquals(3, planned.library.routes.map { it.id }.filter { it.isNotBlank() }.toSet().size)
+        assertEquals(3, planned.library.routines.map { it.id }.filter { it.isNotBlank() }.toSet().size)
+        assertEquals("dup", planned.library.favorites[1].id)
+        assertEquals("dup", planned.library.routes[1].id)
+        assertEquals("dup", planned.library.routines[1].id)
+
+        // sanitizeStep: valid route+place keeps route and clamps minutes/until/clears hint; invalid route falls back to valid place; both invalid drops step.
+        val rawRoutine = """
+            {
+              "format": "pinpoint-backup",
+              "version": 1,
+              "routines": [{
+                "id": "rt-dual",
+                "name": "Dual",
+                "steps": [
+                  {
+                    "place": {"id": "p1", "name": "Home", "at": {"lat": 40.4, "lng": -3.7}},
+                    "route": {"id": "r1", "name": "Walk", "path": [{"lat": 40.4, "lng": -3.7}, {"lat": 40.41, "lng": -3.71}]},
+                    "minutes": 999999,
+                    "until": -15,
+                    "hint": "Draft"
+                  },
+                  {
+                    "place": {"id": "p2", "name": "Work", "at": {"lat": 40.45, "lng": -3.69}},
+                    "route": {"id": "r-bad", "name": "Bad", "path": [{"lat": 40.4, "lng": -3.7}]}
+                  },
+                  {
+                    "place": {"id": "p-bad", "name": "Bad", "at": {"lat": 999.0, "lng": 0.0}},
+                    "route": {"id": "r-bad2", "name": "Bad2", "path": [{"lat": 40.4, "lng": -3.7}]}
+                  }
+                ]
+              }]
+            }
+        """.trimIndent()
+        val parsed = PinpointBackup.parse(rawRoutine)
+        val steps = parsed.routines.single().steps
+        assertEquals(2, steps.size)
+        assertNotNull(steps[0].route)
+        assertNull(steps[0].place)
+        assertEquals(Step.MAX_STAY_MINUTES, steps[0].minutes)
+        assertEquals(1425, steps[0].until)
+        assertNull(steps[0].hint)
+        assertNull(steps[1].route)
+        assertNotNull(steps[1].place)
+        assertEquals("Work", steps[1].place!!.name)
+    }
 }

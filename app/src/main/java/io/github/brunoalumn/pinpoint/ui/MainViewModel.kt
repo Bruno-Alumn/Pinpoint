@@ -94,7 +94,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -325,6 +324,19 @@ internal fun shouldApplyFavoriteName(
     at: LatLng,
     unnamed: String = UNNAMED,
 ): Boolean = favorites.any { it.id == id && it.name == unnamed && it.at == at }
+
+/** Picks the best enabled location provider allowed by the granted location precision. */
+internal fun selectCurrentLocationProvider(
+    providers: List<String>,
+    hasFine: Boolean,
+    sdkInt: Int,
+): String? = when {
+    sdkInt >= 31 && "fused" in providers -> "fused"
+    hasFine && LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
+    LocationManager.NETWORK_PROVIDER in providers -> LocationManager.NETWORK_PROVIDER
+    hasFine -> providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
+    else -> null
+}
 
 /** Whether it is too large for saved instance state, and has to go to a file. */
 internal fun needsFile(d: RouteDraft): Boolean = d.track.isNotEmpty() || d.stops.size > UiStateBundle.MAX_SAVED_DRAFT_STOPS
@@ -578,12 +590,10 @@ class MainViewModel(
     @Volatile
     private var activeOfflinePaths: Set<String> = emptySet()
     private var removingRegion by mutableStateOf<String?>(null)
-    private var pendingRemovalJob: Job? = null
 
     /** The saved area that is being downloaded again. */
     var updatingRegion by mutableStateOf<String?>(null)
         private set
-    private val cacheOpMutex = Mutex()
     private var cacheStatsGen = 0
     private var locateJob: Job? = null
     private var locateCancel: CancellationSignal? = null
@@ -1156,18 +1166,21 @@ class MainViewModel(
     /** Needs the location permission, which the caller has just checked. */
     @SuppressLint("MissingPermission")
     fun findMe() {
-        val manager = graph.getSystemService(LocationManager::class.java)
+        if (!real.allowed) return
+        val manager = graph.getSystemService(LocationManager::class.java) ?: return
         if (!LocationManagerCompat.isLocationEnabled(manager)) return say("Location is turned off on this phone")
-        val providers = manager.getProviders(true)
+        val providers = try {
+            manager.getProviders(true)
+        } catch (_: SecurityException) {
+            return
+        } catch (_: IllegalArgumentException) {
+            return
+        }
         real.start()
         val recent = real.fix.value
         if (recent != null) centerOnReal()
         val trips = map.trips
-        val provider = when {
-            Build.VERSION.SDK_INT >= 31 && LocationManager.FUSED_PROVIDER in providers -> LocationManager.FUSED_PROVIDER
-            LocationManager.GPS_PROVIDER in providers -> LocationManager.GPS_PROVIDER
-            else -> providers.firstOrNull { it != LocationManager.PASSIVE_PROVIDER }
-        } ?: return
+        val provider = selectCurrentLocationProvider(providers, hasFine = real.hasFine, sdkInt = Build.VERSION.SDK_INT) ?: return
         locateCancel?.cancel()
         locateJob?.cancel()
         locating = true
@@ -1183,13 +1196,27 @@ class MainViewModel(
             if (recent == null) say("No location fix yet. Try again outdoors.")
         }
         locateJob = timeout
-        LocationManagerCompat.getCurrentLocation(manager, provider, cancel, ContextCompat.getMainExecutor(graph)) { fix ->
+        try {
+            LocationManagerCompat.getCurrentLocation(manager, provider, cancel, ContextCompat.getMainExecutor(graph)) { fix ->
+                timeout.cancel()
+                if (locateCancel === cancel) {
+                    locateCancel = null
+                    locating = false
+                }
+                if (fix != null && !LocationCompat.isMock(fix)) showMe(fix, stay = map.trips != trips) else if (recent == null) say("No location fix yet. Try again outdoors.")
+            }
+        } catch (_: SecurityException) {
             timeout.cancel()
             if (locateCancel === cancel) {
                 locateCancel = null
                 locating = false
             }
-            if (fix != null && !LocationCompat.isMock(fix)) showMe(fix, stay = map.trips != trips) else if (recent == null) say("No location fix yet. Try again outdoors.")
+        } catch (_: IllegalArgumentException) {
+            timeout.cancel()
+            if (locateCancel === cancel) {
+                locateCancel = null
+                locating = false
+            }
         }
     }
 
@@ -2170,7 +2197,7 @@ class MainViewModel(
             val removal = flushPendingRemoval()
             viewModelScope.launch {
                 removal?.join()
-                cacheOpMutex.withLock {
+                graph.cacheOpMutex.withLock {
                     val statsGen = ++cacheStatsGen
                     val stats = withContext(Dispatchers.IO) {
                         graph.tileCache.setMaxBytes(bytes)
@@ -2234,7 +2261,7 @@ class MainViewModel(
         val removal = flushPendingRemoval()
         viewModelScope.launch {
             removal?.join()
-            cacheOpMutex.withLock {
+            graph.cacheOpMutex.withLock {
                 val saved = withContext(Dispatchers.IO) { graph.tileCache.stats() }.savedBytes
                 if (clamped < settings.mapCacheLimitMb && saved > OfflineMapCache.limitBytes(clamped)) {
                     return@withLock say("Your saved areas take up ${Format.bytes(saved)}. Remove one first.")
@@ -2293,7 +2320,7 @@ class MainViewModel(
             // Wait for any pending region removal so its tiles are already cleared before planning.
             removal?.join()
             // An area being removed is gone before this counts what is there, or leaves alone what this needs.
-            val plan = cacheOpMutex.withLock {
+            val plan = graph.cacheOpMutex.withLock {
                 withContext(Dispatchers.IO) { OfflineRegionPlanner.plan(bounds, layer, detail, graph.tileCache) }.also {
                     if (offlineGen == gen) activeOfflinePaths = it.tiles.mapTo(HashSet(it.tiles.size)) { tile -> tile.path }
                 }
@@ -2359,28 +2386,31 @@ class MainViewModel(
                     } else if (result.downloaded > 0 || result.skipped > 0 && (of != null || missing == 0)) {
                         val savedBytes = regionBytes.takeIf { it > 0L } ?: result.bytesDownloaded
                         val whole = result.failed == 0 && !result.offlineAbort
-                        val recorded = recordOfflineRegion(
-                            OfflineRegion(
-                                id = of?.id ?: java.util.UUID.randomUUID().toString(),
-                                name = finalName,
-                                layer = layer,
-                                detail = detail,
-                                bounds = bounds,
-                                minZoom = plan.minZoom,
-                                maxZoom = plan.maxZoom,
-                                tileCount = plan.totalTiles,
-                                bytes = savedBytes,
-                                savedAt = if (of != null && (!whole || result.downloaded == 0)) of.savedAt else System.currentTimeMillis(),
-                                missing = missing,
-                            ),
-                            update = of != null,
-                        )
-                        // Protect the saved tiles before releasing arriving protection so concurrent pans cannot evict them.
-                        val regions = store.prefs.value.offlineRegions
-                        withContext(Dispatchers.IO) {
-                            graph.tileCache.keepSaved(OfflineRegionPlanner.tilePaths(regions))
+                        graph.cacheOpMutex.withLock {
+                            if (offlineGen != gen) return@withLock
+                            val recorded = recordOfflineRegion(
+                                OfflineRegion(
+                                    id = of?.id ?: java.util.UUID.randomUUID().toString(),
+                                    name = finalName,
+                                    layer = layer,
+                                    detail = detail,
+                                    bounds = bounds,
+                                    minZoom = plan.minZoom,
+                                    maxZoom = plan.maxZoom,
+                                    tileCount = plan.totalTiles,
+                                    bytes = savedBytes,
+                                    savedAt = if (of != null && (!whole || result.downloaded == 0)) of.savedAt else System.currentTimeMillis(),
+                                    missing = missing,
+                                ),
+                                update = of != null,
+                            )
+                            // Protect the saved tiles before releasing arriving protection so concurrent pans or removals cannot drop them.
+                            val regions = store.prefs.value.offlineRegions
+                            withContext(Dispatchers.IO) {
+                                graph.tileCache.keepSaved(OfflineRegionPlanner.tilePaths(regions))
+                            }
+                            noticeText = downloadNotice(finalName, result, missing, recorded, update = of != null)
                         }
-                        noticeText = downloadNotice(finalName, result, missing, recorded, update = of != null)
                     } else {
                         noticeText = "The map could not be downloaded"
                     }
@@ -2478,24 +2508,24 @@ class MainViewModel(
 
     private fun flushPendingRemoval(): Job? {
         removingRegion?.let(::finishRemoval)
-        return pendingRemovalJob
+        return graph.pendingRemovalJob
     }
 
     private fun finishRemoval(id: String): Job? {
-        if (removingRegion != id) return pendingRemovalJob
+        if (removingRegion != id) return graph.pendingRemovalJob
         removingRegion = null
-        val target = store.prefs.value.offlineRegions.firstOrNull { it.id == id } ?: return pendingRemovalJob
+        val target = store.prefs.value.offlineRegions.firstOrNull { it.id == id } ?: return graph.pendingRemovalJob
         store.updatePrefs { it.copy(offlineRegions = it.offlineRegions.filterNot { region -> region.id == id }) }
-        val previous = pendingRemovalJob
+        val previous = graph.pendingRemovalJob
         // Run tile deletion on the app scope so backing out of the activity during Undo never strands tiles on disk.
         val job = graph.launchInBackground {
             previous?.join()
-            cacheOpMutex.withLock {
+            graph.cacheOpMutex.withLock {
                 val statsGen = withContext(Dispatchers.Main.immediate) { ++cacheStatsGen }
                 val liveRemaining = store.prefs.value.offlineRegions
                 val protected = activeOfflinePaths
                 graph.tileCache.keepSaved(OfflineRegionPlanner.tilePaths(liveRemaining))
-                graph.tileCache.remove(OfflineRegionPlanner.deletableTilePaths(target, liveRemaining, protected))
+                graph.tileCache.removeUnsaved(OfflineRegionPlanner.deletableTilePaths(target, liveRemaining, protected))
                 val stats = graph.tileCache.stats()
                 withContext(Dispatchers.Main.immediate) {
                     tiles.clearCache()
@@ -2504,13 +2534,13 @@ class MainViewModel(
                 }
             }
         }
-        pendingRemovalJob = job
+        graph.pendingRemovalJob = job
         return job
     }
 
     suspend fun clearCacheBucket(bucket: CacheBucket) {
         flushPendingRemoval()?.join()
-        cacheOpMutex.withLock {
+        graph.cacheOpMutex.withLock {
             val downloadingLayer = activeOfflineLayer ?: offlineDownload?.layer
             if (offlineJob?.isActive == true && downloadingLayer != null && OfflineMapCache.bucketFor(downloadingLayer) == bucket) {
                 cancelAndAwaitOfflineDownload(silent = true)
@@ -2530,7 +2560,7 @@ class MainViewModel(
 
     suspend fun clearMapCache() {
         flushPendingRemoval()?.join()
-        cacheOpMutex.withLock {
+        graph.cacheOpMutex.withLock {
             cancelAndAwaitOfflineDownload(silent = true)
             val statsGen = ++cacheStatsGen
             val stats = withContext(Dispatchers.IO) {

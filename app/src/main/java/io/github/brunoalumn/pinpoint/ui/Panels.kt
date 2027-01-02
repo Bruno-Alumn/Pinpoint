@@ -104,6 +104,7 @@ import io.github.brunoalumn.pinpoint.mock.RunState
 import io.github.brunoalumn.pinpoint.net.NoWay
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import io.github.brunoalumn.pinpoint.ui.theme.tabularLtr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -325,7 +326,7 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
             ) {
                 Text(
                     Format.coordinates(target),
-                    style = MaterialTheme.typography.bodyMedium.tabular,
+                    style = MaterialTheme.typography.bodyMedium.tabularLtr,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                 )
@@ -374,6 +375,7 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                         { vm.teleport() },
                         Modifier.fillMaxWidth(),
                         enabled = !vm.opening,
+                        maxLines = 2,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         SecondaryButton(
@@ -382,6 +384,7 @@ internal fun PinPanel(vm: MainViewModel, session: DockSessionState, settings: Se
                             Modifier.weight(1f),
                             icon = lingerIcon,
                             enabled = !vm.opening,
+                            maxLines = 2,
                         )
                         TonalIconButton(Icons.Rounded.Directions, "Directions", vm::openDirections, enabled = !vm.opening)
                     }
@@ -434,11 +437,11 @@ fun SetupCard(access: MockAccess, context: android.content.Context, modifier: Mo
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (developer) {
-            PrimaryButton("Open Developer Options", null, { MockAccess.openDeveloperOptions(context) }, Modifier.fillMaxWidth(), maxLines = 2)
+            PrimaryButton("Open Developer options", null, { MockAccess.openDeveloperOptions(context) }, Modifier.fillMaxWidth(), maxLines = 2)
         } else {
             PrimaryButton("Open About phone", null, { MockAccess.openAboutPhone(context) }, Modifier.fillMaxWidth(), maxLines = 2)
             SecondaryButton(
-                "Open Developer Options",
+                "Open Developer options",
                 { MockAccess.openDeveloperOptions(context) },
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 maxLines = 2,
@@ -663,38 +666,63 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
             PlainIconButton(Icons.Rounded.Place, "Browse map", vm::browseMap)
         }
         val statusInk = MaterialTheme.extra.inkFor(statusAccent, MaterialTheme.colorScheme)
-        Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                when {
-                    scrubbing != null -> listOfNotNull(
-                        "Jump to ${(shownProgress * 100f).roundToInt()}%",
-                        shownActivity,
-                    ).joinToString("  ·  ")
-                    // A paused joystick gives the real location back, wherever the route is.
-                    paused && mock.mode == MoveMode.JOYSTICK -> "Paused · Real location in use"
-                    r.finished -> "Arrived"
-                    away -> "Joystick in control"
-                    paused -> "Paused · Holding position"
-                    else -> listOfNotNull(shownActivity, "${Format.distance(shownRemaining, units)} left").joinToString("  ·  ")
-                },
-                Modifier.weight(1f).padding(end = 10.dp),
-                style = MaterialTheme.typography.bodyMedium.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                when {
-                    shownFinished && scrubbing == null -> Format.distance(r.travelled, units)
-                    else -> listOfNotNull(
-                        Format.duration(shownEta),
-                        etaClock?.let { "ETA $it" },
-                    ).joinToString("  ·  ")
-                },
-                style = MaterialTheme.typography.bodyMedium.tabular,
-                color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+        val statusText = when {
+            scrubbing != null -> listOfNotNull(
+                "Jump to ${(shownProgress * 100f).roundToInt()}%",
+                shownActivity,
+            ).joinToString("  ·  ")
+            // A paused joystick gives the real location back, wherever the route is.
+            paused && mock.mode == MoveMode.JOYSTICK -> "Paused · Real location in use"
+            r.finished -> "Arrived"
+            away -> "Joystick in control"
+            paused -> "Paused · Holding position"
+            else -> listOfNotNull(shownActivity, "${Format.distance(shownRemaining, units)} left").joinToString("  ·  ")
+        }
+        val etaText = when {
+            shownFinished && scrubbing == null -> Format.distance(r.travelled, units)
+            else -> listOfNotNull(
+                Format.duration(shownEta),
+                etaClock?.let { "ETA $it" },
+            ).joinToString("  ·  ")
+        }
+        val fontScale = LocalDensity.current.fontScale
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            if (fontScale >= 1.35f || maxWidth < 300.dp) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.bodyMedium.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        etaText,
+                        style = MaterialTheme.typography.bodyMedium.tabular,
+                        color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        statusText,
+                        Modifier.weight(1f).padding(end = 10.dp),
+                        style = MaterialTheme.typography.bodyMedium.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        etaText,
+                        style = MaterialTheme.typography.bodyMedium.tabular,
+                        color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         ThinSlider(
             value = shownProgress,
@@ -719,36 +747,81 @@ private fun Player(vm: MainViewModel, r: RouteStatus, mock: MockState, settings:
             accentColor = statusAccent,
             enabled = total > 0.0,
         )
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                Format.distance(shownTravelled, units),
-                style = MaterialTheme.typography.labelSmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            val middle = playerMiddleLabel(
-                scrubbing = scrubbing != null,
-                remainingMeters = shownRemaining,
-                units = units,
-                loop = r.route.loop,
-                lap = r.lap,
-                progress = shownProgress,
-            )
-            if (middle != null) {
-                Text(
-                    middle,
-                    style = MaterialTheme.typography.labelSmall.tabular,
-                    color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        val middle = playerMiddleLabel(
+            scrubbing = scrubbing != null,
+            remainingMeters = shownRemaining,
+            units = units,
+            loop = r.route.loop,
+            lap = r.lap,
+            progress = shownProgress,
+        )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            if (middle != null && (fontScale >= 1.35f || maxWidth < 300.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            Format.distance(shownTravelled, units),
+                            style = MaterialTheme.typography.labelSmall.tabular,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            Format.distance(total, units),
+                            Modifier.padding(start = 8.dp),
+                            style = MaterialTheme.typography.labelSmall.tabular,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        middle,
+                        style = MaterialTheme.typography.labelSmall.tabular,
+                        color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        Format.distance(shownTravelled, units),
+                        style = MaterialTheme.typography.labelSmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (middle != null) {
+                        Text(
+                            middle,
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall.tabular,
+                            color = if (scrubbing != null) statusInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Text(
+                        Format.distance(total, units),
+                        style = MaterialTheme.typography.labelSmall.tabular,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
-            Text(
-                Format.distance(total, units),
-                style = MaterialTheme.typography.labelSmall.tabular,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 
@@ -943,7 +1016,7 @@ fun MenuItem(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector
 internal fun shouldStackPinActions(availableWidthDp: Float, fontScale: Float): Boolean {
     val safeWidth = if (availableWidthDp.isFinite()) availableWidthDp else 360f
     val safeScale = if (fontScale.isFinite()) fontScale else 1f
-    return safeScale >= 1.45f || safeWidth < 300f
+    return safeScale >= 1.45f || safeWidth < 300f || (safeScale >= 1.25f && safeWidth < 250f * safeScale)
 }
 
 /** Only shows a ticking wall-clock ETA while the route is actively moving toward an arrival. */

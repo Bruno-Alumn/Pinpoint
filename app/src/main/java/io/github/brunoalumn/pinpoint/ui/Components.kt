@@ -126,6 +126,7 @@ import io.github.brunoalumn.pinpoint.data.Pace
 import io.github.brunoalumn.pinpoint.data.Units
 import io.github.brunoalumn.pinpoint.ui.theme.extra
 import io.github.brunoalumn.pinpoint.ui.theme.tabular
+import io.github.brunoalumn.pinpoint.ui.theme.tabularLtr
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -323,10 +324,12 @@ fun LiveSessionBar(
             Column(
                 Modifier
                     .weight(1f)
+                    .heightIn(min = 44.dp)
                     .padding(start = 10.dp, end = 4.dp)
                     .clip(MaterialTheme.shapes.extraSmall)
                     .clickable(onClickLabel = "Show mock position on map", onClick = onRecenter)
                     .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(title, style = MaterialTheme.typography.titleSmall, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(detail, style = MaterialTheme.typography.bodySmall.tabular, color = ink.copy(alpha = 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -373,7 +376,7 @@ fun LiveSessionPill(
             LiveBeaconDot(color = accent, active = !paused, outerSize = 14.dp, innerSize = 7.dp)
             Text(
                 label,
-                Modifier.padding(start = 6.dp, end = if (onStop != null) 2.dp else 0.dp),
+                Modifier.weight(1f, fill = false).padding(start = 6.dp, end = if (onStop != null) 2.dp else 0.dp),
                 style = MaterialTheme.typography.labelMedium.tabular,
                 color = ink,
                 maxLines = 1,
@@ -381,10 +384,14 @@ fun LiveSessionPill(
             )
             if (onStop != null) {
                 Box(
-                    Modifier.size(40.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Stop mocking", onClick = onStop),
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .semantics { contentDescription = "Stop mocking" }
+                        .clickable(role = Role.Button, onClick = onStop),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Stop, "Stop", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                    Icon(Icons.Rounded.Stop, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -507,14 +514,20 @@ fun PinpointChip(
         },
         label = "chipBorder",
     )
+    val interaction = when (role) {
+        Role.Switch, Role.Checkbox -> Modifier.toggleable(value = selected, role = role, onValueChange = { onClick() })
+        Role.Tab, Role.RadioButton -> Modifier.selectable(selected = selected, role = role, onClick = onClick)
+        else -> Modifier
+            .clickable(role = role, onClick = onClick)
+            .semantics { if (selected) stateDescription = "Selected" }
+    }
     Row(
         modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .clip(CircleShape)
             .background(fill)
             .border(1.dp, stroke, CircleShape)
-            .clickable(role = role, onClick = onClick)
-            .semantics { if (selected && role != Role.Button) stateDescription = "Selected" }
+            .then(interaction)
             .padding(horizontal = horizontalPadding ?: if (icon != null) 12.dp else 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -937,7 +950,7 @@ fun <T> Segmented(
                             Row(
                                 Modifier
                                     .weight(1f)
-                                    .heightIn(min = 40.dp)
+                                    .heightIn(min = 44.dp)
                                     .shadow(if (on && !dark) 1.dp else 0.dp, thumbShape)
                                     .clip(thumbShape)
                                     .background(cellFill, thumbShape)
@@ -990,7 +1003,7 @@ fun <T> Segmented(
                         Row(
                             Modifier
                                 .weight(1f)
-                                .heightIn(min = 40.dp)
+                                .heightIn(min = 44.dp)
                                 .clip(thumbShape)
                                 .selectable(on, role = Role.RadioButton) {
                                     if (!on) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1098,7 +1111,7 @@ fun ThinSlider(
 ) = Slider(
     value = value,
     onValueChange = onChange,
-    modifier = modifier.height(40.dp).semantics {
+    modifier = modifier.height(48.dp).semantics {
         contentDescription = label
         stateDescription = valueText
     },
@@ -1147,6 +1160,7 @@ fun ListRow(
     tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     clickLabel: String? = null,
     detailLines: Int = 1,
+    detailLtr: Boolean = false,
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     Row(
@@ -1161,12 +1175,13 @@ fun ListRow(
             Modifier.size(38.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.Center,
         ) { Icon(icon, null, Modifier.size(20.dp), tint = tint) }
+        val titleMaxLines = if (LocalDensity.current.fontScale >= 1.35f) 2 else 1
         Column(Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = titleMaxLines, overflow = TextOverflow.Ellipsis)
             if (!detail.isNullOrEmpty()) {
                 Text(
                     detail,
-                    style = MaterialTheme.typography.bodySmall.tabular,
+                    style = if (detailLtr) MaterialTheme.typography.bodySmall.tabularLtr else MaterialTheme.typography.bodySmall.tabular,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = detailLines,
                     overflow = TextOverflow.Ellipsis,
